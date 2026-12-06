@@ -51,6 +51,7 @@ class ScreenCaptureMonitorService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var monitorJob: Job? = null
+    private var lastAnalyzedPackage: String = ""
 
     private val captureWidth = 360
     private val captureHeight = 640
@@ -138,15 +139,27 @@ class ScreenCaptureMonitorService : Service() {
             val runtime = GuardRuntimeState.telemetry.value
             val fgPkg = runtime.currentForegroundPackage
 
-            // Never capture sensitive excluded apps or our own UI
+            // Capture only apps the Guard explicitly supports. Never scan or enforce on every app.
             if (runtime.currentForegroundIsSensitiveExcluded || fgPkg == packageName || fgPkg.isBlank()) {
+                lastAnalyzedPackage = ""
                 nextIntervalMs = 1500L
                 continue
             }
 
             val settings = app.preferencesRepository.settingsFlow.first()
             if (!settings.protectionEnabled) {
+                lastAnalyzedPackage = ""
                 nextIntervalMs = 2000L
+                continue
+            }
+
+            val isSupportedTarget =
+                (settings.monitorBrowsersAndSearch && app.repository.isMonitoredBrowser(fgPkg)) ||
+                (settings.monitorYoutubeClients && app.repository.isMonitoredVideoClient(fgPkg)) ||
+                (settings.blockOttPlatforms && app.repository.isBlockedOttPackage(fgPkg))
+            if (!isSupportedTarget) {
+                lastAnalyzedPackage = ""
+                nextIntervalMs = 1500L
                 continue
             }
 
@@ -162,8 +175,11 @@ class ScreenCaptureMonitorService : Service() {
                 bitmap = imageToBitmap(image)
                 if (bitmap == null) continue
 
-                app.temporalVideoAnalyzer.resetSession(fgPkg)
-                val (lumaSig, isUniformBlack) = app.temporalVideoAnalyzer.computeLumaSignature(bitmap)
+                // Preserve the temporal window across frames; reset only when the monitored app changes.
+                if (lastAnalyzedPackage != fgPkg) {
+                    app.temporalVideoAnalyzer.resetSession(fgPkg)
+                    lastAnalyzedPackage = fgPkg
+                }
 
                 // Stage 1 + lazy Stage 2 LiteRT visual inference
                 val visualResult = app.visualClassifier.classifyBitmap(bitmap)
@@ -174,6 +190,35 @@ class ScreenCaptureMonitorService : Service() {
                     app.textAnalyzer.analyze(ocrResult.extractedText)
                 } else {
                     null
+                }
+
+                // Missing/broken model weights are a setup problem, not evidence of unsafe content.
+                // OCR may still identify explicit text, but unavailable visual AI must never close an app.
+                if (visualResult.readiness != com.example.data.ModelReadiness.READY) {
+                    val textOnlyDecision = app.decisionEngine.combineSignals(
+                        textResult = ocrTextVerdict,
+                        visualResult = null,
+                        temporalDecision = null,
+                        settings = settings
+                    )
+                    GuardRuntimeState.update {
+                        it.copy(
+                            framesAnalyzed = it.framesAnalyzed + 1,
+                            lastVisualLatencyMs = visualResult.latencyMs,
+                            lastVerdict = textOnlyDecision.verdict,
+                            lastStatusNote = if (ocrTextVerdict == null) {
+                                "Visual model unavailable — no app action taken"
+                            } else {
+                                "Visual model unavailable — OCR-only check: ${textOnlyDecision.verdict}"
+                            }
+                        )
+                    }
+                    if (textOnlyDecision.shouldBlockContent) {
+                        val outcome = app.enforcementOrchestrator.enforce(fgPkg, textOnlyDecision)
+                        if (outcome != null) app.repository.recordIncident(outcome)
+                    }
+                    nextIntervalMs = 2200L
+                    continue
                 }
 
                 // Temporal sliding-window confirmation & adaptive sampling cadence
