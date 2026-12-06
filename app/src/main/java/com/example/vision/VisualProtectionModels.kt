@@ -93,15 +93,24 @@ fun VisualDecision.toAiVerdict(): AiVerdict = when (this) {
  */
 fun VisualFrameAnalysisResult.toAiVerdict(): AiVerdict = AiVerdict.UNCERTAIN
 
+data class VisualPolicyEvaluation(
+    val verdict: AiVerdict,
+    val decision: VisualDecision,
+    val failProtectiveActive: Boolean = false
+)
+
 @Immutable
 data class VisualRuntimeStats(
     val modelReady: Boolean = false,
     val initError: String? = null,
+    val degradedReason: String? = null,
     val acceleratorLabel: String = "On-device INT8 CPU",
     val burstServiceActive: Boolean = false,
     val avgInferenceMs: Long = 0L,
     val framesAnalyzed: Long = 0L,
     val framesSkippedStatic: Long = 0L,
     val framesSkippedSecure: Long = 0L,
+    val uncertainFrames: Long = 0L,
+    val lastVerdict: AiVerdict = AiVerdict.UNCERTAIN,
     val lastBlockCategory: String? = null
 )

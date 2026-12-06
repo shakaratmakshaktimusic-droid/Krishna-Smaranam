@@ -378,46 +378,65 @@ object InAppAdultFilterEngine {
         // 0. Check for explicit YouTube / browser maturity & age-restriction banners
         val hasMaturityMarker = MATURITY_MARKERS.any { normalized.contains(it) }
 
-        // Match against the obfuscation-resistant view as an additional signal.
-        val tokens = UNICODE_TOKEN_SPLIT_REGEX.split(obfuscatedNormalized).filter { it.length >= 2 }
-        if (tokens.isEmpty() && !hasMaturityMarker) return DetectionResult(false, 0)
-
-        var score = 0
-        var hasHardConsumptionSignal = false
-        var hasExplicitPhrase = false
-
-        if (hasMaturityMarker) {
-            score += 4
+        // Evaluate the script-preserving Unicode view AND (when different) the obfuscation-resistant
+        // view independently, taking the stronger signal so homoglyph folding never breaks genuine
+        // Cyrillic/non-Latin lexicon matches and medium tokens never double-score across views.
+        val originalTokens = UNICODE_TOKEN_SPLIT_REGEX.split(normalized).filter { it.length >= 2 }
+        val obfuscatedTokens = if (obfuscatedNormalized == normalized) {
+            emptyList()
+        } else {
+            UNICODE_TOKEN_SPLIT_REGEX.split(obfuscatedNormalized).filter { it.length >= 2 }
+        }
+        if (originalTokens.isEmpty() && obfuscatedTokens.isEmpty() && !hasMaturityMarker) {
+            return DetectionResult(false, 0)
         }
 
-        // 1. Single-token checks (Unicode + Hinglish + Devanagari + Global languages)
-        for (tok in tokens) {
-            val h = DomainBlockMatcher.fnv1a64(tok)
-            if (h in HARD_CONSUMPTION_TOKENS) {
-                score += 5
-                hasHardConsumptionSignal = true
-            } else if (h in HIGH_CONFIDENCE_TOKENS) {
-                score += 4
-            } else if (h in MEDIUM_CONFIDENCE_TOKENS) {
-                score += 1
-            }
-        }
+        fun scoreTokenStream(stream: List<String>): Triple<Int, Boolean, Boolean> {
+            var streamScore = 0
+            var streamHard = false
+            var streamPhrase = false
 
-        // 2. 2-gram and 3-gram phrase checks (explicit + suggestive clips/movies/OTT + Hinglish)
-        for (i in 0 until tokens.size - 1) {
-            val bi = "${tokens[i]} ${tokens[i + 1]}"
-            if (DomainBlockMatcher.fnv1a64(bi) in HIGH_CONFIDENCE_PHRASES) {
-                score += 4
-                hasExplicitPhrase = true
-            }
-            if (i + 2 < tokens.size) {
-                val tri = "$bi ${tokens[i + 2]}"
-                if (DomainBlockMatcher.fnv1a64(tri) in HIGH_CONFIDENCE_PHRASES) {
-                    score += 4
-                    hasExplicitPhrase = true
+            // 1. Single-token checks (Unicode + Hinglish + Devanagari + Global languages)
+            for (tok in stream) {
+                val h = DomainBlockMatcher.fnv1a64(tok)
+                if (h in HARD_CONSUMPTION_TOKENS) {
+                    streamScore += 5
+                    streamHard = true
+                } else if (h in HIGH_CONFIDENCE_TOKENS) {
+                    streamScore += 4
+                } else if (h in MEDIUM_CONFIDENCE_TOKENS) {
+                    streamScore += 1
                 }
             }
+
+            // 2. 2-gram and 3-gram phrase checks (explicit + suggestive clips/movies/OTT + Hinglish)
+            for (i in 0 until stream.size - 1) {
+                val bi = "${stream[i]} ${stream[i + 1]}"
+                if (DomainBlockMatcher.fnv1a64(bi) in HIGH_CONFIDENCE_PHRASES) {
+                    streamScore += 4
+                    streamPhrase = true
+                }
+                if (i + 2 < stream.size) {
+                    val tri = "$bi ${stream[i + 2]}"
+                    if (DomainBlockMatcher.fnv1a64(tri) in HIGH_CONFIDENCE_PHRASES) {
+                        streamScore += 4
+                        streamPhrase = true
+                    }
+                }
+            }
+            return Triple(streamScore, streamHard, streamPhrase)
         }
+
+        val (origScore, origHard, origPhrase) = scoreTokenStream(originalTokens)
+        val (obfScore, obfHard, obfPhrase) = if (obfuscatedTokens.isNotEmpty()) {
+            scoreTokenStream(obfuscatedTokens)
+        } else {
+            Triple(0, false, false)
+        }
+
+        var score = maxOf(origScore, obfScore) + if (hasMaturityMarker) 4 else 0
+        var hasHardConsumptionSignal = origHard || obfHard
+        val hasExplicitPhrase = origPhrase || obfPhrase
 
         // 3. Explicit age-gate signal ("18+" paired with any medium/suggestive signal)
         if ((normalized.contains("18+") || normalized.contains("18 plus")) && score >= 1) {

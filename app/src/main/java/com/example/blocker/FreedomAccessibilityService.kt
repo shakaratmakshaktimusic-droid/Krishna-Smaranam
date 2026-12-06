@@ -2338,36 +2338,23 @@ class FreedomAccessibilityService : AccessibilityService() {
             bypassStaticSkip = bypassStaticSkip
         )
 
-        val analyzed = when (result) {
-            is VisualFrameAnalysisResult.Analyzed -> result
-            VisualFrameAnalysisResult.SkippedStatic,
-            VisualFrameAnalysisResult.SkippedSecureOrBlank,
-            is VisualFrameAnalysisResult.Unavailable -> {
-                // Keep calm video sampling alive while a video player remains foreground
-                if (isVideoLikely && activeVisualForegroundPkg == pkg) {
-                    mainHandler.removeCallbacks(visualRecheckRunnable)
-                    mainHandler.postDelayed(
-                        visualRecheckRunnable,
-                        AdaptiveVisualScheduler.CALM_VIDEO_INTERVAL_MS
-                    )
-                }
-                return
-            }
-        }
-
         // Discard stale result if user already left that app
         if (activeVisualForegroundPkg != pkg) return
 
-        val decision = container.visualDecisionEngine.evaluateFrame(
-            scores = analyzed.scores,
+        val evaluation = container.visualDecisionEngine.evaluateAnalysisResult(
+            result = result,
             context = analysisContext,
             nowElapsedMs = SystemClock.elapsedRealtime()
         )
+        val decision = evaluation.decision
+        container.visualClassifier.recordPolicyOutcome(
+            verdict = evaluation.verdict,
+            blockCategory = (decision as? VisualDecision.BlockImmediate)?.category
+        )
 
-        when (decision.toAiVerdict()) {
+        when (evaluation.verdict) {
             AiVerdict.UNSAFE -> {
                 val blockDecision = decision as? VisualDecision.BlockImmediate ?: return
-                container.visualClassifier.recordBlockCategory(blockDecision.category)
                 mainHandler.removeCallbacks(visualRecheckRunnable)
                 mainHandler.post {
                     if (activeVisualForegroundPkg != pkg) return@post
@@ -2386,14 +2373,21 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
 
             AiVerdict.UNCERTAIN -> {
-                if (decision !is VisualDecision.EscalateBorderlineBurst) return
-                val delayMs = AdaptiveVisualScheduler.requiredIntervalMs(
-                    isBurstEscalated = true,
-                    isMediaProjectionActive = burstServiceActive,
-                    isVideoPlaybackLikely = isVideoLikely
-                )
-                mainHandler.removeCallbacks(visualRecheckRunnable)
-                mainHandler.postDelayed(visualRecheckRunnable, delayMs)
+                if (decision is VisualDecision.EscalateBorderlineBurst) {
+                    val delayMs = AdaptiveVisualScheduler.requiredIntervalMs(
+                        isBurstEscalated = true,
+                        isMediaProjectionActive = burstServiceActive,
+                        isVideoPlaybackLikely = isVideoLikely
+                    )
+                    mainHandler.removeCallbacks(visualRecheckRunnable)
+                    mainHandler.postDelayed(visualRecheckRunnable, delayMs)
+                } else if (isVideoLikely && activeVisualForegroundPkg == pkg) {
+                    mainHandler.removeCallbacks(visualRecheckRunnable)
+                    mainHandler.postDelayed(
+                        visualRecheckRunnable,
+                        AdaptiveVisualScheduler.CALM_VIDEO_INTERVAL_MS
+                    )
+                }
             }
 
             AiVerdict.SAFE -> {
