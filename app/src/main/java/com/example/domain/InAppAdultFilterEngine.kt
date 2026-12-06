@@ -45,16 +45,16 @@ object InAppAdultFilterEngine {
     private val REPEATED_LETTER_RUN_REGEX = Regex("(\\p{L})\\1{2,}")
 
     private val HOMOGLYPH_MAP = mapOf(
-        // Cyrillic lookalikes
-        '\\u0430' to 'a', '\\u0435' to 'e', '\\u043E' to 'o', '\\u0440' to 'p',
-        '\\u0441' to 'c', '\\u0443' to 'y', '\\u0445' to 'x', '\\u0456' to 'i',
-        '\\u0455' to 's', '\\u043A' to 'k', '\\u043D' to 'h', '\\u043C' to 'm',
-        '\\u0442' to 't', '\\u0432' to 'b',
-        // Greek lookalikes
-        '\\u03B1' to 'a', '\\u03BF' to 'o', '\\u03C1' to 'p', '\\u03BA' to 'k'
+        // Cyrillic and Greek characters that visually resemble Latin letters
+        'а' to 'a', 'е' to 'e', 'о' to 'o', 'р' to 'p',
+        'с' to 'c', 'у' to 'y', 'х' to 'x', 'і' to 'i',
+        'ѕ' to 's', 'к' to 'k', 'н' to 'h', 'м' to 'm',
+        'т' to 't', 'в' to 'b',
+        'α' to 'a', 'ο' to 'o', 'ρ' to 'p', 'κ' to 'k'
     )
     private val OBFUSCATION_SYMBOL_MAP = mapOf(
-        '@' to 'a', '
+        '@' to 'a', '!' to 'i', '|' to 'i', '€' to 'e'
+    )
 
     // Explicit site / consumption markers that NEVER qualify for spiritual/recovery exemption
     private val HARD_CONSUMPTION_TOKENS: Set<Long> by lazy {
