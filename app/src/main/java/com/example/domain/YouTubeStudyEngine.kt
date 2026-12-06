@@ -31,7 +31,7 @@ object YouTubeStudyEngine {
         RegexOption.IGNORE_CASE
     )
     private val PURE_COUNT_OR_TIME_REGEX = Regex(
-        "^(?:\\d+(?:[.,]\\d+)?\\s*(?:[kmb]|lakh|lakhs|crore|crores|views?|subscribers?|subs?|watching|likes?|comments?)?|\\d{1,2}:\\d{2}(?::\\d{2})?|\\d+\\s+(?:sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|week|weeks|month|months|year|years)\\s+ago)$",
+        "^(?:\\d+(?:[.,]\\d+)?\\s*(?:(?:[kmb]|lakh|lakhs|crore|crores|thousand|million|billion)\\s*)?(?:views?|subscribers?|subs?|watching|likes?|comments?)?|\\d{1,2}:\\d{2}(?::\\d{2})?|\\d+\\s+(?:sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|week|weeks|month|months|year|years)\\s+ago)$",
         RegexOption.IGNORE_CASE
     )
 
@@ -403,13 +403,28 @@ object YouTubeStudyEngine {
             )
         }
 
-        // Study Mode is for intentional, foreground viewing—not passive playback while scrolling.
-        // Always close the in-app miniplayer, even when its channel is allowlisted.
+        // An already-verified approved watch session may continue when YouTube collapses it
+        // into its in-app miniplayer. Any newly observed unapproved handle/title overrides that
+        // fallback immediately; an unknown miniplayer without a prior approved watch fails closed
+        // in Strict Mode.
         if (screenMode == ScreenMode.MINI_PLAYER) {
-            return StudyDecision.BlockPlayback(
-                reason = "In-app miniplayer closed by Study Mode",
-                notificationText = "Video stopped — mini player is disabled while Study Mode is on.",
-                cutAction = PlaybackCutAction.CLOSE_MINIPLAYER_ONLY
+            if (approved.isEmpty) {
+                return StudyDecision.BlockPlayback(
+                    reason = "No approved channels configured in YouTube Study Mode",
+                    notificationText = "Add approved channels in YouTube Study Mode to continue playback.",
+                    cutAction = PlaybackCutAction.CLOSE_MINIPLAYER_ONLY
+                )
+            }
+            return evaluateAttributionForPlayer(
+                attribution = effectiveAttribution,
+                approved = approved,
+                strictMode = strictMode,
+                requireVerifiedChannelId = requireVerifiedChannelId,
+                cutAction = PlaybackCutAction.CLOSE_MINIPLAYER_ONLY,
+                isShort = false,
+                isLive = false,
+                allowFallbackToRecentApprovedWatch = lastApprovedWatchActive,
+                blockReasonLabel = "Miniplayer"
             )
         }
 
