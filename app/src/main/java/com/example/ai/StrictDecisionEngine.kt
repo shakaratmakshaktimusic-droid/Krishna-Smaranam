@@ -4,6 +4,7 @@ import com.example.data.ClassificationVerdict
 import com.example.data.ContentCategory
 import com.example.data.DomainCategory
 import com.example.data.GuardSettings
+import com.example.data.ModelReadiness
 
 data class PolicyDecision(
     val verdict: ClassificationVerdict,
@@ -85,32 +86,30 @@ class StrictDecisionEngine {
         temporalDecision: TemporalAnalysisDecision?,
         settings: GuardSettings
     ): PolicyDecision {
+        // A missing or failed visual model is not a content verdict. Ignore it for enforcement.
+        val usableVisualResult = visualResult?.takeIf { it.readiness == ModelReadiness.READY }
         val verdicts = listOfNotNull(
             textResult?.verdict,
-            visualResult?.verdict,
+            usableVisualResult?.verdict,
             temporalDecision?.verdict
         )
 
         if (verdicts.isEmpty()) {
-            return if (settings.strictFailClosedOnUncertain) {
-                PolicyDecision(
-                    verdict = ClassificationVerdict.UNCERTAIN,
-                    category = ContentCategory.UNVERIFIED_FAIL_CLOSED,
-                    shouldBlockContent = true,
-                    shouldStopPlayback = true,
-                    shouldCloseOrRestrictApp = false,
-                    shouldLockDevice = false,
-                    reason = "No inspection signals available — fail-closed restriction without device lock"
-                )
-            } else {
-                allowSafe("No signals to inspect")
-            }
+            return PolicyDecision(
+                verdict = ClassificationVerdict.UNCERTAIN,
+                category = ContentCategory.UNVERIFIED_FAIL_CLOSED,
+                shouldBlockContent = false,
+                shouldStopPlayback = false,
+                shouldCloseOrRestrictApp = false,
+                shouldLockDevice = false,
+                reason = "No usable inspection signal — allowed without enforcement; check model setup"
+            )
         }
 
         // Priority 1: Any EXPLICIT signal -> full 4-step sequence including device lock
         if (ClassificationVerdict.EXPLICIT in verdicts) {
             val detail = when {
-                visualResult?.verdict == ClassificationVerdict.EXPLICIT -> visualResult.detail
+                usableVisualResult?.verdict == ClassificationVerdict.EXPLICIT -> visualResult.detail
                 temporalDecision?.verdict == ClassificationVerdict.EXPLICIT -> temporalDecision.detail
                 else -> "Explicit contextual/text signal (${textResult?.matchedSignals?.joinToString().orEmpty()})"
             }
@@ -130,11 +129,11 @@ class StrictDecisionEngine {
             val category = when {
                 textResult?.verdict == ClassificationVerdict.SUGGESTIVE -> textResult.category
                 temporalDecision?.verdict == ClassificationVerdict.SUGGESTIVE -> temporalDecision.category
-                else -> visualResult?.category ?: ContentCategory.SUGGESTIVE_SEXUALIZED
+                else -> usableVisualResult?.category ?: ContentCategory.SUGGESTIVE_SEXUALIZED
             }
             val detail = when {
                 temporalDecision?.verdict == ClassificationVerdict.SUGGESTIVE -> temporalDecision.detail
-                visualResult?.verdict == ClassificationVerdict.SUGGESTIVE -> visualResult.detail
+                usableVisualResult?.verdict == ClassificationVerdict.SUGGESTIVE -> visualResult.detail
                 else -> "Suggestive/intimate signal (${textResult?.matchedSignals?.joinToString().orEmpty()})"
             }
             return PolicyDecision(
@@ -152,7 +151,7 @@ class StrictDecisionEngine {
         // Strict fail-closed: restrict content & pause playback, do NOT blindly lock device on technical error
         if (ClassificationVerdict.UNCERTAIN in verdicts) {
             val detail = temporalDecision?.detail
-                ?: visualResult?.detail
+                ?: usableVisualResult?.detail
                 ?: "Unverified content — applying strict fail-closed restriction"
             return PolicyDecision(
                 verdict = ClassificationVerdict.UNCERTAIN,
