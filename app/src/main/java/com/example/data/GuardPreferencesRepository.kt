@@ -20,14 +20,13 @@ data class GuardSettings(
     val lockOnExplicit: Boolean = true,
     val lockOnSuggestive: Boolean = true,
     val lockOnBlockedOtt: Boolean = true,
-    val strictFailClosedOnUncertain: Boolean = true,
+    val strictFailClosedOnUncertain: Boolean = false,
     val blockOttPlatforms: Boolean = true,
     val blockPiracyDirectories: Boolean = true,
     val blockUnknownStreamingHeuristics: Boolean = true,
     val monitorYoutubeClients: Boolean = true,
     val monitorBrowsersAndSearch: Boolean = true,
     val visualFrameInspectionEnabled: Boolean = false,
-    val localDnsVpnEnabled: Boolean = false,
     val verifiedBlocklistAutoCheck: Boolean = false,
     val performanceProfile: PerformanceProfile = PerformanceProfile.BALANCED,
     val blocklistVersion: String = "2026.12.06-local",
@@ -49,7 +48,6 @@ class GuardPreferencesRepository(private val context: Context) {
         val MONITOR_YOUTUBE = booleanPreferencesKey("monitor_youtube")
         val MONITOR_BROWSERS = booleanPreferencesKey("monitor_browsers")
         val VISUAL_INSPECTION = booleanPreferencesKey("visual_inspection")
-        val LOCAL_DNS_VPN = booleanPreferencesKey("local_dns_vpn")
         val AUTO_UPDATE_CHECK = booleanPreferencesKey("auto_update_check")
         val PERFORMANCE_PROFILE = stringPreferencesKey("performance_profile")
         val BLOCKLIST_VERSION = stringPreferencesKey("blocklist_version")
@@ -66,14 +64,13 @@ class GuardPreferencesRepository(private val context: Context) {
             lockOnExplicit = prefs[Keys.LOCK_ON_EXPLICIT] ?: true,
             lockOnSuggestive = prefs[Keys.LOCK_ON_SUGGESTIVE] ?: true,
             lockOnBlockedOtt = prefs[Keys.LOCK_ON_BLOCKED_OTT] ?: true,
-            strictFailClosedOnUncertain = prefs[Keys.STRICT_FAIL_CLOSED] ?: true,
+            strictFailClosedOnUncertain = prefs[Keys.STRICT_FAIL_CLOSED] ?: false,
             blockOttPlatforms = prefs[Keys.BLOCK_OTT] ?: true,
             blockPiracyDirectories = prefs[Keys.BLOCK_PIRACY] ?: true,
             blockUnknownStreamingHeuristics = prefs[Keys.BLOCK_UNKNOWN_STREAMING] ?: true,
             monitorYoutubeClients = prefs[Keys.MONITOR_YOUTUBE] ?: true,
             monitorBrowsersAndSearch = prefs[Keys.MONITOR_BROWSERS] ?: true,
             visualFrameInspectionEnabled = prefs[Keys.VISUAL_INSPECTION] ?: false,
-            localDnsVpnEnabled = prefs[Keys.LOCAL_DNS_VPN] ?: false,
             verifiedBlocklistAutoCheck = prefs[Keys.AUTO_UPDATE_CHECK] ?: false,
             performanceProfile = profile,
             blocklistVersion = prefs[Keys.BLOCKLIST_VERSION] ?: "2026.12.06-local",
@@ -114,13 +111,9 @@ class GuardPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun updateServiceFlags(
-        visualInspection: Boolean? = null,
-        localDnsVpn: Boolean? = null
-    ) {
+    suspend fun updateServiceFlags(visualInspection: Boolean? = null) {
         context.guardPreferencesDataStore.edit {
             if (visualInspection != null) it[Keys.VISUAL_INSPECTION] = visualInspection
-            if (localDnsVpn != null) it[Keys.LOCAL_DNS_VPN] = localDnsVpn
         }
     }
 
