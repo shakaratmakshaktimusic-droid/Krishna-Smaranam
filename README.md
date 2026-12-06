@@ -5,6 +5,7 @@ The original Smaranam Android application, restored from its 2.1.4 foundation.
 ## Identity
 - Android application ID: `com.aistudio.aicontentguard.qvzmxr`
 - Android namespace: `com.example`
+- Restored baseline version: `2.1.4`
 - Original source: `shakaratmakshaktimusic-droid/Smaranam`, branch `restore/smaranam-2.1.4`
 - Development branch: `main`
 
