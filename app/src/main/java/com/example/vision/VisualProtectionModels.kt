@@ -87,6 +87,12 @@ fun VisualDecision.toAiVerdict(): AiVerdict = when (this) {
     is VisualDecision.BlockImmediate -> AiVerdict.UNSAFE
 }
 
+/**
+ * Raw, skipped or unavailable inference is not a final SAFE decision.
+ * It remains UNCERTAIN until the deterministic policy engine evaluates analyzed scores.
+ */
+fun VisualFrameAnalysisResult.toAiVerdict(): AiVerdict = AiVerdict.UNCERTAIN
+
 @Immutable
 data class VisualRuntimeStats(
     val modelReady: Boolean = false,
