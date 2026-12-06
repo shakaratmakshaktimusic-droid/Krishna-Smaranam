@@ -72,3 +72,5 @@ Keep inference, policy and enforcement separate. A model may provide confidence 
 
 ## 8. Engineering instruction
 Treat Gemini-generated AI Content Guard code as reference material, not a drop-in replacement. Port only compatible components. Resolve type/package mismatches deliberately, add adapters/tests, and do not delete or rewrite existing Smaranam functionality just to make AI code compile.
+
+Do NOT transplant the separate AI Content Guard dashboard, `GuardAccessibilityService`, `ScreenCaptureMonitorService`, `StrictDecisionEngine`, `ModelFileManager`, `OnDeviceOcrEngine` or `TemporalVideoAnalyzer` verbatim. They introduce a second accessibility/capture/enforcement architecture, a four-state verdict model and device-lock behavior that do not match this product. Smaranam already has its own accessibility enforcement service, optional consent-based burst capture, bundled LiteRT models and temporal visual decision engine. Reuse only isolated utilities after checking their privacy boundary, verdict mapping, policy behavior and compatibility with the existing Smaranam engine.
