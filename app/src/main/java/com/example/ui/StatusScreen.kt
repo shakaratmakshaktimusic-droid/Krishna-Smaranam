@@ -16,7 +16,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayDisabled
@@ -53,7 +52,6 @@ fun StatusScreen(
     onRequestDeviceAdmin: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenMediaListenerSettings: () -> Unit,
-    onToggleLocalDnsVpn: (Boolean) -> Unit,
     onToggleScreenCapture: (Boolean) -> Unit,
     onTestRealDeviceLock: () -> Unit,
     onRefreshPermissions: () -> Unit
@@ -66,13 +64,12 @@ fun StatusScreen(
 
     val overallTone = when {
         !state.settings.protectionEnabled -> BadgeTone.DANGER
-        perms.coreProtectionReady && telemetry.localDnsVpnRunning -> BadgeTone.SAFE
         perms.coreProtectionReady -> BadgeTone.WARNING
         else -> BadgeTone.DANGER
     }
     val overallTitle = when {
         !state.settings.protectionEnabled -> "Protection Paused"
-        perms.coreProtectionReady && telemetry.localDnsVpnRunning && telemetry.screenCaptureRunning && stage1Ready ->
+        perms.coreProtectionReady && telemetry.screenCaptureRunning && stage1Ready ->
             "Full On-Device Protection Active"
         perms.coreProtectionReady -> "Core Guard Active (Optional Layers Available)"
         else -> "Setup Required — Permissions Missing"
@@ -221,39 +218,12 @@ fun StatusScreen(
             }
         }
 
-        // Active Protection Services (VPN + Screen Frame Inspection)
+        // Optional on-device screen-frame inspection
         item {
             SectionCard(
                 title = "Active Protection Layers",
-                icon = Icons.Filled.Dns
+                icon = Icons.Filled.ScreenShare
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Local DNS Domain Filter (VPN)", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = if (telemetry.localDnsVpnRunning) {
-                                "Active — ${telemetry.dnsQueriesBlocked} blocked / ${telemetry.dnsQueriesInspected} checked locally"
-                            } else {
-                                "Blocks adult, OTT (Netflix/Hotstar/Prime), and FMHY/piracy domains on-device. Does not decrypt HTTPS."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Switch(
-                        checked = telemetry.localDnsVpnRunning,
-                        onCheckedChange = onToggleLocalDnsVpn,
-                        modifier = Modifier.testTag("local_dns_vpn_switch")
-                    )
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
