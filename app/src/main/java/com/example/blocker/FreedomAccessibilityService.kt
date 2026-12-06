@@ -2217,6 +2217,18 @@ class FreedomAccessibilityService : AccessibilityService() {
                             screenHeight = screenHeight,
                             isNativeThirdPartyApp = isNativeThirdPartyApp
                         )
+                    } else {
+                        enforceVisualUncertainDecision(
+                            pkg = pkg,
+                            reason = "MediaProjection did not provide a readable frame",
+                            isYouTubeClient = isYouTubeClient,
+                            ytScreenMode = ytScreenMode,
+                            ytMiniBounds = ytMiniBounds,
+                            sessionId = sessionId,
+                            screenWidth = screenWidth,
+                            screenHeight = screenHeight,
+                            isNativeThirdPartyApp = isNativeThirdPartyApp
+                        )
                     }
                 } finally {
                     try {
@@ -2266,6 +2278,17 @@ class FreedomAccessibilityService : AccessibilityService() {
                             val frameToAnalyze = softwareBitmap
                             if (frameToAnalyze == null) {
                                 visualCaptureInFlight.set(false)
+                                enforceVisualUncertainDecision(
+                                    pkg = pkg,
+                                    reason = "Android screenshot could not be converted for inspection",
+                                    isYouTubeClient = isYouTubeClient,
+                                    ytScreenMode = ytScreenMode,
+                                    ytMiniBounds = ytMiniBounds,
+                                    sessionId = sessionId,
+                                    screenWidth = screenWidth,
+                                    screenHeight = screenHeight,
+                                    isNativeThirdPartyApp = isNativeThirdPartyApp
+                                )
                                 return
                             }
 
@@ -2300,16 +2323,48 @@ class FreedomAccessibilityService : AccessibilityService() {
                         }
 
                         override fun onFailure(errorCode: Int) {
-                            // Gracefully ignore OS rate-limits or FLAG_SECURE screenshot rejections
                             visualCaptureInFlight.set(false)
+                            enforceVisualUncertainDecision(
+                                pkg = pkg,
+                                reason = "Android denied or could not complete screenshot inspection (error $errorCode)",
+                                isYouTubeClient = isYouTubeClient,
+                                ytScreenMode = ytScreenMode,
+                                ytMiniBounds = ytMiniBounds,
+                                sessionId = sessionId,
+                                screenWidth = screenWidth,
+                                screenHeight = screenHeight,
+                                isNativeThirdPartyApp = isNativeThirdPartyApp
+                            )
                         }
                     }
                 )
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
                 visualCaptureInFlight.set(false)
+                enforceVisualUncertainDecision(
+                    pkg = pkg,
+                    reason = "Android screenshot inspection failed: ${t.message ?: "unknown error"}",
+                    isYouTubeClient = isYouTubeClient,
+                    ytScreenMode = ytScreenMode,
+                    ytMiniBounds = ytMiniBounds,
+                    sessionId = sessionId,
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                    isNativeThirdPartyApp = isNativeThirdPartyApp
+                )
             }
         } else {
             visualCaptureInFlight.set(false)
+            enforceVisualUncertainDecision(
+                pkg = pkg,
+                reason = "Visual inspection is unavailable on this Android version",
+                isYouTubeClient = isYouTubeClient,
+                ytScreenMode = ytScreenMode,
+                ytMiniBounds = ytMiniBounds,
+                sessionId = sessionId,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight,
+                isNativeThirdPartyApp = isNativeThirdPartyApp
+            )
         }
     }
 
