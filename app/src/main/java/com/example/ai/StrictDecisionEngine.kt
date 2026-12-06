@@ -132,7 +132,7 @@ class StrictDecisionEngine {
             }
             val detail = when {
                 temporalDecision?.verdict == ClassificationVerdict.SUGGESTIVE -> temporalDecision.detail
-                usableVisualResult?.verdict == ClassificationVerdict.SUGGESTIVE -> visualResult.detail
+                usableVisualResult?.verdict == ClassificationVerdict.SUGGESTIVE -> usableVisualResult?.detail.orEmpty()
                 else -> "Suggestive/intimate signal (${textResult?.matchedSignals?.joinToString().orEmpty()})"
             }
             return PolicyDecision(
