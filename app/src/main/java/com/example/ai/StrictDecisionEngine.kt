@@ -21,9 +21,8 @@ data class PolicyDecision(
  * - EXPLICIT: immediate BLOCK -> STOP -> CLOSE/RESTRICT -> LOCK DEVICE
  * - SUGGESTIVE (incl. kissing/intimate): immediate BLOCK -> STOP -> CLOSE/RESTRICT -> LOCK DEVICE
  * - BLOCKED OTT / PIRACY: immediate BLOCK -> STOP -> CLOSE/RESTRICT (+ LOCK if configured)
- * - UNCERTAIN: fail-closed restriction (BLOCK + STOP PLAYBACK) when strictFailClosedOnUncertain=true,
- *   NEVER silently allowing unverified content and NEVER locking the device solely for a harmless
- *   or uncertain technical error.
+ * - UNCERTAIN: optional restriction for a genuine borderline result from a loaded model when
+ *   strictFailClosedOnUncertain=true. Missing/failed model weights are ignored for enforcement.
  * - SAFE: allow while continuing monitoring.
  */
 class StrictDecisionEngine {
@@ -147,8 +146,8 @@ class StrictDecisionEngine {
             )
         }
 
-        // Priority 3: UNCERTAIN (missing model, load failure, borderline confidence, DRM uninspectable)
-        // Strict fail-closed: restrict content & pause playback, do NOT blindly lock device on technical error
+        // Priority 3: UNCERTAIN from an available inspection signal (e.g. borderline confidence or protected frame).
+        // Missing/failed model results were filtered out above and can never trigger enforcement.
         if (ClassificationVerdict.UNCERTAIN in verdicts) {
             val detail = temporalDecision?.detail
                 ?: usableVisualResult?.detail
