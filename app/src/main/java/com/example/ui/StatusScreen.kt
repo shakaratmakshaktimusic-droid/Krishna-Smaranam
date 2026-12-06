@@ -89,7 +89,7 @@ fun StatusScreen(
                 trailingBadge = {
                     StatusBadge(
                         label = if (state.settings.protectionEnabled) {
-                            "${perms.activeCount}/5 READY"
+                            "${perms.activeCount}/4 READY"
                         } else {
                             "PAUSED"
                         },
