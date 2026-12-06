@@ -1,4 +1,5 @@
 name: Restore original Smaranam on main
+# Main-branch migration trigger
 
 on:
   push:
