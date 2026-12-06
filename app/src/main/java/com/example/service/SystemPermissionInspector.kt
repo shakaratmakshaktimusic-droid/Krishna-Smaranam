@@ -6,7 +6,6 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -16,7 +15,6 @@ data class PermissionHealthSnapshot(
     val accessibilityEnabled: Boolean,
     val deviceAdminActive: Boolean,
     val deviceOwnerActive: Boolean,
-    val vpnConsentPrepared: Boolean,
     val mediaListenerEnabled: Boolean,
     val notificationsGranted: Boolean,
     val totalRamMb: Long,
@@ -31,7 +29,6 @@ data class PermissionHealthSnapshot(
         get() = listOf(
             accessibilityEnabled,
             deviceAdminActive,
-            vpnConsentPrepared,
             mediaListenerEnabled,
             notificationsGranted
         ).count { it }
@@ -54,8 +51,6 @@ object SystemPermissionInspector {
 
         val accessibility = isAccessibilityServiceEnabled(context) ||
             GuardAccessibilityService.activeInstance != null
-
-        val vpnPrepared = runCatching { VpnService.prepare(context) == null }.getOrDefault(false)
 
         val mediaListener = isNotificationListenerEnabled(context) ||
             GuardRuntimeState.telemetry.value.mediaListenerRunning
@@ -91,7 +86,6 @@ object SystemPermissionInspector {
             accessibilityEnabled = accessibility,
             deviceAdminActive = deviceAdmin,
             deviceOwnerActive = deviceOwner,
-            vpnConsentPrepared = vpnPrepared,
             mediaListenerEnabled = mediaListener,
             notificationsGranted = notificationsGranted,
             totalRamMb = totalRamMb,
