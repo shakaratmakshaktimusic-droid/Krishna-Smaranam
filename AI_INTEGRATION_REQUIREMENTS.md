@@ -1,5 +1,7 @@
 # Smaranam AI Integration — Non-Negotiable Requirements
 
+Migration baseline: original Smaranam repository main at commit `f27531adf5f5f16add358dbed5035b30c4498c42`. Migrated into this repository's `main` branch with the requested application ID.
+
 This repository must remain the original Smaranam application. The goal is
 the original app plus a correctly integrated AI layer, not a replacement app.
 
