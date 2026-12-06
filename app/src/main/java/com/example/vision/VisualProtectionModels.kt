@@ -2,12 +2,15 @@ package com.example.vision
 
 import androidx.compose.runtime.Immutable
 
+enum class VisualVerdict { SAFE, UNSAFE, UNCERTAIN }
+
 enum class VisualCategory(val displayLabel: String) {
     EXPLICIT_NUDITY("Explicit nudity or adult content"),
     SEXUALIZED_ANIME("Sexualized animation or anime"),
     KISSING_ROMANTIC("Kissing or romantic intimacy"),
     INTIMATE_SUGGESTIVE("Suggestive or intimate scene"),
     RELIGIOUS_DEVOTIONAL("Religious or devotional content"),
+    UNCERTAIN_CONTENT("Unverified or inaccessible content"),
     ORDINARY_SAFE("Ordinary safe content")
 }
 
@@ -48,10 +51,14 @@ sealed class VisualFrameAnalysisResult {
 }
 
 sealed class VisualDecision {
+    abstract val verdict: VisualVerdict
+
     data class Allow(
         val reason: String,
         val religiousProtected: Boolean = false
-    ) : VisualDecision()
+    ) : VisualDecision() {
+        override val verdict: VisualVerdict = VisualVerdict.SAFE
+    }
 
     data class EscalateBorderlineBurst(
         val reason: String,
@@ -59,7 +66,9 @@ sealed class VisualDecision {
         val confidence: Float,
         val consecutiveHits: Int,
         val requiredHits: Int
-    ) : VisualDecision()
+    ) : VisualDecision() {
+        override val verdict: VisualVerdict = VisualVerdict.UNCERTAIN
+    }
 
     data class BlockImmediate(
         val reason: String,
@@ -67,7 +76,16 @@ sealed class VisualDecision {
         val category: VisualCategory,
         val confidence: Float,
         val zeroDelayExplicit: Boolean
-    ) : VisualDecision()
+    ) : VisualDecision() {
+        override val verdict: VisualVerdict = VisualVerdict.UNSAFE
+    }
+
+    data class BlockUncertain(
+        val reason: String,
+        val notificationText: String = "Content could not be verified and was blocked by Smaranam."
+    ) : VisualDecision() {
+        override val verdict: VisualVerdict = VisualVerdict.UNCERTAIN
+    }
 }
 
 @Immutable
