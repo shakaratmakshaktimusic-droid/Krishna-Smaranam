@@ -25,6 +25,14 @@ jobs:
           ref: main
           fetch-depth: 0
 
+      - name: Check out the original target Gradle wrapper
+        uses: actions/checkout@v4
+        with:
+          repository: shakaratmakshaktimusic-droid/Krishna-Smaranam
+          ref: d22725649d3a4aeb40b28e72edf340be63049f1f
+          path: wrapper-source
+          persist-credentials: false
+
       - name: Check out the exact original Smaranam 2.1.4 foundation
         uses: actions/checkout@v4
         with:
@@ -40,9 +48,17 @@ jobs:
           # Keep the source checkout outside the destination tree; otherwise rsync --delete
           # can delete files from a nested source directory while it is copying.
           cp -a original-source "$RUNNER_TEMP/original-source"
+          cp wrapper-source/gradlew "$RUNNER_TEMP/gradlew"
+          cp wrapper-source/gradle/wrapper/gradle-wrapper.jar "$RUNNER_TEMP/gradle-wrapper.jar"
+          cp "$RUNNER_TEMP/gradlew" ./gradlew
+          mkdir -p gradle/wrapper
+          cp "$RUNNER_TEMP/gradle-wrapper.jar" gradle/wrapper/gradle-wrapper.jar
+          chmod +x gradlew
+          rm -rf wrapper-source
           rsync -a --delete \
             --exclude='.git/' \
             --exclude='.github/' \
+            --exclude='gradlew' \
             --exclude='gradle/wrapper/gradle-wrapper.jar' \
             --exclude='public/assets/aistudio/' \
             "$RUNNER_TEMP/original-source/" ./
