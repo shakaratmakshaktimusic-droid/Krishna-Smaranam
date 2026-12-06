@@ -1,0 +1,6 @@
+{
+  "name": "AI Content Guard",
+  "description": "Privacy-preserving, on-device Android content protection with real-time accessibility inspection, local DNS filtering, multi-stage LiteRT & ML Kit analysis, media interruption, and Device Administrator screen locking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

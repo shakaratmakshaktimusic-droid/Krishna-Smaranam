@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AI Content Guard</string>
+    <string name="accessibility_service_description">Monitors visible app windows, browser URLs, search results, and video titles locally on this device to block inappropriate content, stop playback, leave the offending app, and lock the device. Excludes banking and payment apps. Never uploads screenshots or history.</string>
+    <string name="device_admin_description">Allows AI Content Guard to immediately lock your Android device screen using DevicePolicyManager.lockNow() when explicit, suggestive, or blocked streaming content is detected.</string>
+    <string name="notification_channel_protection_name">Active Protection Service</string>
+    <string name="notification_channel_protection_desc">Shows when local DNS filtering or on-device video frame inspection is active.</string>
+    <string name="notification_channel_recovery_name">Protection Recovery Alerts</string>
+    <string name="notification_channel_recovery_desc">Alerts you if a required permission is revoked or a protection service stops.</string>
+    <string name="tab_status">Status</string>
+    <string name="tab_ai">AI Engine</string>
+    <string name="tab_rules">Rules</string>
+    <string name="tab_diagnostics">Settings</string>
+    <string name="vpn_service_label">AI Content Guard Local DNS</string>
+    <string name="media_listener_label">AI Content Guard Media Control</string>
+</resources>
