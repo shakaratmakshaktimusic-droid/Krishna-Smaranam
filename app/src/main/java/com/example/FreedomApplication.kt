@@ -48,6 +48,8 @@ class FreedomContainer(app: Application) {
         com.example.semantic.SemanticIntentEngine()
     val visualSemanticEngine: com.example.vision.VisualSemanticEngine =
         com.example.vision.VisualSemanticEngine()
+    val temporalVisualRiskTracker: com.example.vision.TemporalVisualRiskTracker =
+        com.example.vision.TemporalVisualRiskTracker()
 }
 
 class FreedomApplication : Application() {

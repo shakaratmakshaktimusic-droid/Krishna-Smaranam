@@ -195,7 +195,9 @@ class OnDeviceVisualClassifier(
         bypassStaticSkip: Boolean = false,
         accessibilityImageRegions: List<VisualRegionAnalyzer.PixelRect> = emptyList(),
         captureElapsedMs: Long = 0L,
-        isVideoPlayback: Boolean = false
+        isVideoPlayback: Boolean = false,
+        videoPlayerBounds: VisualRegionAnalyzer.PixelRect? = null,
+        isPortraitWatchLayout: Boolean = false
     ): VisualFrameAnalysisResult = withContext(mlDispatcher) {
         if (sourceBitmap.isRecycled || sourceBitmap.width < 32 || sourceBitmap.height < 32) {
             return@withContext VisualFrameAnalysisResult.Unavailable("Invalid frame dimensions")
@@ -203,13 +205,27 @@ class OnDeviceVisualClassifier(
 
         val startMs = SystemClock.elapsedRealtime()
         try {
-            // Crop out top 7% status bar & bottom 6% navigation bar so bottom-row thumbnails stay intact
-            val cropTop = (sourceBitmap.height * 0.07f).toInt().coerceIn(0, sourceBitmap.height / 4)
-            val cropBottom = (sourceBitmap.height * 0.94f).toInt().coerceIn(cropTop + 16, sourceBitmap.height)
-            val cropLeft = 0
-            val cropRight = sourceBitmap.width
+            // Isolate the true active video viewport during video playback (so portrait YouTube
+            // does NOT dilute the top 16:9 player with 70% static comments/UI below, and landscape
+            // fullscreen does NOT crop off heads/faces!).
+            val viewport = if (isVideoPlayback) {
+                VisualRegionAnalyzer.resolveEffectiveVideoViewport(
+                    bitmapWidth = sourceBitmap.width,
+                    bitmapHeight = sourceBitmap.height,
+                    videoPlayerBounds = videoPlayerBounds,
+                    isPortraitWatchLayout = isPortraitWatchLayout
+                )
+            } else {
+                val cTop = (sourceBitmap.height * 0.07f).toInt().coerceIn(0, sourceBitmap.height / 4)
+                val cBottom = (sourceBitmap.height * 0.94f).toInt().coerceIn(cTop + 16, sourceBitmap.height)
+                VisualRegionAnalyzer.PixelRect(0, cTop, sourceBitmap.width, cBottom)
+            }
+            val cropLeft = viewport.left
+            val cropTop = viewport.top
+            val cropRight = viewport.right
+            val cropBottom = viewport.bottom
 
-            // Scale full content viewport into reusable 224x224 ARGB buffer
+            // Scale active content/video viewport into reusable 224x224 ARGB buffer
             srcRect.set(cropLeft, cropTop, cropRight, cropBottom)
             canvas224.drawBitmap(sourceBitmap, srcRect, dstRect224, bilinearPaint)
             bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
@@ -218,6 +234,15 @@ class OnDeviceVisualClassifier(
             if (AdaptiveVisualScheduler.isBlankOrSecureFrame(pixels224, 224, 224)) {
                 _stats.update { it.copy(framesSkippedSecure = it.framesSkippedSecure + 1) }
                 return@withContext VisualFrameAnalysisResult.SkippedSecureOrBlank
+            }
+
+            // Compute fast 64x64 temporal scene-cut signature directly on the video viewport (<0.15 ms)
+            val temporalSignature = if (isVideoPlayback) {
+                canvas64.drawBitmap(sourceBitmap, srcRect, dstRect64, bilinearPaint)
+                bitmap64.getPixels(pixels64, 0, 64, 0, 0, 64, 64)
+                TemporalVisualRiskTracker.computeSignature(pixels64, 64, 64)
+            } else {
+                null
             }
 
             // Honor any lock-free cache invalidation from tab switches, evictions, or screen wake
@@ -230,7 +255,9 @@ class OnDeviceVisualClassifier(
                 regionChangeTracker.reset()
             }
 
-            // 2. Full-frame body-coverage & blur/sharpness analysis + perceptual dHash (sub-ms)
+            // 2. Full-viewport body-coverage & blur/sharpness analysis + perceptual dHash (sub-ms)
+            //    During portrait video playback, this hashes ONLY the active video surface so static
+            //    comments/recommendations below NEVER cause mid-video scene changes to be skipped!
             val fullCoverage = VisualRegionAnalyzer.analyzeBodyCoverage(pixels224, 224, 224)
             val currentHash = AdaptiveVisualScheduler.computeDHash64(pixels224, 224, 224)
             val samePkg = packageName == lastFramePackage
@@ -238,20 +265,45 @@ class OnDeviceVisualClassifier(
                 samePkg &&
                 AdaptiveVisualScheduler.isStaticFrame(lastFrameHash, currentHash, hasLastFrameHash)
 
-            // Build candidate thumbnail/grid regions BEFORE deciding static skip so a single
-            // lazily loaded or recommended-underneath thumbnail in Google Images is NEVER skipped!
-            val candidateRegions = if (includeQuadrants) {
-                VisualRegionAnalyzer.buildCandidateRegions(
-                    accessibilityImageRegions = accessibilityImageRegions,
-                    contentLeft = cropLeft,
-                    contentTop = cropTop,
-                    contentRight = cropRight,
-                    contentBottom = cropBottom,
-                    maxRegions = 10
-                )
-            } else {
-                emptyList()
+            // Build candidate crops BEFORE static skip:
+            //  - During video playback: aspect-ratio-preserving square video focus crops (Left/Center/
+            //    Right + Zoomed Center-Upper for 16:9; Upper/Center/Lower for 9:16) so 224x224 &
+            //    128x128 BlazeFace inspect undistorted, full-res mid-video subjects!
+            //  - Otherwise when includeQuadrants: Accessibility rects merged with portrait masonry grid.
+            val candidateRegions = when {
+                isVideoPlayback -> {
+                    val videoCrops = VisualRegionAnalyzer.buildVideoPlayerFocusRegions(
+                        videoViewport = viewport,
+                        maxRegions = 4
+                    )
+                    if (includeQuadrants) {
+                        // Browser watch page: inspect video focus crops FIRST, plus lower page grid if space
+                        val pageRegions = VisualRegionAnalyzer.buildCandidateRegions(
+                            accessibilityImageRegions = accessibilityImageRegions,
+                            contentLeft = 0,
+                            contentTop = (sourceBitmap.height * 0.07f).toInt(),
+                            contentRight = sourceBitmap.width,
+                            contentBottom = (sourceBitmap.height * 0.94f).toInt(),
+                            maxRegions = 6
+                        )
+                        (videoCrops + pageRegions).take(8)
+                    } else {
+                        videoCrops
+                    }
+                }
+                includeQuadrants -> {
+                    VisualRegionAnalyzer.buildCandidateRegions(
+                        accessibilityImageRegions = accessibilityImageRegions,
+                        contentLeft = cropLeft,
+                        contentTop = cropTop,
+                        contentRight = cropRight,
+                        contentBottom = cropBottom,
+                        maxRegions = 10
+                    )
+                }
+                else -> emptyList()
             }
+            val scanSubRegions = includeQuadrants || isVideoPlayback
 
             // Fast 64x64 pre-screening of candidate tiles (12.25x fewer pixels than 224x224,
             // leaving bitmap224/pixels224 untouched so zero full-viewport restore draw is needed!)
@@ -349,8 +401,13 @@ class OnDeviceVisualClassifier(
             // 4. Stage 1b — Prioritized Thumbnail / Overlapping 3x3 Multi-Scale Region Scan
             // Short-circuits immediately when full viewport already >= 0.80f or any tile >= 0.80f.
             // Dynamically caps scanned tiles for 3 GB RAM (4 tiles) vs 8 GB Vivo T4x (6 tiles).
-            if (includeQuadrants && screenedRegions.isNotEmpty() && !earlyExited) {
+            if (scanSubRegions && screenedRegions.isNotEmpty() && !earlyExited) {
                 quadrantScanned = true
+                val maxVideoOrGridTiles = if (isVideoPlayback && !includeQuadrants) {
+                    min(budget.maxTilesPerFrame, 4)
+                } else {
+                    budget.maxTilesPerFrame
+                }
                 val prioritized = screenedRegions
                     .sortedWith(
                         compareByDescending<ScreenedRegion> { it.coverage.overallSkinRatio >= 0.045f }
@@ -358,7 +415,7 @@ class OnDeviceVisualClassifier(
                             .thenByDescending { it.coverage.overallSkinRatio }
                             .thenByDescending { it.rect.fromAccessibility }
                     )
-                    .take(budget.maxTilesPerFrame)
+                    .take(maxVideoOrGridTiles)
 
                 for (tile in prioritized) {
                     if (globalStatic && !tile.changedOrSharpened) continue
@@ -419,15 +476,18 @@ class OnDeviceVisualClassifier(
                     val fullFaces = BlazeFaceDecoder.decodeFaces(fullReg, fullCls)
                     faceInteractions = BlazeFaceDecoder.analyzeFaceInteractions(fullFaces)
 
-                    // 5b. Tile-level BlazeFace for Google Images / thumbnail grids where kissing pairs
-                    // occupy a single tile (capped at 2 tiles on 3 GB RAM, 3 tiles on 8 GB Vivo T4x).
-                    if (includeQuadrants &&
+                    // 5b. Tile / square video focus crop BlazeFace:
+                    //  - For Google Images grids: inspects top human/skin-bearing tiles.
+                    //  - For active video playback: inspects aspect-preserving 1:1 square crops of the
+                    //    video player so 16:9/portrait YouTube faces are 3.5x larger and undistorted!
+                    if (scanSubRegions &&
                         screenedRegions.isNotEmpty() &&
                         faceInteractions.kissingGeometryScore < 0.72f
                     ) {
                         val faceCandidateTiles = screenedRegions
                             .filter {
-                                it.coverage.overallSkinRatio >= 0.035f ||
+                                isVideoPlayback ||
+                                    it.coverage.overallSkinRatio >= 0.035f ||
                                     (tileExplicitScores[it.index] ?: 0f) >= 0.14f
                             }
                             .sortedWith(
@@ -480,10 +540,10 @@ class OnDeviceVisualClassifier(
 
             val maxTileSkin = screenedRegions.maxOfOrNull { it.coverage.overallSkinRatio } ?: 0f
             val shouldRunSceneContext = !resourceProfile.isInLowMemoryCooldown(startMs) && (
-                peakExplicit >= 0.16f ||
-                    peakCoverage.overallSkinRatio >= 0.08f ||
-                    fullCoverage.overallSkinRatio >= 0.09f ||
-                    maxTileSkin >= 0.08f ||
+                peakExplicit >= (if (isVideoPlayback) 0.12f else 0.16f) ||
+                    peakCoverage.overallSkinRatio >= (if (isVideoPlayback) 0.06f else 0.08f) ||
+                    fullCoverage.overallSkinRatio >= (if (isVideoPlayback) 0.06f else 0.09f) ||
+                    maxTileSkin >= (if (isVideoPlayback) 0.06f else 0.08f) ||
                     faceInteractions.kissingGeometryScore >= 0.30f ||
                     faceInteractions.intimateProximityScore >= 0.40f
                 )
@@ -492,7 +552,7 @@ class OnDeviceVisualClassifier(
                 val scene = ensureSceneRunner()
                 if (scene != null) {
                     val stage3Targets = LinkedHashSet<VisualRegionAnalyzer.PixelRect>(3)
-                    if (peakCropRect != null && maxCropExplicit >= explicitFull + 0.06f) {
+                    if (peakCropRect != null && (maxCropExplicit >= explicitFull + 0.04f || isVideoPlayback)) {
                         stage3Targets.add(peakCropRect)
                     }
                     if (peakIntimateTileRect != null &&
@@ -500,9 +560,9 @@ class OnDeviceVisualClassifier(
                     ) {
                         stage3Targets.add(peakIntimateTileRect)
                     }
-                    if (includeQuadrants && stage3Targets.size < budget.maxSceneContextTilesPerFrame) {
+                    if (scanSubRegions && stage3Targets.size < budget.maxSceneContextTilesPerFrame) {
                         val topSkinTile = screenedRegions
-                            .filter { it.coverage.overallSkinRatio >= 0.07f }
+                            .filter { it.coverage.overallSkinRatio >= 0.055f }
                             .maxByOrNull { it.coverage.overallSkinRatio + (tileExplicitScores[it.index] ?: 0f) }
                         if (topSkinTile != null) {
                             stage3Targets.add(topSkinTile.rect)
@@ -594,7 +654,8 @@ class OnDeviceVisualClassifier(
                 regionsScanned = regionsScanned,
                 fullFrameHash = currentHash,
                 peakTileHash = peakTileHash,
-                tileHashes = tileHashes
+                tileHashes = tileHashes,
+                temporalSignature = temporalSignature
             )
         } catch (t: Throwable) {
             Log.w(TAG, "Visual frame inference error: ${t.message}")

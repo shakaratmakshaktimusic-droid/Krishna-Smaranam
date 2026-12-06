@@ -47,7 +47,10 @@ import com.example.vision.AiVerdict
 import com.example.vision.AdaptiveVisualScheduler
 import com.example.vision.toAiVerdict
 import com.example.vision.MediaProjectionBurstService
+import com.example.vision.MultimodalCaptionAndContextFusion
+import com.example.vision.TemporalVisualRiskTracker
 import com.example.vision.VisualAnalysisContext
+import com.example.vision.VisualCategory
 import com.example.vision.VisualDecision
 import com.example.vision.VisualFrameAnalysisResult
 import com.example.vision.VisualRegionAnalyzer
@@ -309,6 +312,15 @@ class FreedomAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var delayedImageRecheckPendingKey: String = ""
+
+    @Volatile
+    private var isStaticVideoBackoffActive: Boolean = false
+
+    @Volatile
+    private var pendingVideoSceneCutBurst: Boolean = false
+
+    @Volatile
+    private var uncertainStaticRecheckCount: Int = 0
 
     private val visualScreenshotCallbackExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "SmaranamShotCb").apply { isDaemon = true }
@@ -1879,6 +1891,34 @@ class FreedomAccessibilityService : AccessibilityService() {
                 // Silent Always-On Adult / Mature-Media Protection inside YouTube & Morphe YT
                 // (Evaluates active playback, active Search Results + visible result cards/playlists,
                 //  open Playlists, and non-History recommendations — NEVER fires Back on Watch History!)
+                val ytSemanticEval = if (!ytSnapshot.isWatchHistoryOrProfileScreen) {
+                    val primaryYtTitle = when {
+                        ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.WATCH_PLAYER ||
+                            ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.LIVE_PLAYER ||
+                            ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.SHORTS_PLAYER ||
+                            ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.MINI_PLAYER ->
+                            ytSnapshot.activeVideoTitle
+                        ytSnapshot.isSearchResultsScreen -> ytSnapshot.activeSearchQuery
+                        ytSnapshot.isPlaylistScreen -> ytSnapshot.activeVideoTitle
+                        else -> null
+                    }
+                    val ytSurfaceSnippets = if (ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH &&
+                        !ytSnapshot.isSearchResultsScreen &&
+                        !ytSnapshot.isPlaylistScreen
+                    ) {
+                        ytSnapshot.visibleCardSnippets
+                    } else {
+                        ytSnapshot.allVisibleSnippets
+                    }
+                    container.semanticIntentEngine.evaluateSurfaceTitleOrPage(
+                        primaryTitle = primaryYtTitle,
+                        visibleSnippets = ytSurfaceSnippets,
+                        packageName = pkg,
+                        nowElapsedMs = SystemClock.elapsedRealtime()
+                    )
+                } else {
+                    null
+                }
                 val adultCutAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
                     screenMode = ytSnapshot.screenMode,
                     activeVideoTitle = ytSnapshot.activeVideoTitle,
@@ -1889,16 +1929,34 @@ class FreedomAccessibilityService : AccessibilityService() {
                     isPlaylistScreen = ytSnapshot.isPlaylistScreen,
                     isWatchHistoryOrProfileScreen = ytSnapshot.isWatchHistoryOrProfileScreen,
                     visibleCardSnippets = ytSnapshot.visibleCardSnippets
-                )
+                ) ?: if (ytSemanticEval?.verdict == AiVerdict.UNSAFE) {
+                    when (ytSnapshot.screenMode) {
+                        YouTubeStudyEngine.ScreenMode.WATCH_PLAYER,
+                        YouTubeStudyEngine.ScreenMode.LIVE_PLAYER ->
+                            YouTubeStudyEngine.PlaybackCutAction.CLOSE_WATCH_AND_MINIPLAYER
+                        YouTubeStudyEngine.ScreenMode.MINI_PLAYER ->
+                            YouTubeStudyEngine.PlaybackCutAction.CLOSE_MINIPLAYER_ONLY
+                        YouTubeStudyEngine.ScreenMode.SHORTS_PLAYER ->
+                            YouTubeStudyEngine.PlaybackCutAction.EXIT_SHORTS_TO_HOME
+                        YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
+                        YouTubeStudyEngine.ScreenMode.CHANNEL_PAGE ->
+                            YouTubeStudyEngine.PlaybackCutAction.EXIT_SEARCH_RESULTS
+                    }
+                } else {
+                    null
+                }
                 if (adultCutAction != null) {
                     enforceYouTubeInAppVideoCut(
                         blockedPackage = pkg,
                         root = root,
                         cutAction = adultCutAction,
-                        reason = if (adultCutAction == YouTubeStudyEngine.PlaybackCutAction.EXIT_SEARCH_RESULTS) {
-                            "Explicit search, playlist, or recommendation filtered in ${ytClient.displayName}"
-                        } else {
-                            "Inappropriate or mature content filtered in ${ytClient.displayName}"
+                        reason = when {
+                            ytSemanticEval?.verdict == AiVerdict.UNSAFE ->
+                                "Semantic video title guard (${ytSemanticEval.intent.displayCategory}) in ${ytClient.displayName}"
+                            adultCutAction == YouTubeStudyEngine.PlaybackCutAction.EXIT_SEARCH_RESULTS ->
+                                "Explicit search, playlist, or recommendation filtered in ${ytClient.displayName}"
+                            else ->
+                                "Inappropriate or mature content filtered in ${ytClient.displayName}"
                         },
                         notificationText = "Inappropriate content filtered by Freedom.",
                         sessionId = sessionId,
@@ -1935,7 +1993,12 @@ class FreedomAccessibilityService : AccessibilityService() {
                     screenWidth = screenWidth,
                     screenHeight = screenHeight,
                     isNativeThirdPartyApp = false,
-                    contentTransitionKey = ytContentKey
+                    contentTransitionKey = ytContentKey,
+                    semanticEvaluation = ytSemanticEval,
+                    videoPlayerBounds = ytSnapshot.videoPlayerBounds,
+                    isPortraitWatchLayout = (ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.WATCH_PLAYER ||
+                        ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.LIVE_PLAYER),
+                    activeMediaTitle = ytSnapshot.activeVideoTitle
                 )
                 continue
             }
@@ -2338,15 +2401,38 @@ class FreedomAccessibilityService : AccessibilityService() {
                     }
                 }
 
+                val isImageSearchOrPreview = nativeGoogleImageSearchActive ||
+                    BrowserUrlExtractor.isGoogleImagesOrMediaPreview(
+                        rawUrl = rawUrl,
+                        visibleSnippets = pageSnippets,
+                        isGoogleApp = isGoogleApp
+                    )
                 val pageCheck = InAppAdultFilterEngine.evaluateActiveContent(
                     urlOrQuery = activeSearchQuery ?: rawUrl,
                     visibleSnippets = pageSnippets
                 )
-                if (!isUserAllowlisted && pageCheck.isFlagged) {
+                val browserMediaTitle = YouTubeAccessibilityInspector.extractWatchTitleFromSnippets(pageSnippets)
+                val pageSemanticEval = if (!isUserAllowlisted) {
+                    container.semanticIntentEngine.evaluateSurfaceTitleOrPage(
+                        primaryTitle = browserMediaTitle ?: activeSearchQuery,
+                        visibleSnippets = pageSnippets,
+                        packageName = pkg,
+                        nowElapsedMs = SystemClock.elapsedRealtime(),
+                        allowNeutralSearchQueryGrid = isImageSearchOrPreview
+                    )
+                } else {
+                    null
+                }
+                if (!isUserAllowlisted && (pageCheck.isFlagged || pageSemanticEval?.verdict == AiVerdict.UNSAFE)) {
+                    val blockReason = when {
+                        pageSemanticEval?.verdict == AiVerdict.UNSAFE ->
+                            "Semantic page/title guard: ${pageSemanticEval.intent.displayCategory}"
+                        else -> pageCheck.reason.ifBlank { "Inappropriate search results or page filtered" }
+                    }
                     enforceContentProtectionEviction(
                         blockedPackage = pkg,
                         navigateHome = false,
-                        reason = pageCheck.reason.ifBlank { "Inappropriate search results or page filtered" },
+                        reason = blockReason,
                         notificationText = "Inappropriate or mature content filtered by Freedom.",
                         sessionId = sessionId
                     )
@@ -2355,12 +2441,6 @@ class FreedomAccessibilityService : AccessibilityService() {
 
                 // Always-on on-device visual recognition for Browsers, WebViews & Google App
                 if (!isUserAllowlisted) {
-                    val isImageSearchOrPreview = nativeGoogleImageSearchActive ||
-                        BrowserUrlExtractor.isGoogleImagesOrMediaPreview(
-                            rawUrl = rawUrl,
-                            visibleSnippets = pageSnippets,
-                            isGoogleApp = isGoogleApp
-                        )
                     val accessibilityImageRegions = if (isImageSearchOrPreview || webInfo.isKnownBrowser || isGoogleApp) {
                         BrowserUrlExtractor.collectVisibleImageRegions(
                             root = root,
@@ -2384,6 +2464,16 @@ class FreedomAccessibilityService : AccessibilityService() {
                         topVisibleSnippets = pageSnippets,
                         isImageSearchOrPreview = isImageSearchOrPreview
                     )
+                    val lowerRawUrl = rawUrl?.lowercase().orEmpty()
+                    val isBrowserWatchLayout = lowerRawUrl.contains("youtube.com/watch") ||
+                        lowerRawUrl.contains("youtu.be/") ||
+                        lowerRawUrl.contains("dailymotion.com/video") ||
+                        lowerRawUrl.contains("vimeo.com/")
+                    val effectiveSemanticForVisual = when {
+                        pageSemanticEval?.verdict == AiVerdict.UNCERTAIN -> pageSemanticEval
+                        semanticQueryEval != null -> semanticQueryEval
+                        else -> pageSemanticEval
+                    }
                     maybeScheduleOnDeviceVisualInspection(
                         pkg = pkg,
                         contentConfig = contentConfig,
@@ -2400,7 +2490,10 @@ class FreedomAccessibilityService : AccessibilityService() {
                         isImageSearchOrPreview = isImageSearchOrPreview,
                         contentTransitionKey = contentKey,
                         accessibilityImageRegions = accessibilityImageRegions,
-                        semanticEvaluation = semanticQueryEval
+                        semanticEvaluation = effectiveSemanticForVisual,
+                        rawUrl = rawUrl,
+                        isPortraitWatchLayout = isBrowserWatchLayout,
+                        activeMediaTitle = browserMediaTitle
                     )
                 }
             } else {
@@ -2428,11 +2521,22 @@ class FreedomAccessibilityService : AccessibilityService() {
                     urlOrQuery = null,
                     visibleSnippets = snippets
                 )
-                if (res.isFlagged) {
+                val nativeSemanticEval = container.semanticIntentEngine.evaluateSurfaceTitleOrPage(
+                    primaryTitle = snippets.firstOrNull(),
+                    visibleSnippets = snippets,
+                    packageName = pkg,
+                    nowElapsedMs = SystemClock.elapsedRealtime()
+                )
+                if (res.isFlagged || nativeSemanticEval.verdict == AiVerdict.UNSAFE) {
+                    val blockReason = when {
+                        nativeSemanticEval.verdict == AiVerdict.UNSAFE ->
+                            "Semantic in-app guard: ${nativeSemanticEval.intent.displayCategory}"
+                        else -> res.reason.ifBlank { "Inappropriate in-app content filtered" }
+                    }
                     enforceContentProtectionEviction(
                         blockedPackage = pkg,
                         navigateHome = false,
-                        reason = res.reason.ifBlank { "Inappropriate in-app content filtered" },
+                        reason = blockReason,
                         notificationText = "Inappropriate content filtered by Freedom.",
                         sessionId = sessionId,
                         isNativeThirdPartyApp = true
@@ -2453,7 +2557,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                     sessionId = sessionId,
                     screenWidth = screenWidth,
                     screenHeight = screenHeight,
-                    isNativeThirdPartyApp = true
+                    isNativeThirdPartyApp = true,
+                    semanticEvaluation = nativeSemanticEval
                 )
             }
         }
@@ -2484,7 +2589,11 @@ class FreedomAccessibilityService : AccessibilityService() {
         isImageSearchOrPreview: Boolean = false,
         contentTransitionKey: String = "",
         accessibilityImageRegions: List<VisualRegionAnalyzer.PixelRect> = emptyList(),
-        semanticEvaluation: SemanticEvaluationResult? = null
+        semanticEvaluation: SemanticEvaluationResult? = null,
+        rawUrl: String? = null,
+        videoPlayerBounds: Rect? = null,
+        isPortraitWatchLayout: Boolean = false,
+        activeMediaTitle: String? = null
     ) {
         if (!contentConfig.visualProtectionEnabled) return
         val container = (applicationContext as? FreedomApplication)?.container ?: return
@@ -2507,8 +2616,12 @@ class FreedomAccessibilityService : AccessibilityService() {
             overlayManager.dismissTransientInspectionVeil()
             delayedImageRecheckPendingKey = ""
             consecutiveScreenshotFailures = 0
+            uncertainStaticRecheckCount = 0
+            isStaticVideoBackoffActive = false
+            pendingVideoSceneCutBurst = false
             tabRevalidationState.onForegroundTransition(pkg, forceVisualBypass = true)
             container.semanticIntentEngine.onPackageChanged(pkg)
+            container.temporalVisualRiskTracker.reset(pkg)
         }
         activeVisualForegroundPkg = pkg
         container.visualDecisionEngine.onForegroundPackageChanged(pkg)
@@ -2520,7 +2633,9 @@ class FreedomAccessibilityService : AccessibilityService() {
         val isVideoLikely = AdaptiveVisualScheduler.isVideoPlaybackLikely(
             packageName = pkg,
             isYouTubeClient = isYouTubeClient,
-            isYouTubeWatchOrShorts = isYouTubeWatchOrShorts
+            isYouTubeWatchOrShorts = isYouTubeWatchOrShorts,
+            rawUrl = rawUrl,
+            visibleSnippets = contextSnippets
         )
 
         val fingerprintChanged = tabRevalidationState.onContentFingerprintObserved(pkg, contentTransitionKey)
@@ -2529,6 +2644,11 @@ class FreedomAccessibilityService : AccessibilityService() {
         val forcedBypassPending = tabRevalidationState.hasForcedVisualBypass(pkg)
         if (contentChanged || forcedBypassPending) {
             delayedImageRecheckPendingKey = ""
+            isStaticVideoBackoffActive = false
+            if (contentChanged) {
+                uncertainStaticRecheckCount = 0
+                container.temporalVisualRiskTracker.reset(pkg)
+            }
         }
         val recentTransitionOrScroll = contentChanged ||
             forcedBypassPending ||
@@ -2540,15 +2660,16 @@ class FreedomAccessibilityService : AccessibilityService() {
             nowElapsedMs = nowElapsed,
             lastCaptureElapsedMs = lastVisualCaptureElapsedMs,
             isInteractive = isInteractive,
-            isBurstEscalated = isBurstEscalated || forcedBypassPending,
+            isBurstEscalated = isBurstEscalated || forcedBypassPending || pendingVideoSceneCutBurst,
             isMediaProjectionActive = burstServiceActive,
             isVideoPlaybackLikely = isVideoLikely,
-            isScreenTransitionOrScroll = recentTransitionOrScroll
+            isScreenTransitionOrScroll = recentTransitionOrScroll,
+            isStaticVideoBackoff = isStaticVideoBackoffActive
         )
         if (!shouldCapture) {
             // If a forced revalidation (e.g., tab return after block) arrived before the minimum
             // capture interval elapsed, schedule an immediate follow-up instead of dropping it!
-            if (forcedBypassPending || contentChanged) {
+            if (forcedBypassPending || contentChanged || (isVideoLikely && pendingVideoSceneCutBurst)) {
                 tabRevalidationState.markPendingRevalidation(pkg, captureEpoch)
                 val waitMs = AdaptiveVisualScheduler.requiredIntervalMs(
                     isBurstEscalated = true,
@@ -2562,14 +2683,16 @@ class FreedomAccessibilityService : AccessibilityService() {
         }
         if (!visualCaptureInFlight.compareAndSet(false, true)) {
             // Never silently drop a tab-switch or retry event while another capture is running!
-            if (contentChanged || forcedBypassPending || isImageSearchOrPreview) {
+            if (contentChanged || forcedBypassPending || isImageSearchOrPreview || isVideoLikely) {
                 tabRevalidationState.markPendingRevalidation(pkg, captureEpoch)
             }
             return
         }
 
         val consumedForcedBypass = tabRevalidationState.consumeForcedVisualBypass(pkg)
-        val bypassStatic = isBurstEscalated || contentChanged || consumedForcedBypass
+        val consumedSceneCutBurst = pendingVideoSceneCutBurst
+        pendingVideoSceneCutBurst = false
+        val bypassStatic = isBurstEscalated || contentChanged || consumedForcedBypass || consumedSceneCutBurst
         lastVisualCaptureElapsedMs = nowElapsed
         if (contentTransitionKey.isNotEmpty()) {
             lastVisualContentKey = contentTransitionKey
@@ -2579,12 +2702,10 @@ class FreedomAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacks(visualIdleUnloadRunnable)
         mainHandler.postDelayed(visualIdleUnloadRunnable, AdaptiveVisualScheduler.IDLE_UNLOAD_MS)
 
-        // Risk-gated transient inspection veil: shown when entering or returning to a Google
-        // Images preview, Wikimedia file, or image-search transition. Dismissed immediately on SAFE.
-        val showVeil = isImageSearchOrPreview && (contentChanged || consumedForcedBypass) && !isYouTubeClient
-        if (showVeil) {
-            overlayManager.showTransientInspectionVeil(maxDurationMs = 950L)
-        }
+        // Never flash a full-screen blue veil before takeScreenshot(): on Android 11+,
+        // TYPE_ACCESSIBILITY_OVERLAY is captured inside takeScreenshot(), which blinds the
+        // classifier and creates a glitchy UNCERTAIN -> dismiss -> re-show flicker loop.
+        val showVeil = false
 
         val includeQuadrants = AdaptiveVisualScheduler.shouldScanQuadrants(pkg, isKnownBrowser) ||
             isImageSearchOrPreview
@@ -2613,6 +2734,17 @@ class FreedomAccessibilityService : AccessibilityService() {
                             bitmapWidth = capturedBitmap.width,
                             bitmapHeight = capturedBitmap.height
                         )
+                        val scaledVideoBounds = videoPlayerBounds?.let { vb ->
+                            VisualRegionAnalyzer.scaleRegionsToBitmap(
+                                regions = listOf(
+                                    VisualRegionAnalyzer.PixelRect(vb.left, vb.top, vb.right, vb.bottom, fromAccessibility = true)
+                                ),
+                                screenWidth = screenWidth,
+                                screenHeight = screenHeight,
+                                bitmapWidth = capturedBitmap.width,
+                                bitmapHeight = capturedBitmap.height
+                            ).firstOrNull()
+                        }
                         processCapturedVisualFrame(
                             bitmap = capturedBitmap,
                             pkg = pkg,
@@ -2634,7 +2766,10 @@ class FreedomAccessibilityService : AccessibilityService() {
                             contentTransitionKey = contentTransitionKey,
                             recentTransitionOrScroll = recentTransitionOrScroll,
                             veilShown = showVeil,
-                            semanticEvaluation = semanticEvaluation
+                            semanticEvaluation = semanticEvaluation,
+                            videoPlayerBounds = scaledVideoBounds,
+                            isPortraitWatchLayout = isPortraitWatchLayout,
+                            activeMediaTitle = activeMediaTitle
                         )
                     } else {
                         scheduleScreenshotFailureRetry(pkg, captureEpoch, showVeil, isImageSearchOrPreview)
@@ -2725,6 +2860,17 @@ class FreedomAccessibilityService : AccessibilityService() {
                                 bitmapWidth = frameToAnalyze.width,
                                 bitmapHeight = frameToAnalyze.height
                             )
+                            val scaledVideoBounds = videoPlayerBounds?.let { vb ->
+                                VisualRegionAnalyzer.scaleRegionsToBitmap(
+                                    regions = listOf(
+                                        VisualRegionAnalyzer.PixelRect(vb.left, vb.top, vb.right, vb.bottom, fromAccessibility = true)
+                                    ),
+                                    screenWidth = screenWidth,
+                                    screenHeight = screenHeight,
+                                    bitmapWidth = frameToAnalyze.width,
+                                    bitmapHeight = frameToAnalyze.height
+                                ).firstOrNull()
+                            }
 
                             serviceScope.launch(Dispatchers.Default) {
                                 try {
@@ -2749,7 +2895,10 @@ class FreedomAccessibilityService : AccessibilityService() {
                                         contentTransitionKey = contentTransitionKey,
                                         recentTransitionOrScroll = recentTransitionOrScroll,
                                         veilShown = showVeil,
-                                        semanticEvaluation = semanticEvaluation
+                                        semanticEvaluation = semanticEvaluation,
+                                        videoPlayerBounds = scaledVideoBounds,
+                                        isPortraitWatchLayout = isPortraitWatchLayout,
+                                        activeMediaTitle = activeMediaTitle
                                     )
                                 } finally {
                                     try {
@@ -2832,7 +2981,10 @@ class FreedomAccessibilityService : AccessibilityService() {
         contentTransitionKey: String = "",
         recentTransitionOrScroll: Boolean = false,
         veilShown: Boolean = false,
-        semanticEvaluation: SemanticEvaluationResult? = null
+        semanticEvaluation: SemanticEvaluationResult? = null,
+        videoPlayerBounds: VisualRegionAnalyzer.PixelRect? = null,
+        isPortraitWatchLayout: Boolean = false,
+        activeMediaTitle: String? = null
     ) {
         val container = (applicationContext as? FreedomApplication)?.container ?: run {
             if (veilShown && !tabRevalidationState.isEpochStale(captureEpoch)) {
@@ -2848,7 +3000,9 @@ class FreedomAccessibilityService : AccessibilityService() {
             bypassStaticSkip = bypassStaticSkip,
             accessibilityImageRegions = accessibilityImageRegions,
             captureElapsedMs = captureElapsedMs,
-            isVideoPlayback = isVideoLikely
+            isVideoPlayback = isVideoLikely,
+            videoPlayerBounds = videoPlayerBounds,
+            isPortraitWatchLayout = isPortraitWatchLayout
         )
 
         // Discard stale result if user switched apps OR switched tabs inside the same app!
@@ -2863,17 +3017,87 @@ class FreedomAccessibilityService : AccessibilityService() {
         }
 
         val nowElapsed = SystemClock.elapsedRealtime()
+        // Live temporal video tracking: detects sharp mid-video scene cuts, static lecture backoff,
+        // and brief unsafe flashes appearing IN BETWEEN normal scenes inside a 12-second window.
+        val temporalEval: TemporalVisualRiskTracker.TemporalEvaluation? =
+            if (isVideoLikely && result is VisualFrameAnalysisResult.Analyzed && result.temporalSignature != null) {
+                val scores = result.scores
+                val isRelProtected = com.example.vision.VisualContentDecisionEngine.isReligiousDevotionalProtected(
+                    scores = scores,
+                    religiousTextCue = com.example.vision.VisualContentDecisionEngine.hasReligiousDevotionalText(analysisContext.contextSnippets),
+                    explicitTextCue = analysisContext.hasExplicitTextCue
+                )
+                val isMaleExempt = com.example.vision.VisualContentDecisionEngine.isMaleUpperBodyModestExempt(
+                    scores = scores,
+                    contextSnippets = analysisContext.contextSnippets,
+                    explicitTextCue = analysisContext.hasExplicitTextCue
+                )
+                val frameRisk = TemporalVisualRiskTracker.computeFrameRiskScore(
+                    scores = scores,
+                    strictRomanticKissingEnabled = analysisContext.strictRomanticKissingEnabled,
+                    isReligiousProtected = isRelProtected,
+                    isMaleUpperBodyExempt = isMaleExempt
+                )
+                val tEval = container.temporalVisualRiskTracker.observeFrame(
+                    packageName = pkg,
+                    signature = result.temporalSignature,
+                    frameRiskScore = frameRisk,
+                    nowElapsedMs = nowElapsed
+                )
+                isStaticVideoBackoffActive = tEval.samplingAdvice == TemporalVisualRiskTracker.SamplingAdvice.STATIC_LECTURE_BACKOFF
+                pendingVideoSceneCutBurst = tEval.samplingAdvice == TemporalVisualRiskTracker.SamplingAdvice.IMMEDIATE_SCENE_CUT_BURST
+                tEval
+            } else {
+                null
+            }
+
         val multimodalVerdict = container.visualSemanticEngine.interpretAndFuse(
             frameResult = result,
             visualContext = analysisContext,
             decisionEngine = container.visualDecisionEngine,
             semanticResult = semanticEvaluation,
-            nowElapsedMs = nowElapsed
+            nowElapsedMs = nowElapsed,
+            temporalEvaluation = temporalEval
         )
-        val evaluation = multimodalVerdict.evaluation
-        val decision = evaluation.decision
+
+        // Tier-1 privacy-safe caption/title + temporal sequence fusion (zero microphone/audio!)
+        val fusedVideoVerdict = if (isVideoLikely) {
+            val captionMeta = MultimodalCaptionAndContextFusion.CaptionAndMediaMetadata(
+                visibleCaptionLines = analysisContext.contextSnippets.take(4),
+                mediaTitle = activeMediaTitle.orEmpty()
+            )
+            MultimodalCaptionAndContextFusion.fuse(
+                visualVerdict = multimodalVerdict,
+                temporalEvaluation = temporalEval,
+                captionMetadata = captionMeta,
+                semanticEngine = container.semanticIntentEngine,
+                packageName = pkg,
+                nowElapsedMs = nowElapsed
+            )
+        } else {
+            null
+        }
+
+        val baseEvaluation = multimodalVerdict.evaluation
+        val effectiveVerdict = if (fusedVideoVerdict?.verdict == AiVerdict.UNSAFE) {
+            AiVerdict.UNSAFE
+        } else {
+            baseEvaluation.verdict
+        }
+        val decision = if (effectiveVerdict == AiVerdict.UNSAFE && baseEvaluation.decision !is VisualDecision.BlockImmediate) {
+            VisualDecision.BlockImmediate(
+                reason = "Mid-video unsafe sequence or caption confirmed on-device",
+                notificationText = "Inappropriate mid-video scene was blocked on-device.",
+                category = (baseEvaluation.decision as? VisualDecision.EscalateBorderlineBurst)?.category
+                    ?: VisualCategory.INTIMATE_SUGGESTIVE,
+                confidence = fusedVideoVerdict?.confidence ?: 0.88f,
+                zeroDelayExplicit = false
+            )
+        } else {
+            baseEvaluation.decision
+        }
         container.visualClassifier.recordPolicyOutcome(
-            verdict = evaluation.verdict,
+            verdict = effectiveVerdict,
             blockCategory = (decision as? VisualDecision.BlockImmediate)?.category
         )
 
@@ -2886,7 +3110,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                 packageName = pkg,
                 fullFrameHash = result.fullFrameHash,
                 peakTileHash = result.peakTileHash,
-                verdict = evaluation.verdict,
+                verdict = effectiveVerdict,
                 category = block?.category,
                 confidence = block?.confidence ?: result.scores.peakExplicitScore,
                 reason = block?.reason ?: "",
@@ -2897,7 +3121,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             )
         }
 
-        when (evaluation.verdict) {
+        when (effectiveVerdict) {
             AiVerdict.UNSAFE -> {
                 val blockDecision = decision as? VisualDecision.BlockImmediate ?: run {
                     if (veilShown) overlayManager.dismissTransientInspectionVeil()
@@ -2932,41 +3156,59 @@ class FreedomAccessibilityService : AccessibilityService() {
                     isMediaProjectionActive = burstServiceActive,
                     isVideoPlaybackLikely = isVideoLikely
                 )
-                // Keep the bounded protective veil up during an active image-preview blur/borderline
-                // recheck (auto-removed by FreedomOverlayManager's hard 1500ms safety cap) so unsafe
-                // images are not exposed prematurely before confirmation finishes.
-                val keepVeilForRecheck = veilShown && analysisContext.isImageSearchOrPreview &&
-                    (decision is VisualDecision.EscalateBorderlineBurst || result is VisualFrameAnalysisResult.SkippedStatic)
-                if (veilShown && !keepVeilForRecheck) {
+                if (veilShown) {
                     overlayManager.dismissTransientInspectionVeil()
                 }
 
                 if (result is VisualFrameAnalysisResult.SkippedStatic) {
-                    // Static frame whose previous verdict was NOT confirmed SAFE -> force fresh scan!
-                    tabRevalidationState.onForegroundTransition(pkg, forceVisualBypass = true)
-                    container.visualClassifier.invalidateFrameCache(pkg)
-                    mainHandler.removeCallbacks(visualRecheckRunnable)
-                    mainHandler.postDelayed(visualRecheckRunnable, delayMs.coerceAtMost(420L))
+                    // Static frame whose previous verdict was NOT confirmed SAFE -> force up to 2
+                    // fresh scans (never fails open / never cached SAFE, and never spins infinitely!).
+                    if (uncertainStaticRecheckCount < 2) {
+                        uncertainStaticRecheckCount++
+                        tabRevalidationState.onForegroundTransition(pkg, forceVisualBypass = true)
+                        container.visualClassifier.invalidateFrameCache(pkg)
+                        mainHandler.removeCallbacks(visualRecheckRunnable)
+                        mainHandler.postDelayed(visualRecheckRunnable, delayMs.coerceAtMost(480L))
+                    } else if (isVideoLikely && activeVisualForegroundPkg == pkg) {
+                        val nextVideoDelayMs = AdaptiveVisualScheduler.requiredIntervalMs(
+                            isBurstEscalated = false,
+                            isMediaProjectionActive = burstServiceActive,
+                            isVideoPlaybackLikely = true,
+                            isStaticVideoBackoff = true
+                        )
+                        mainHandler.removeCallbacks(visualRecheckRunnable)
+                        mainHandler.postDelayed(visualRecheckRunnable, nextVideoDelayMs)
+                    }
                 } else if (decision is VisualDecision.EscalateBorderlineBurst) {
+                    uncertainStaticRecheckCount = 0
                     mainHandler.removeCallbacks(visualRecheckRunnable)
                     mainHandler.postDelayed(visualRecheckRunnable, delayMs)
                 } else if (analysisContext.isImageSearchOrPreview && activeVisualForegroundPkg == pkg) {
-                    // Unavailable / blank frame during image preview -> retry rather than failing open
-                    mainHandler.removeCallbacks(visualRecheckRunnable)
-                    mainHandler.postDelayed(visualRecheckRunnable, delayMs.coerceAtMost(650L))
+                    // Unavailable / blank frame during image preview -> bounded retry rather than
+                    // failing open or spinning endlessly on FLAG_SECURE / blank frames.
+                    if (uncertainStaticRecheckCount < 2) {
+                        uncertainStaticRecheckCount++
+                        mainHandler.removeCallbacks(visualRecheckRunnable)
+                        mainHandler.postDelayed(visualRecheckRunnable, delayMs.coerceAtMost(700L))
+                    }
                 } else if (isVideoLikely && activeVisualForegroundPkg == pkg) {
-                    mainHandler.removeCallbacks(visualRecheckRunnable)
-                    mainHandler.postDelayed(
-                        visualRecheckRunnable,
-                        AdaptiveVisualScheduler.CALM_VIDEO_INTERVAL_MS
+                    val nextVideoDelayMs = AdaptiveVisualScheduler.requiredIntervalMs(
+                        isBurstEscalated = pendingVideoSceneCutBurst,
+                        isMediaProjectionActive = burstServiceActive,
+                        isVideoPlaybackLikely = true,
+                        isStaticVideoBackoff = isStaticVideoBackoffActive
                     )
+                    mainHandler.removeCallbacks(visualRecheckRunnable)
+                    mainHandler.postDelayed(visualRecheckRunnable, nextVideoDelayMs)
                 }
             }
 
             AiVerdict.SAFE -> {
+                uncertainStaticRecheckCount = 0
                 if (veilShown) overlayManager.dismissTransientInspectionVeil()
                 val wasBlurred = (result as? VisualFrameAnalysisResult.Analyzed)?.scores?.isBlurredPreview == true
-                if ((analysisContext.isImageSearchOrPreview || wasBlurred || recentTransitionOrScroll) &&
+                if (!isVideoLikely &&
+                    (analysisContext.isImageSearchOrPreview || wasBlurred || recentTransitionOrScroll) &&
                     contentTransitionKey.isNotEmpty() &&
                     delayedImageRecheckPendingKey != contentTransitionKey &&
                     activeVisualForegroundPkg == pkg
@@ -2982,11 +3224,17 @@ class FreedomAccessibilityService : AccessibilityService() {
                     mainHandler.removeCallbacks(delayedImageRecheckRunnable)
                     mainHandler.postDelayed(delayedImageRecheckRunnable, delayMs)
                 } else if (isVideoLikely && activeVisualForegroundPkg == pkg) {
-                    mainHandler.removeCallbacks(visualRecheckRunnable)
-                    mainHandler.postDelayed(
-                        visualRecheckRunnable,
-                        AdaptiveVisualScheduler.CALM_VIDEO_INTERVAL_MS
+                    // ALWAYS keep continuous mid-video monitoring alive (600ms MediaProjection /
+                    // 1,050ms Accessibility during motion; 320ms/1,020ms on sharp scene cuts;
+                    // 2,400ms backoff ONLY when static lecture slides are confirmed!).
+                    val nextVideoDelayMs = AdaptiveVisualScheduler.requiredIntervalMs(
+                        isBurstEscalated = pendingVideoSceneCutBurst,
+                        isMediaProjectionActive = burstServiceActive,
+                        isVideoPlaybackLikely = true,
+                        isStaticVideoBackoff = isStaticVideoBackoffActive
                     )
+                    mainHandler.removeCallbacks(visualRecheckRunnable)
+                    mainHandler.postDelayed(visualRecheckRunnable, nextVideoDelayMs)
                 }
             }
         }

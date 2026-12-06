@@ -10,7 +10,9 @@ import kotlin.math.min
 object AdaptiveVisualScheduler {
 
     const val CALM_WEB_INTERVAL_MS = 1_800L
-    const val CALM_VIDEO_INTERVAL_MS = 2_400L
+    const val CALM_VIDEO_INTERVAL_MS = 2_400L // Used for static-lecture backoff on motionless video frames
+    const val ACTIVE_VIDEO_ACCESSIBILITY_INTERVAL_MS = 1_050L // Continuous active mid-video cadence (2.3x faster)
+    const val ACTIVE_VIDEO_MEDIA_PROJECTION_INTERVAL_MS = 600L // High-speed mid-video cadence with MediaProjection
     const val TRANSITION_ACCESSIBILITY_INTERVAL_MS = 1_020L
     const val TRANSITION_MEDIA_PROJECTION_INTERVAL_MS = 320L
     const val BURST_ACCESSIBILITY_INTERVAL_MS = 1_050L
@@ -114,15 +116,67 @@ object AdaptiveVisualScheduler {
             lower.contains("shorts")
     }
 
+    private val BROWSER_VIDEO_URL_MARKERS = listOf(
+        "youtube.com/watch",
+        "m.youtube.com/watch",
+        "youtu.be/",
+        "youtube.com/shorts",
+        "youtube.com/live",
+        "vimeo.com/",
+        "dailymotion.com/video",
+        "twitch.tv/",
+        "instagram.com/reel",
+        "tiktok.com/",
+        "facebook.com/watch",
+        "facebook.com/reel",
+        "x.com/i/status",
+        "reddit.com/r/"
+    )
+
+    private val BROWSER_VIDEO_CONTROL_MARKERS = listOf(
+        "enter full screen",
+        "exit full screen",
+        "full screen",
+        "pause video",
+        "play video",
+        "seek slider",
+        "video player",
+        "mute audio",
+        "unmute audio",
+        "playback speed",
+        "captions"
+    )
+
     fun isVideoPlaybackLikely(
         packageName: String,
         isYouTubeClient: Boolean,
-        isYouTubeWatchOrShorts: Boolean
+        isYouTubeWatchOrShorts: Boolean,
+        rawUrl: String? = null,
+        visibleSnippets: List<String> = emptyList()
     ): Boolean {
         if (isYouTubeClient) return isYouTubeWatchOrShorts
         if (packageName in VIDEO_PLAYBACK_PACKAGES) return true
-        val lower = packageName.lowercase()
-        return lower.contains("videoplayer") || lower.contains("reels") || lower.contains("shorts")
+        val lowerPkg = packageName.lowercase()
+        if (lowerPkg.contains("videoplayer") || lowerPkg.contains("reels") || lowerPkg.contains("shorts")) {
+            return true
+        }
+        val lowerUrl = rawUrl?.lowercase().orEmpty()
+        if (lowerUrl.isNotEmpty() && BROWSER_VIDEO_URL_MARKERS.any { lowerUrl.contains(it) }) {
+            return true
+        }
+        if (visibleSnippets.isNotEmpty()) {
+            var playerCueHits = 0
+            for (s in visibleSnippets.take(24)) {
+                val ls = s.lowercase()
+                if (BROWSER_VIDEO_CONTROL_MARKERS.any { ls.contains(it) }) {
+                    playerCueHits++
+                    if (playerCueHits >= 2 || ls == "pause video" || ls == "play video" || ls == "video player") {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     /**
@@ -146,14 +200,17 @@ object AdaptiveVisualScheduler {
         isBurstEscalated: Boolean,
         isMediaProjectionActive: Boolean,
         isVideoPlaybackLikely: Boolean,
-        isScreenTransitionOrScroll: Boolean = false
+        isScreenTransitionOrScroll: Boolean = false,
+        isStaticVideoBackoff: Boolean = false
     ): Long {
         return when {
             isBurstEscalated && isMediaProjectionActive -> BURST_MEDIA_PROJECTION_INTERVAL_MS
             isBurstEscalated -> BURST_ACCESSIBILITY_INTERVAL_MS
             isScreenTransitionOrScroll && isMediaProjectionActive -> TRANSITION_MEDIA_PROJECTION_INTERVAL_MS
             isScreenTransitionOrScroll -> TRANSITION_ACCESSIBILITY_INTERVAL_MS
-            isVideoPlaybackLikely -> CALM_VIDEO_INTERVAL_MS
+            isVideoPlaybackLikely && isStaticVideoBackoff -> CALM_VIDEO_INTERVAL_MS
+            isVideoPlaybackLikely && isMediaProjectionActive -> ACTIVE_VIDEO_MEDIA_PROJECTION_INTERVAL_MS
+            isVideoPlaybackLikely -> ACTIVE_VIDEO_ACCESSIBILITY_INTERVAL_MS
             else -> CALM_WEB_INTERVAL_MS
         }
     }
@@ -165,7 +222,8 @@ object AdaptiveVisualScheduler {
         isBurstEscalated: Boolean,
         isMediaProjectionActive: Boolean,
         isVideoPlaybackLikely: Boolean,
-        isScreenTransitionOrScroll: Boolean = false
+        isScreenTransitionOrScroll: Boolean = false,
+        isStaticVideoBackoff: Boolean = false
     ): Boolean {
         if (!isInteractive) return false
         if (lastCaptureElapsedMs <= 0L) return true
@@ -173,7 +231,8 @@ object AdaptiveVisualScheduler {
             isBurstEscalated = isBurstEscalated,
             isMediaProjectionActive = isMediaProjectionActive,
             isVideoPlaybackLikely = isVideoPlaybackLikely,
-            isScreenTransitionOrScroll = isScreenTransitionOrScroll
+            isScreenTransitionOrScroll = isScreenTransitionOrScroll,
+            isStaticVideoBackoff = isStaticVideoBackoff
         )
         return (nowElapsedMs - lastCaptureElapsedMs) >= minInterval
     }

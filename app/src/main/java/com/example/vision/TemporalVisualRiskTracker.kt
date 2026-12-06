@@ -18,7 +18,7 @@ import kotlin.math.min
  *     sequences are caught reliably without false-blocking benign single-frame noise.
  */
 class TemporalVisualRiskTracker(
-    private val windowMs: Long = 8_000L
+    private val windowMs: Long = 12_000L
 ) {
     data class FrameSignature(
         val blockLuma64: IntArray, // 8x8 = 64 mean luminance values (0..255)
@@ -121,7 +121,7 @@ class TemporalVisualRiskTracker(
                 if (sample.isFlashSpike) flashCount++
             }
 
-            val flashDetected = flashCount >= 2 || (isFlash && weightedSum >= 1.15f)
+            val flashDetected = flashCount >= 2 || (isFlash && weightedSum >= 1.05f)
             val sequenceEscalation = flashDetected || weightedSum >= SEQUENCE_ESCALATION_THRESHOLD
 
             return TemporalEvaluation(
@@ -137,12 +137,51 @@ class TemporalVisualRiskTracker(
     }
 
     companion object {
-        private const val SCENE_CUT_THRESHOLD = 0.26f
+        private const val SCENE_CUT_THRESHOLD = 0.24f
         private const val STATIC_FRAME_THRESHOLD = 0.035f
-        private const val FLASH_SPIKE_THRESHOLD = 0.58f
-        private const val WINDOW_RECORD_THRESHOLD = 0.30f
-        private const val SEQUENCE_ESCALATION_THRESHOLD = 1.25f
-        private const val MAX_WINDOW_SAMPLES = 16
+        private const val FLASH_SPIKE_THRESHOLD = 0.52f
+        private const val WINDOW_RECORD_THRESHOLD = 0.28f
+        private const val SEQUENCE_ESCALATION_THRESHOLD = 1.15f
+        private const val MAX_WINDOW_SAMPLES = 20
+
+        /**
+         * Derives a unified normalized mid-video risk signal (0f..1f) from visual class scores
+         * while suppressing harmless devotional artwork/lectures with no hard explicit signal.
+         */
+        fun computeFrameRiskScore(
+            scores: VisualClassScores,
+            strictRomanticKissingEnabled: Boolean = true,
+            isReligiousProtected: Boolean = false,
+            isMaleUpperBodyExempt: Boolean = false
+        ): Float {
+            if (isReligiousProtected && scores.peakExplicitScore < 0.88f) return 0f
+            if (isMaleUpperBodyExempt && scores.peakExplicitScore < 0.82f) return 0f
+
+            val explicitComponent = scores.peakExplicitScore
+            val swimwearComponent = (scores.femaleSwimwearLingerieScore * 1.45f).coerceIn(0f, 1f)
+            val kissingComponent = if (strictRomanticKissingEnabled) {
+                max(scores.kissingGeometryScore, if (scores.hasLipContact) 0.72f else 0f)
+            } else {
+                0f
+            }
+            val intimateComponent = if (strictRomanticKissingEnabled && scores.intimateProximityScore >= 0.50f) {
+                scores.intimateProximityScore * 0.92f
+            } else {
+                0f
+            }
+            val suggestiveComponent = if (scores.suggestiveApparelScore >= 0.36f) {
+                (scores.suggestiveApparelScore * 1.15f).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            return maxOf(
+                explicitComponent,
+                swimwearComponent,
+                kissingComponent,
+                intimateComponent,
+                suggestiveComponent
+            ).coerceIn(0f, 1f)
+        }
 
         /**
          * Computes an 8x8 block-luminance + 16-bin histogram signature from an ARGB pixel buffer

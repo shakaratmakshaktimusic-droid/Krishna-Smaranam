@@ -33,6 +33,7 @@ object YouTubeAccessibilityInspector {
         val miniPlayerVisible: Boolean = false,
         val miniPlayerSubtitle: String? = null,
         val miniPlayerBounds: Rect? = null,
+        val videoPlayerBounds: Rect? = null,
         val isSearchResultsScreen: Boolean = false,
         val isPlaylistScreen: Boolean = false,
         val isWatchHistoryOrProfileScreen: Boolean = false,
@@ -139,6 +140,16 @@ object YouTubeAccessibilityInspector {
         "all", "new to you", "videos", "live", "podcasts", "music", "playlists", "watch later",
         "downloads", "settings", "cast", "morphe", "revanced"
     )
+    private val PLAYER_CHROME_NOISE_LABELS = setOf(
+        "play video", "pause video", "replay video", "play", "pause", "previous video",
+        "next video", "seek slider", "enter fullscreen", "exit fullscreen", "minimize",
+        "collapse", "expand", "more options", "more actions", "captions", "turn on captions",
+        "turn off captions", "autoplay is on", "autoplay is off", "cast", "cast. disconnected",
+        "hide controls", "show controls", "video player", "rewind", "fast forward",
+        "skip ad", "mute", "unmute", "share", "remix", "download", "save", "clip",
+        "thanks", "report", "stop", "close", "dismiss", "navigate up", "back",
+        "like this video", "dislike this video", "open comments", "add a comment..."
+    )
 
     /**
      * Pure helper identifying active YouTube Live player / Live Chat UI indicators.
@@ -188,8 +199,10 @@ object YouTubeAccessibilityInspector {
         val candidateChannelTitles = LinkedHashSet<String>(8)
         val candidateChannelHandles = LinkedHashSet<String>(4)
         var activeVideoTitle: String? = null
+        var lithoWatchTitleCandidate: String? = null
         var miniPlayerSubtitle: String? = null
         var miniPlayerBounds: Rect? = null
+        var videoPlayerBounds: Rect? = null
         var activeSearchQuery: String? = null
         var hasTopSearchActionIndicator = false
         var topToolbarQueryCandidate: String? = null
@@ -201,7 +214,7 @@ object YouTubeAccessibilityInspector {
         var hasSubscriptionsSelectedTab = false
         val subscriptionCandidates = ArrayList<YouTubeSubscriptionSyncEngine.SubscriptionCaptureCandidate>(24)
         val seenSubscriptionKeys = HashSet<String>(32)
-        val snippets = ArrayList<String>(64)
+        val snippets = ArrayList<String>(84)
         val visibleCardSnippets = ArrayList<String>(32)
 
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
@@ -218,7 +231,7 @@ object YouTubeAccessibilityInspector {
         val cardMinHeight = (screenHeight * 0.05f).toInt()
         val cardMaxHeight = (screenHeight * 0.55f).toInt()
 
-        while (queue.isNotEmpty() && visited < 320) {
+        while (queue.isNotEmpty() && visited < 420) {
             val (node, depth) = queue.removeFirst()
             visited++
 
@@ -229,9 +242,15 @@ object YouTubeAccessibilityInspector {
             val lowerDesc = desc.lowercase()
             val lowerText = text.lowercase()
 
-            if (snippets.size < 64) {
-                if (text.length in 2..180) snippets.add(text)
-                if (snippets.size < 64 && desc.length in 2..180 && !desc.equals(text, ignoreCase = true)) {
+            if (snippets.size < 80) {
+                if (text.length in 2..240 && lowerText !in PLAYER_CHROME_NOISE_LABELS) {
+                    snippets.add(text)
+                }
+                if (snippets.size < 80 &&
+                    desc.length in 2..240 &&
+                    !desc.equals(text, ignoreCase = true) &&
+                    lowerDesc !in PLAYER_CHROME_NOISE_LABELS
+                ) {
                     snippets.add(desc)
                 }
             }
@@ -495,11 +514,23 @@ object YouTubeAccessibilityInspector {
                 }
             }
 
-            if (!hasWatchPlayer && WATCH_PLAYER_ID_TOKENS.any { resId.contains(it) }) {
+            if (WATCH_PLAYER_ID_TOKENS.any { resId.contains(it) }) {
                 node.getBoundsInScreen(bounds)
                 if (bounds.height() > (screenHeight * 0.18f).toInt()) {
                     hasWatchPlayer = true
-                } else if (bounds.height() in 24..(screenHeight * 0.18f).toInt() &&
+                    val isBetterVideoSurface = bounds.width() >= (screenWidth * 0.65f).toInt() &&
+                        bounds.top < (screenHeight * 0.55f).toInt() &&
+                        (videoPlayerBounds == null ||
+                            // Prefer the actual player surface (e.g. 16:9 top player or fullscreen player)
+                            // over outer full-screen scroll wrappers when in portrait watch mode
+                            (bounds.height() <= (screenHeight * 0.50f).toInt() &&
+                                (videoPlayerBounds!!.height() > (screenHeight * 0.50f).toInt() ||
+                                    bounds.width() > videoPlayerBounds!!.width())))
+                    if (isBetterVideoSurface) {
+                        videoPlayerBounds = Rect(bounds)
+                    }
+                } else if (!hasWatchPlayer &&
+                    bounds.height() in 24..(screenHeight * 0.18f).toInt() &&
                     bounds.top >= miniPlayerMinY &&
                     bounds.bottom <= miniPlayerMaxY
                 ) {
@@ -587,13 +618,44 @@ object YouTubeAccessibilityInspector {
             }
 
             if (activeVideoTitle == null && VIDEO_TITLE_ID_TOKENS.any { resId.contains(it) }) {
-                if (text.length in 3..180) {
-                    activeVideoTitle = text
+                val idTitle = when {
+                    text.length in 3..240 -> text
+                    desc.length in 3..240 -> desc
+                    else -> null
+                }
+                if (idTitle != null) {
+                    activeVideoTitle = idTitle
                 }
             }
 
-            if (depth < 14) {
-                val count = node.childCount.coerceAtMost(16)
+            // Modern YouTube / Morphe YT / ReVanced Litho Watch-Header title capture:
+            // Litho video title nodes have NO viewIdResourceName and sit directly below the
+            // video player surface (y in ~26%..58% of screen height) with title in text or desc.
+            if (activeVideoTitle == null && lithoWatchTitleCandidate == null && (hasWatchPlayer || hasShortsContainer)) {
+                val rawCandidate = when {
+                    text.length in 8..240 && isLikelyWatchTitleSnippet(text) -> text
+                    desc.length in 8..240 && isLikelyWatchTitleSnippet(desc) -> desc
+                    else -> null
+                }
+                if (rawCandidate != null) {
+                    node.getBoundsInScreen(bounds)
+                    val playerBottomFloor = videoPlayerBounds?.bottom?.let { (it - 12).coerceAtLeast(0) }
+                        ?: (screenHeight * 0.22f).toInt()
+                    val titleBandBottom = if (hasShortsContainer) (screenHeight * 0.90f).toInt() else (screenHeight * 0.60f).toInt()
+                    val inWatchTitleBand = if (hasShortsContainer) {
+                        bounds.top >= (screenHeight * 0.55f).toInt() && bounds.bottom <= titleBandBottom
+                    } else {
+                        bounds.top >= playerBottomFloor && bounds.bottom <= titleBandBottom &&
+                            bounds.width() >= (screenWidth * 0.45f).toInt()
+                    }
+                    if (inWatchTitleBand) {
+                        lithoWatchTitleCandidate = rawCandidate
+                    }
+                }
+            }
+
+            if (depth < 16) {
+                val count = node.childCount.coerceAtMost(18)
                 for (i in 0 until count) {
                     node.getChild(i)?.let { queue.add(it to depth + 1) }
                 }
@@ -706,10 +768,21 @@ object YouTubeAccessibilityInspector {
             else -> YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH
         }
 
+        val resolvedVideoTitle = activeVideoTitle
+            ?: lithoWatchTitleCandidate
+            ?: if (hasWatchPlayer || hasShortsContainer || hasMiniPlayer) {
+                extractWatchTitleFromSnippets(
+                    snippets = snippets,
+                    activeChannelTitle = resolvedChannelTitle
+                )
+            } else {
+                null
+            }
+
         val dedupedSnippets = BrowserUrlExtractor.mergeAndDeduplicateEvidence(
-            pageSnippets = snippets,
+            pageSnippets = if (!resolvedVideoTitle.isNullOrBlank()) listOf(resolvedVideoTitle) + snippets else snippets,
             cardSnippets = emptyList(),
-            maxTotal = 48
+            maxTotal = 60
         )
         val dedupedCards = BrowserUrlExtractor.mergeAndDeduplicateEvidence(
             pageSnippets = visibleCardSnippets,
@@ -728,10 +801,11 @@ object YouTubeAccessibilityInspector {
             activeChannelHandle = activeChannelHandle,
             candidateChannelTitles = candidateChannelTitles.toList(),
             candidateChannelHandles = candidateChannelHandles.toList(),
-            activeVideoTitle = activeVideoTitle,
+            activeVideoTitle = resolvedVideoTitle,
             miniPlayerVisible = hasMiniPlayer,
             miniPlayerSubtitle = miniPlayerSubtitle,
             miniPlayerBounds = miniPlayerBounds,
+            videoPlayerBounds = videoPlayerBounds,
             isSearchResultsScreen = isSearchResultsScreen,
             isPlaylistScreen = isPlaylistScreen,
             isWatchHistoryOrProfileScreen = isWatchHistoryOrProfileScreen,
@@ -746,6 +820,90 @@ object YouTubeAccessibilityInspector {
                 emptyList()
             }
         )
+    }
+
+    /**
+     * Pure, unit-testable Litho Watch-page video title extractor:
+     * Modern Official YouTube / Morphe YT / ReVanced render titles without a legacy `video_title`
+     * viewId. Scans snippets directly preceding `"views"`, `"...more"`, `"Subscribe"`, or `"Comments"`
+     * (and falls back to the first meaningful non-chrome headline) so active video titles are
+     * ALWAYS captured and evaluated semantically.
+     */
+    fun extractWatchTitleFromSnippets(
+        snippets: List<String>,
+        activeChannelTitle: String? = null
+    ): String? {
+        if (snippets.isEmpty()) return null
+        val normChannel = activeChannelTitle?.trim()?.lowercase().orEmpty()
+
+        // 1. Anchor right before the Watch header metadata row ("...views", "...more", "Subscribe")
+        val anchorIdx = snippets.indexOfFirst { raw ->
+            val lower = raw.trim().lowercase()
+            lower == "subscribe" ||
+                lower == "subscribed" ||
+                lower.startsWith("unsubscribe from ") ||
+                lower.startsWith("subscribe to ") ||
+                lower == "...more" ||
+                lower.endsWith("...more") ||
+                lower.contains(" views") ||
+                lower.contains(" watching now") ||
+                lower.startsWith("comments")
+        }
+        if (anchorIdx > 0) {
+            val start = (anchorIdx - 6).coerceAtLeast(0)
+            var bestBeforeAnchor: String? = null
+            for (idx in start until anchorIdx) {
+                val cand = snippets[idx].trim()
+                if (!isLikelyWatchTitleSnippet(cand)) continue
+                if (normChannel.isNotEmpty() && cand.lowercase() == normChannel) continue
+                if (bestBeforeAnchor == null || cand.length > bestBeforeAnchor.length) {
+                    bestBeforeAnchor = cand
+                }
+            }
+            if (bestBeforeAnchor != null) return bestBeforeAnchor
+        }
+
+        // 2. Fallback: first substantive headline in top 16 snippets
+        return snippets.take(16).firstOrNull { raw ->
+            val cand = raw.trim()
+            cand.length >= 10 &&
+                isLikelyWatchTitleSnippet(cand) &&
+                (normChannel.isEmpty() || cand.lowercase() != normChannel)
+        }?.trim()
+    }
+
+    private fun isLikelyWatchTitleSnippet(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.length !in 8..240) return false
+        val lower = trimmed.lowercase()
+        if (lower in NON_SEARCH_TOP_LABELS || lower in PLAYER_CHROME_NOISE_LABELS) return false
+        if (YouTubeStudyEngine.isLikelyMetricOrTimestamp(trimmed)) return false
+        if (lower.startsWith("go to channel") ||
+            lower.startsWith("subscribe to") ||
+            lower.startsWith("unsubscribe from") ||
+            lower.startsWith("subscribed to") ||
+            lower.startsWith("notification preference") ||
+            lower.startsWith("current setting is") ||
+            lower.startsWith("like this video") ||
+            lower.startsWith("dislike this video") ||
+            lower.startsWith("comments ") ||
+            lower.endsWith(" subscribers") ||
+            lower.endsWith(" watching now") ||
+            lower == "...more" ||
+            lower == "live chat" ||
+            lower == "top chat"
+        ) {
+            return false
+        }
+        // Reject pure view-count/date lines like "124K views · 3 days ago"
+        if ((lower.contains(" views") && lower.contains(" ago")) ||
+            lower.startsWith("premiered ") ||
+            lower.startsWith("streamed live ")
+        ) {
+            return false
+        }
+        // Require at least 2 letter characters so timestamps/symbols never masquerade as titles
+        return trimmed.count { it.isLetter() } >= 4
     }
 
     private fun collectCompactRowTokens(node: AccessibilityNodeInfo, limit: Int): List<String> {

@@ -214,6 +214,130 @@ object VisualRegionAnalyzer {
     }
 
     /**
+     * Resolves the true active video surface inside a captured screen bitmap so portrait YouTube /
+     * browser watch players do NOT dilute the 16:9 video with 65-70% static comments & UI below.
+     *
+     * Priority:
+     *  1. Explicit [videoPlayerBounds] extracted from Accessibility (scaled to bitmap space) when valid.
+     *  2. Portrait YouTube / browser watch-page heuristic (top 16:9 video band y = 3%..39%) when
+     *     [isPortraitWatchLayout] is true and bitmap is portrait (`bitmapHeight > bitmapWidth`).
+     *  3. Landscape fullscreen (`bitmapWidth > bitmapHeight`): full 0..W x 0..H (zero status-bar crop
+     *     clipping heads/faces!).
+     *  4. Portrait fullscreen / Shorts / Reels: trimmed content viewport.
+     */
+    fun resolveEffectiveVideoViewport(
+        bitmapWidth: Int,
+        bitmapHeight: Int,
+        videoPlayerBounds: PixelRect? = null,
+        isPortraitWatchLayout: Boolean = false
+    ): PixelRect {
+        if (bitmapWidth < 32 || bitmapHeight < 32) {
+            return PixelRect(0, 0, bitmapWidth.coerceAtLeast(0), bitmapHeight.coerceAtLeast(0))
+        }
+        if (videoPlayerBounds != null) {
+            val l = videoPlayerBounds.left.coerceIn(0, bitmapWidth)
+            val t = videoPlayerBounds.top.coerceIn(0, bitmapHeight)
+            val r = videoPlayerBounds.right.coerceIn(0, bitmapWidth)
+            val b = videoPlayerBounds.bottom.coerceIn(0, bitmapHeight)
+            val w = r - l
+            val h = b - t
+            if (w >= (bitmapWidth * 0.45f).toInt() && h >= (bitmapHeight * 0.16f).toInt()) {
+                return PixelRect(l, t, r, b, fromAccessibility = true)
+            }
+        }
+        val isLandscape = bitmapWidth > bitmapHeight
+        if (isLandscape) {
+            return PixelRect(0, 0, bitmapWidth, bitmapHeight, fromAccessibility = false)
+        }
+        if (isPortraitWatchLayout) {
+            val top = (bitmapHeight * 0.03f).toInt().coerceIn(0, bitmapHeight / 8)
+            // Standard 16:9 player in portrait phone occupies width * 9 / 16 (+ slight margin for 4:3/cinema)
+            val natural16x9Bottom = top + ((bitmapWidth * 9f) / 16f * 1.12f).toInt()
+            val bottom = natural16x9Bottom.coerceIn(
+                (bitmapHeight * 0.28f).toInt(),
+                (bitmapHeight * 0.44f).toInt()
+            ).coerceAtMost(bitmapHeight)
+            return PixelRect(0, top, bitmapWidth, bottom, fromAccessibility = false)
+        }
+        val cropTop = (bitmapHeight * 0.05f).toInt().coerceIn(0, bitmapHeight / 6)
+        val cropBottom = (bitmapHeight * 0.94f).toInt().coerceIn(cropTop + 32, bitmapHeight)
+        return PixelRect(0, cropTop, bitmapWidth, cropBottom, fromAccessibility = false)
+    }
+
+    /**
+     * Generates overlapping **aspect-ratio-preserving square focus crops** inside an active video
+     * viewport so LiteRT models (224x224 NSFW/Scene & 128x128 BlazeFace) inspect undistorted,
+     * full-resolution video subjects instead of squished 16:9 or 9:16 ribbons.
+     *
+     *  - Landscape / 16:9 video (including portrait YouTube's top video player):
+     *      Center square, Left square, Right square, and a zoomed Center-Upper focus square.
+     *  - Vertical / 9:16 video (Shorts, Reels, TikTok):
+     *      Center square, Upper square, Lower square, and zoomed Center focus square.
+     *  - Near-square video:
+     *      Center-zoomed crop + upper/lower half focus.
+     */
+    fun buildVideoPlayerFocusRegions(
+        videoViewport: PixelRect,
+        maxRegions: Int = 5
+    ): List<PixelRect> {
+        val w = videoViewport.width
+        val h = videoViewport.height
+        if (w < 48 || h < 48 || maxRegions <= 0) return emptyList()
+
+        val crops = ArrayList<PixelRect>(maxRegions)
+        val aspect = w.toFloat() / h.toFloat()
+
+        when {
+            // Wide / 16:9 video (portrait YouTube watch player OR fullscreen landscape video)
+            aspect >= 1.18f -> {
+                val side = h
+                val centerLeft = videoViewport.left + (w - side) / 2
+                // 1. Center square (most actions, speakers, couples, kisses happen near center)
+                crops.add(PixelRect(centerLeft, videoViewport.top, centerLeft + side, videoViewport.bottom))
+                // 2. Left-anchored square
+                crops.add(PixelRect(videoViewport.left, videoViewport.top, videoViewport.left + side, videoViewport.bottom))
+                // 3. Right-anchored square
+                crops.add(PixelRect(videoViewport.right - side, videoViewport.top, videoViewport.right, videoViewport.bottom))
+                // 4. Zoomed center-upper focus square (74% height) for medium-shot faces/kissing
+                val zoomSide = (side * 0.74f).toInt().coerceAtLeast(48)
+                val zLeft = videoViewport.left + (w - zoomSide) / 2
+                val zTop = videoViewport.top + ((h - zoomSide) * 0.30f).toInt()
+                crops.add(PixelRect(zLeft, zTop, zLeft + zoomSide, (zTop + zoomSide).coerceAtMost(videoViewport.bottom)))
+            }
+            // Tall / 9:16 video (Shorts, Reels, TikTok)
+            aspect <= 0.85f -> {
+                val side = w
+                val centerTop = videoViewport.top + (h - side) / 2
+                // 1. Center square (torso/couple action)
+                crops.add(PixelRect(videoViewport.left, centerTop, videoViewport.right, centerTop + side))
+                // 2. Upper square (faces/upper body/kissing)
+                crops.add(PixelRect(videoViewport.left, videoViewport.top, videoViewport.right, videoViewport.top + side))
+                // 3. Lower-middle square
+                val lowerTop = (videoViewport.bottom - side).coerceAtLeast(videoViewport.top)
+                crops.add(PixelRect(videoViewport.left, lowerTop, videoViewport.right, videoViewport.bottom))
+                // 4. Zoomed upper-center square (72% width)
+                val zoomSide = (side * 0.72f).toInt().coerceAtLeast(48)
+                val zLeft = videoViewport.left + (w - zoomSide) / 2
+                val zTop = videoViewport.top + ((h - zoomSide) * 0.34f).toInt()
+                crops.add(PixelRect(zLeft, zTop, zLeft + zoomSide, (zTop + zoomSide).coerceAtMost(videoViewport.bottom)))
+            }
+            // Nearly square video
+            else -> {
+                val zoomW = (w * 0.74f).toInt().coerceAtLeast(48)
+                val zoomH = (h * 0.74f).toInt().coerceAtLeast(48)
+                val zLeft = videoViewport.left + (w - zoomW) / 2
+                val zTop = videoViewport.top + ((h - zoomH) * 0.35f).toInt()
+                crops.add(PixelRect(zLeft, zTop, zLeft + zoomW, (zTop + zoomH).coerceAtMost(videoViewport.bottom)))
+            }
+        }
+
+        return crops
+            .filter { it.width >= 32 && it.height >= 32 }
+            .distinctBy { "${it.left},${it.top},${it.right},${it.bottom}" }
+            .take(maxRegions)
+    }
+
+    /**
      * Sub-millisecond pixel analyzer for a 224x224 (or any WxH) ARGB crop:
      *  - Skin-tone presence in YCbCr color space (robust across diverse human skin tones).
      *  - Upper-body (top 52%) vs lower-body (bottom 48%) skin distribution for distinguishing

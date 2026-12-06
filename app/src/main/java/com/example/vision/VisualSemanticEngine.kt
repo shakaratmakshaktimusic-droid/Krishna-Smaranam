@@ -180,12 +180,14 @@ class VisualSemanticEngine {
         decisionEngine: VisualContentDecisionEngine,
         semanticResult: SemanticEvaluationResult? = null,
         artStyleHint: VisualArtStyle = VisualArtStyle.UNKNOWN,
-        nowElapsedMs: Long
+        nowElapsedMs: Long,
+        temporalEvaluation: TemporalVisualRiskTracker.TemporalEvaluation? = null
     ): MultimodalVisualVerdict {
         val baseline = decisionEngine.evaluateAnalysisResult(
             result = frameResult,
             context = visualContext,
-            nowElapsedMs = nowElapsedMs
+            nowElapsedMs = nowElapsedMs,
+            temporalEvaluation = temporalEvaluation
         )
 
         if (frameResult !is VisualFrameAnalysisResult.Analyzed) {

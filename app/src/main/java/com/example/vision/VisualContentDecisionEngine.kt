@@ -21,6 +21,7 @@ class VisualContentDecisionEngine(
     private var activePackage: String = ""
     private var activeCategory: VisualCategory? = null
     private var consecutiveHits: Int = 0
+    private var safeFramesSinceLastHit: Int = 0
     private var lastHitElapsedMs: Long = 0L
     private var lastConfirmedVerdictPkg: String = ""
     private var lastConfirmedVerdict: AiVerdict = AiVerdict.UNCERTAIN
@@ -30,6 +31,7 @@ class VisualContentDecisionEngine(
             activePackage = ""
             activeCategory = null
             consecutiveHits = 0
+            safeFramesSinceLastHit = 0
             lastHitElapsedMs = 0L
             lastConfirmedVerdictPkg = ""
             lastConfirmedVerdict = AiVerdict.UNCERTAIN
@@ -42,6 +44,7 @@ class VisualContentDecisionEngine(
                 activePackage = packageName
                 activeCategory = null
                 consecutiveHits = 0
+                safeFramesSinceLastHit = 0
                 lastHitElapsedMs = 0L
                 lastConfirmedVerdictPkg = packageName
                 lastConfirmedVerdict = AiVerdict.UNCERTAIN
@@ -72,14 +75,16 @@ class VisualContentDecisionEngine(
     fun evaluateAnalysisResult(
         result: VisualFrameAnalysisResult,
         context: VisualAnalysisContext,
-        nowElapsedMs: Long
+        nowElapsedMs: Long,
+        temporalEvaluation: TemporalVisualRiskTracker.TemporalEvaluation? = null
     ): VisualPolicyEvaluation {
         return when (result) {
             is VisualFrameAnalysisResult.Analyzed -> {
                 val decision = evaluateFrame(
                     scores = result.scores,
                     context = context,
-                    nowElapsedMs = nowElapsedMs
+                    nowElapsedMs = nowElapsedMs,
+                    temporalEvaluation = temporalEvaluation
                 )
                 val verdict = when (decision) {
                     is VisualDecision.BlockImmediate -> AiVerdict.UNSAFE
@@ -177,7 +182,8 @@ class VisualContentDecisionEngine(
     fun evaluateFrame(
         scores: VisualClassScores,
         context: VisualAnalysisContext,
-        nowElapsedMs: Long
+        nowElapsedMs: Long,
+        temporalEvaluation: TemporalVisualRiskTracker.TemporalEvaluation? = null
     ): VisualDecision {
         val explicitTextCue = context.hasExplicitTextCue ||
             InAppAdultFilterEngine.evaluateCardText(context.contextSnippets).isFlagged
@@ -329,14 +335,24 @@ class VisualContentDecisionEngine(
         // ─────────────────────────────────────────────────────────────────────────────
         val borderlineCandidate = classifyBorderlineCandidate(
             scores = scores,
-            strictRomanticKissingEnabled = context.strictRomanticKissingEnabled
+            strictRomanticKissingEnabled = context.strictRomanticKissingEnabled,
+            isVideoPlayback = context.isVideoPlayback
         )
 
         if (borderlineCandidate == null) {
             synchronized(lock) {
                 if (activePackage == context.packageName) {
-                    activeCategory = null
-                    consecutiveHits = 0
+                    // During active video playback, allow 1 interleaved normal cutaway frame
+                    // (e.g., camera cuts away for 1s between two brief kissing/suggestive shots)
+                    // without wiping out burst state; 2 consecutive normal frames reset cleanly.
+                    val withinWindow = consecutiveHits > 0 && (nowElapsedMs - lastHitElapsedMs) <= burstWindowMs
+                    if (context.isVideoPlayback && withinWindow && safeFramesSinceLastHit == 0) {
+                        safeFramesSinceLastHit = 1
+                    } else {
+                        activeCategory = null
+                        consecutiveHits = 0
+                        safeFramesSinceLastHit = 0
+                    }
                 }
             }
             return VisualDecision.Allow(
@@ -352,6 +368,7 @@ class VisualContentDecisionEngine(
             val sameOrRelatedCategory = activeCategory == borderlineCandidate.category ||
                 (isIntimateFamily(activeCategory) && isIntimateFamily(borderlineCandidate.category))
 
+            safeFramesSinceLastHit = 0
             if (withinWindow && sameOrRelatedCategory) {
                 consecutiveHits += 1
             } else {
@@ -362,13 +379,23 @@ class VisualContentDecisionEngine(
             activeCategory = borderlineCandidate.category
             lastHitElapsedMs = nowElapsedMs
 
+            val temporalConfirmed = context.isVideoPlayback &&
+                temporalEvaluation != null &&
+                (temporalEvaluation.flashBurstDetected || temporalEvaluation.sequenceEscalationRecommended)
+
             val required = borderlineCandidate.requiredHits
-            if (consecutiveHits >= required) {
+            if (consecutiveHits >= required || temporalConfirmed) {
                 val confirmedHits = consecutiveHits
                 activeCategory = null
                 consecutiveHits = 0
+                safeFramesSinceLastHit = 0
+                val confirmSuffix = if (temporalConfirmed && confirmedHits < required) {
+                    "confirmed across mid-video temporal window"
+                } else {
+                    "confirmed across $confirmedHits consecutive frames"
+                }
                 VisualDecision.BlockImmediate(
-                    reason = "${borderlineCandidate.reason} confirmed across $confirmedHits consecutive frames",
+                    reason = "${borderlineCandidate.reason} $confirmSuffix",
                     notificationText = borderlineCandidate.notificationText,
                     category = borderlineCandidate.category,
                     confidence = borderlineCandidate.confidence,
@@ -396,7 +423,8 @@ class VisualContentDecisionEngine(
 
     private fun classifyBorderlineCandidate(
         scores: VisualClassScores,
-        strictRomanticKissingEnabled: Boolean
+        strictRomanticKissingEnabled: Boolean,
+        isVideoPlayback: Boolean = false
     ): BorderlineCandidate? {
         val peakExplicit = scores.peakExplicitScore
         val isAnimeLike = scores.animeDomainScore >= 0.22f
@@ -501,6 +529,21 @@ class VisualContentDecisionEngine(
                 requiredHits = required,
                 reason = "Suggestive imagery or sexualized poster detected",
                 notificationText = "Suggestive visual content was blocked on-device."
+            )
+        }
+
+        // 3h. Mid-video revealing / high-skin suggestive scene (e.g., music video / movie clip cut
+        //     where moderate explicit score + elevated body exposure appears in between normal scenes)
+        if (isVideoPlayback &&
+            peakExplicit >= 0.44f &&
+            (scores.upperBodySkinRatio + scores.lowerBodySkinRatio) >= 0.36f
+        ) {
+            return BorderlineCandidate(
+                category = VisualCategory.INTIMATE_SUGGESTIVE,
+                confidence = maxOf(peakExplicit, scores.suggestiveApparelScore),
+                requiredHits = 2,
+                reason = "Revealing or suggestive mid-video scene detected",
+                notificationText = "Suggestive or revealing video scene was blocked on-device."
             )
         }
 

@@ -58,7 +58,8 @@ sealed class VisualFrameAnalysisResult {
         val regionsScanned: Int = scores.regionsScanned,
         val fullFrameHash: Long = 0L,
         val peakTileHash: Long = 0L,
-        val tileHashes: List<Long> = emptyList()
+        val tileHashes: List<Long> = emptyList(),
+        val temporalSignature: TemporalVisualRiskTracker.FrameSignature? = null
     ) : VisualFrameAnalysisResult()
 
     data class CachedUnsafe(

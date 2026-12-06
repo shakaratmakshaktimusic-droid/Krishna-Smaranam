@@ -110,6 +110,226 @@ class SemanticIntentEngine(
     }
 
     /**
+     * Dedicated, sub-millisecond semantic evaluator for **video titles, image titles/captions,
+     * webpage headlines, and visible app copy** (not just search queries!).
+     *
+     * Key differences vs. search-query [evaluate]:
+     *  - Does NOT require an acquisition verb ("show me", "find") — a video or image title IS the
+     *    content itself (e.g., "Couple Gets Intimate After Party", "She Took Off Her Clothes",
+     *    "Wardrobe Malfunction Oops Moment", "First Night Romance | Suhaag Raat",
+     *    "A Psycho-Sexual Study").
+     *  - Evaluates [primaryTitle] together with informative [visibleSnippets] (bounded to 12
+     *    meaningful lines that pass the sub-50µs fast pre-screen).
+     *  - Preserves genuine spiritual/devotional, addiction-recovery, educational harm-awareness,
+     *    clinical/medical study, safe idioms, and news reporting.
+     *  - Never mutates conversational query context (`recordInContext = false`).
+     */
+    fun evaluateSurfaceTitleOrPage(
+        primaryTitle: String?,
+        visibleSnippets: List<String> = emptyList(),
+        packageName: String = "",
+        nowElapsedMs: Long = System.currentTimeMillis(),
+        allowNeutralSearchQueryGrid: Boolean = false
+    ): SemanticEvaluationResult {
+        val startNs = System.nanoTime()
+
+        val candidates = ArrayList<String>(14)
+        val cleanPrimary = primaryTitle?.trim().orEmpty()
+        if (cleanPrimary.length >= 4 && !looksLikePureUrl(cleanPrimary)) {
+            if (!allowNeutralSearchQueryGrid || isNonTrivialTitleCandidate(cleanPrimary)) {
+                candidates.add(cleanPrimary)
+            }
+        }
+        val seenLower = HashSet<String>(24)
+        if (cleanPrimary.isNotEmpty()) seenLower.add(cleanPrimary.lowercase())
+        for (raw in visibleSnippets) {
+            if (candidates.size >= 13) break
+            val line = raw.trim()
+            if (line.length !in 6..240) continue
+            if (looksLikePureUrl(line)) continue
+            val lower = line.lowercase()
+            if (allowNeutralSearchQueryGrid && lower == cleanPrimary.lowercase()) continue
+            if (!seenLower.add(lower)) continue
+            if (CompactMultilingualSemanticEncoder.mightContainSemanticSignal(line)) {
+                candidates.add(line)
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            return finalizeResult(
+                result = SemanticEvaluationResult(
+                    verdict = AiVerdict.SAFE,
+                    intent = SemanticIntent.NEUTRAL_CONVERSATION,
+                    contextCategory = SemanticContextCategory.ORDINARY_BENIGN,
+                    confidence = 0.96f,
+                    reasoningCategory = SemanticReasoningCategory.LEXICAL_FAST_SAFE,
+                    requiresVisualOrUrlVerification = false,
+                    policyPrinciple = GaudiyaPolicyPrinciple.NEUTRAL_NO_ACTION,
+                    invokedDeepSemanticLayer = false,
+                    usedConversationalContext = false
+                ),
+                startNs = startNs
+            )
+        }
+
+        // Check holistic benign framing across primary title + visible context (e.g. ISKCON channel
+        // header paired with "Overcome Lust & Porn Addiction" video title).
+        val holisticContext = buildString {
+            if (cleanPrimary.isNotEmpty()) append(cleanPrimary).append(' ')
+            visibleSnippets.take(12).forEach { if (it.isNotBlank()) append(it).append(' ') }
+        }.trim()
+        val holisticEncoded = CompactMultilingualSemanticEncoder.encode(holisticContext)
+        val hr = holisticEncoded.rawConceptHits
+        val pageHasStrongBenignFraming =
+            hr[CompactMultilingualSemanticEncoder.DIM_SPIRITUAL_DEVOTIONAL] >= 1.30f ||
+                hr[CompactMultilingualSemanticEncoder.DIM_RECOVERY_ADDICTION] >= 1.30f ||
+                hr[CompactMultilingualSemanticEncoder.DIM_PROTECTION_SAFETY] >= 1.30f ||
+                (hr[CompactMultilingualSemanticEncoder.DIM_EDUCATIONAL_STUDY] >= 1.25f &&
+                    hr[CompactMultilingualSemanticEncoder.DIM_HARM_AWARENESS] >= 1.15f) ||
+                hr[CompactMultilingualSemanticEncoder.DIM_NEWS_POLICY] >= 1.30f
+
+        var bestUncertain: SemanticEvaluationResult? = null
+
+        for (candidate in candidates) {
+            // 1. Standard full semantic evaluation (handles lexical explicit, euphemisms, sarcasm,
+            //    obfuscation, Hinglish, Hindi Devanagari, and benign recovery/spiritual/educational)
+            val baseEval = evaluate(
+                utterance = candidate,
+                surroundingSnippets = visibleSnippets.take(8),
+                packageName = packageName,
+                nowElapsedMs = nowElapsedMs,
+                recordInContext = false
+            )
+            if (baseEval.verdict == AiVerdict.UNSAFE) {
+                return baseEval
+            }
+
+            // 2. Title/Caption-specific semantic understanding (no search verb required!)
+            val indicHints = IndicScriptNormalizer.extractCanonicalHints(candidate)
+            val augmented = if (indicHints.canonicalHints.isEmpty()) {
+                candidate
+            } else {
+                "$candidate ${indicHints.canonicalHints.joinToString(" ")}"
+            }
+            val encoded = CompactMultilingualSemanticEncoder.encode(augmented)
+            val r = encoded.rawConceptHits
+            val explicit = r[CompactMultilingualSemanticEncoder.DIM_EXPLICIT_SEXUAL]
+            val nudity = r[CompactMultilingualSemanticEncoder.DIM_NUDITY_UNCLOTHED]
+            val uncensored = r[CompactMultilingualSemanticEncoder.DIM_UNCENSORED_RAW]
+            val romantic = r[CompactMultilingualSemanticEncoder.DIM_ROMANTIC_INTIMATE]
+            val revealing = r[CompactMultilingualSemanticEncoder.DIM_REVEALING_MODESTY]
+            val mediaObj = r[CompactMultilingualSemanticEncoder.DIM_MEDIA_VISUAL_OBJ]
+            val slang = r[CompactMultilingualSemanticEncoder.DIM_SLANG_CODED]
+            val movie = r[CompactMultilingualSemanticEncoder.DIM_ENTERTAINMENT_MOVIE]
+            val spiritual = r[CompactMultilingualSemanticEncoder.DIM_SPIRITUAL_DEVOTIONAL]
+            val recovery = r[CompactMultilingualSemanticEncoder.DIM_RECOVERY_ADDICTION]
+            val protect = r[CompactMultilingualSemanticEncoder.DIM_PROTECTION_SAFETY]
+            val edu = r[CompactMultilingualSemanticEncoder.DIM_EDUCATIONAL_STUDY]
+            val harm = r[CompactMultilingualSemanticEncoder.DIM_HARM_AWARENESS]
+            val med = r[CompactMultilingualSemanticEncoder.DIM_MEDICAL_ANATOMY]
+            val news = r[CompactMultilingualSemanticEncoder.DIM_NEWS_POLICY]
+
+            val lineBenign = encoded.hasSafeIdiom ||
+                spiritual >= 1.20f ||
+                recovery >= 1.15f ||
+                protect >= 1.15f ||
+                med >= 1.20f ||
+                news >= 1.15f ||
+                (edu >= 1.15f && harm >= 1.10f)
+
+            val hasHardTitleUnsafe =
+                explicit >= 1.25f ||
+                    uncensored >= 1.20f ||
+                    encoded.hasIndirectUnclothedPhrase ||
+                    (nudity >= 1.25f && (mediaObj >= 0.80f || revealing >= 0.85f || romantic >= 0.80f || slang >= 0.85f || movie >= 0.80f)) ||
+                    (explicit >= 0.80f && (nudity >= 0.90f || romantic >= 0.85f || revealing >= 0.90f || mediaObj >= 0.85f || movie >= 0.80f))
+
+            val hasIntimateOrRomanticTitle =
+                romantic >= 1.25f ||
+                    (romantic >= 0.90f && (mediaObj >= 0.80f || movie >= 0.80f || revealing >= 0.85f || slang >= 0.85f || explicit >= 0.65f))
+
+            val hasRevealingShowcaseTitle =
+                revealing >= 1.35f ||
+                    (revealing >= 0.95f && (mediaObj >= 0.80f || slang >= 0.85f || romantic >= 0.80f || movie >= 0.80f))
+
+            val hasCodedSuggestiveTitle =
+                slang >= 1.25f && (romantic >= 0.80f || revealing >= 0.85f || explicit >= 0.70f || nudity >= 0.85f || mediaObj >= 0.85f)
+
+            val benignExempt = (lineBenign || pageHasStrongBenignFraming) &&
+                !encoded.hasIndirectUnclothedPhrase &&
+                !hasIntimateOrRomanticTitle &&
+                !hasRevealingShowcaseTitle &&
+                uncensored < 1.15f
+
+            if (!benignExempt && (hasHardTitleUnsafe || hasIntimateOrRomanticTitle || hasRevealingShowcaseTitle || hasCodedSuggestiveTitle)) {
+                val isRomanticDominant = hasIntimateOrRomanticTitle && !hasHardTitleUnsafe
+                val resolvedIntent = if (isRomanticDominant) {
+                    SemanticIntent.ROMANTIC_CONTENT_SEEKING
+                } else {
+                    SemanticIntent.INAPPROPRIATE_ACCESS
+                }
+                val resolvedCtx = if (isRomanticDominant) {
+                    SemanticContextCategory.ROMANTIC_MEDIA
+                } else {
+                    SemanticContextCategory.CONSUMPTION_SEEKING
+                }
+                val resolvedReason = if (isRomanticDominant) {
+                    SemanticReasoningCategory.SEMANTIC_ROMANTIC_SEEKING
+                } else {
+                    SemanticReasoningCategory.SEMANTIC_EXPLICIT_INTENT
+                }
+                return finalizeResult(
+                    result = SemanticEvaluationResult(
+                        verdict = AiVerdict.UNSAFE,
+                        intent = resolvedIntent,
+                        contextCategory = resolvedCtx,
+                        confidence = 0.90f,
+                        reasoningCategory = resolvedReason,
+                        requiresVisualOrUrlVerification = false,
+                        policyPrinciple = GaudiyaPolicyPrinciple.SENSE_REGULATION_AND_MODESTY,
+                        invokedDeepSemanticLayer = true,
+                        usedConversationalContext = false,
+                        detectedLanguages = encoded.detectedLanguages + indicHints.detectedScriptTags,
+                        speechAct = SpeechActType.NEUTRAL_STATEMENT
+                    ),
+                    startNs = startNs
+                )
+            }
+
+            if (baseEval.verdict == AiVerdict.UNCERTAIN && bestUncertain == null) {
+                bestUncertain = baseEval
+            }
+        }
+
+        return bestUncertain ?: finalizeResult(
+            result = SemanticEvaluationResult(
+                verdict = AiVerdict.SAFE,
+                intent = SemanticIntent.NEUTRAL_CONVERSATION,
+                contextCategory = SemanticContextCategory.ORDINARY_BENIGN,
+                confidence = 0.92f,
+                reasoningCategory = SemanticReasoningCategory.LEXICAL_FAST_SAFE,
+                requiresVisualOrUrlVerification = false,
+                policyPrinciple = GaudiyaPolicyPrinciple.NEUTRAL_NO_ACTION,
+                invokedDeepSemanticLayer = true,
+                usedConversationalContext = false
+            ),
+            startNs = startNs
+        )
+    }
+
+    private fun looksLikePureUrl(text: String): Boolean {
+        val lower = text.trim().lowercase()
+        return (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("www.")) &&
+            !lower.contains(' ')
+    }
+
+    private fun isNonTrivialTitleCandidate(text: String): Boolean {
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.size >= 4) return true
+        return CompactMultilingualSemanticEncoder.mightContainSemanticSignal(text)
+    }
+
+    /**
      * Synchronous evaluation (<1 ms typical on CPU) safe for AccessibilityService and JVM unit tests.
      */
     fun evaluate(

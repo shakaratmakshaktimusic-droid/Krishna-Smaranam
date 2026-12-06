@@ -257,7 +257,13 @@ object InAppAdultFilterEngine {
         if (mature.isFlagged) {
             return DetectionResult(true, 4, mature.reason)
         }
-        return scoreText(rawText, threshold = 3)
+        val baseScore = scoreText(rawText, threshold = 3)
+        if (baseScore.isFlagged) return baseScore
+        val movieDecision = MovieScenePolicyEngine.evaluate(rawText)
+        if (movieDecision.shouldBlock) {
+            return DetectionResult(true, 4, movieDecision.reason)
+        }
+        return baseScore
     }
 
     /**
@@ -288,6 +294,14 @@ object InAppAdultFilterEngine {
         val matureMatch = MatureMediaCatalog.evaluateMatureMediaText(urlOrQuery, visibleSnippets)
         if (matureMatch.isFlagged) {
             return DetectionResult(true, 4, matureMatch.reason)
+        }
+
+        // Enforce Krishna Smaranam Movie & Web-Series Scene Policy (blocks all movie/series scenes
+        // even on YouTube, with strict exceptions ONLY for Panchayat, Gaudiya Vaishnava devotional
+        // films like Mahavatar Narsimha, and Chhaava specifically about the Kings of India).
+        val movieDecision = MovieScenePolicyEngine.evaluate(urlOrQuery, visibleSnippets)
+        if (movieDecision.shouldBlock) {
+            return DetectionResult(true, 4, movieDecision.reason)
         }
 
         // Check combined context first so spiritual/recovery framing on the page

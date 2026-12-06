@@ -221,71 +221,29 @@ class FreedomOverlayManager(
     }
 
     /**
-     * Lightweight, zero-flicker protective veil shown ONLY during high-risk image/preview
-     * transitions (e.g., opening a Google Images fullscreen preview or an ambiguous image page)
-     * while on-device visual classification finishes.
+     * Kept for API compatibility; intentionally a flicker-free no-op.
      *
-     * Safety guarantees:
-     *  - Hard-capped [maxDurationMs] (default 550 ms, max 900 ms) so the screen can NEVER stay
-     *    stuck covered if inference fails or the user switches apps.
-     *  - Dismissed immediately via [dismissTransientInspectionVeil] the millisecond `SAFE` returns.
-     *  - Non-focusable & non-touchable so it never hijacks Back gestures or keyboard focus.
+     * Root-cause note: Rendering a full-screen opaque `TYPE_ACCESSIBILITY_OVERLAY` veil during
+     * active visual inspection caused two severe defects on Android 11+:
+     *  1. `AccessibilityService.takeScreenshot(Display.DEFAULT_DISPLAY)` captures accessibility
+     *     overlays, causing the blue veil to photobomb its own screenshot, yield `UNCERTAIN`,
+     *     dismiss, re-trigger a forced recheck, and flash/flicker repeatedly.
+     *  2. Whenever on-device analysis returned `UNCERTAIN` on ambiguous or slowly loading views,
+     *     repeated veil show/hide cycles appeared visibly glitchy.
+     *
+     * Visual scanning now runs silently in the background (~80–220 ms) with zero screen flicker,
+     * and the steady in-place Krishna Smaranam block shield ([showShield]) is displayed immediately
+     * once `UNSAFE` is confirmed.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun showTransientInspectionVeil(maxDurationMs: Long = 850L) {
-        if (!useAccessibilityOverlay && !Settings.canDrawOverlays(context)) return
-        val boundedMs = maxDurationMs.coerceIn(180L, 1_500L)
-        mainHandler.post {
-            if (activeView != null) return@post
-            val existing = inspectionVeilView
-            if (existing != null && existing.isAttachedToWindow) {
-                scheduleVeilAutoRemove(boundedMs)
-                return@post
-            }
-            removeInspectionVeilInternal()
-
-            val density = context.resources.displayMetrics.density
-            fun dp(value: Int): Int = (value * density).toInt()
-
-            val container = FrameLayout(context).apply {
-                setBackgroundColor(Color.parseColor("#F20B1C33"))
-            }
-            val label = TextView(context).apply {
-                text = "Smaranam · Checking image safety…"
-                setTextColor(Color.parseColor("#E2BE74"))
-                textSize = 14f
-                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(dp(24), dp(14), dp(24), dp(14))
-            }
-            container.addView(
-                label,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
-                )
-            )
-
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                resolveWindowType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            )
-
-            runCatching {
-                windowManager.addView(container, params)
-                inspectionVeilView = container
-                scheduleVeilAutoRemove(boundedMs)
-            }
-        }
+        // Intentionally no-op: never flash a full-screen blue cover during visual checks.
     }
 
     fun dismissTransientInspectionVeil() {
-        mainHandler.post { removeInspectionVeilInternal() }
+        if (inspectionVeilView != null) {
+            mainHandler.post { removeInspectionVeilInternal() }
+        }
     }
 
     fun dismiss() {
