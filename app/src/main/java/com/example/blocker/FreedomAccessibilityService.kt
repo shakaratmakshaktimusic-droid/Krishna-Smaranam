@@ -2340,10 +2340,9 @@ class FreedomAccessibilityService : AccessibilityService() {
 
         val analyzed = when (result) {
             is VisualFrameAnalysisResult.Analyzed -> result
-            VisualFrameAnalysisResult.SkippedStatic,
-            VisualFrameAnalysisResult.SkippedSecureOrBlank,
-            is VisualFrameAnalysisResult.Unavailable -> {
-                // Keep calm video sampling alive while a video player remains foreground
+            VisualFrameAnalysisResult.SkippedStatic -> {
+                // Reusing a previously analyzed, unchanged frame is safe; failed or inaccessible
+                // frames are handled as UNCERTAIN below and are never cached as static-safe.
                 if (isVideoLikely && activeVisualForegroundPkg == pkg) {
                     mainHandler.removeCallbacks(visualRecheckRunnable)
                     mainHandler.postDelayed(
@@ -2351,6 +2350,34 @@ class FreedomAccessibilityService : AccessibilityService() {
                         AdaptiveVisualScheduler.CALM_VIDEO_INTERVAL_MS
                     )
                 }
+                return
+            }
+            VisualFrameAnalysisResult.SkippedSecureOrBlank -> {
+                enforceVisualUncertainDecision(
+                    pkg = pkg,
+                    reason = "The visible content surface is blank or protected from inspection",
+                    isYouTubeClient = isYouTubeClient,
+                    ytScreenMode = ytScreenMode,
+                    ytMiniBounds = ytMiniBounds,
+                    sessionId = sessionId,
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                    isNativeThirdPartyApp = isNativeThirdPartyApp
+                )
+                return
+            }
+            is VisualFrameAnalysisResult.Unavailable -> {
+                enforceVisualUncertainDecision(
+                    pkg = pkg,
+                    reason = result.reason,
+                    isYouTubeClient = isYouTubeClient,
+                    ytScreenMode = ytScreenMode,
+                    ytMiniBounds = ytMiniBounds,
+                    sessionId = sessionId,
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                    isNativeThirdPartyApp = isNativeThirdPartyApp
+                )
                 return
             }
         }
@@ -2403,6 +2430,57 @@ class FreedomAccessibilityService : AccessibilityService() {
                     )
                 }
             }
+
+            is VisualDecision.BlockUncertain -> {
+                enforceVisualUncertainDecision(
+                    pkg = pkg,
+                    reason = decision.reason,
+                    isYouTubeClient = isYouTubeClient,
+                    ytScreenMode = ytScreenMode,
+                    ytMiniBounds = ytMiniBounds,
+                    sessionId = sessionId,
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                    isNativeThirdPartyApp = isNativeThirdPartyApp
+                )
+            }
+        }
+    }
+
+    private fun enforceVisualUncertainDecision(
+        pkg: String,
+        reason: String,
+        isYouTubeClient: Boolean,
+        ytScreenMode: YouTubeStudyEngine.ScreenMode?,
+        ytMiniBounds: Rect?,
+        sessionId: Long,
+        screenWidth: Int,
+        screenHeight: Int,
+        isNativeThirdPartyApp: Boolean
+    ) {
+        val uncertain = VisualDecision.BlockUncertain(reason = reason)
+        val enforcementDecision = VisualDecision.BlockImmediate(
+            reason = "Uncertain visual content blocked: ${uncertain.reason}",
+            notificationText = uncertain.notificationText,
+            category = com.example.vision.VisualCategory.UNCERTAIN_CONTENT,
+            confidence = 0f,
+            zeroDelayExplicit = false
+        )
+        mainHandler.post {
+            if (activeVisualForegroundPkg != pkg) return@post
+            val container = (applicationContext as? FreedomApplication)?.container
+            container?.visualClassifier?.recordBlockCategory(com.example.vision.VisualCategory.UNCERTAIN_CONTENT)
+            enforceVisualBlockDecision(
+                pkg = pkg,
+                decision = enforcementDecision,
+                isYouTubeClient = isYouTubeClient,
+                ytScreenMode = ytScreenMode,
+                ytMiniBounds = ytMiniBounds,
+                sessionId = sessionId,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight,
+                isNativeThirdPartyApp = isNativeThirdPartyApp
+            )
         }
     }
 
