@@ -424,7 +424,8 @@ object YouTubeStudyEngine {
                 isShort = false,
                 isLive = false,
                 allowFallbackToRecentApprovedWatch = lastApprovedWatchActive,
-                blockReasonLabel = "Miniplayer"
+                blockReasonLabel = "Miniplayer",
+                failClosedOnEmptyUnknown = true
             )
         }
 
