@@ -38,5 +38,13 @@ class AiVerdictContractTest {
                 zeroDelayExplicit = true
             ).toAiVerdict()
         )
+        assertEquals(
+            AiVerdict.UNCERTAIN,
+            VisualFrameAnalysisResult.Unavailable("model weights missing").toAiVerdict()
+        )
+        assertEquals(
+            AiVerdict.UNCERTAIN,
+            VisualFrameAnalysisResult.SkippedSecureOrBlank.toAiVerdict()
+        )
     }
 }
