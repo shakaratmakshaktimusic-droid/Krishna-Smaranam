@@ -7,6 +7,7 @@ import com.example.vision.VisualCategory
 import com.example.vision.VisualClassScores
 import com.example.vision.VisualContentDecisionEngine
 import com.example.vision.VisualDecision
+import com.example.vision.VisualVerdict
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -227,6 +228,46 @@ class VisualProtectionUnitTest {
             nowElapsedMs = 2_000L
         )
         assertTrue(textCueExplicit is VisualDecision.BlockImmediate)
+    }
+
+    @Test
+    fun religiousKeywordsAloneCannotWhitelistHighConfidenceExplicitVisuals() {
+        val engine = VisualContentDecisionEngine()
+        val decision = engine.evaluateFrame(
+            scores = VisualClassScores(explicitNudityScore = 0.90f),
+            context = VisualAnalysisContext(
+                packageName = "com.android.chrome",
+                contextSnippets = listOf("Krishna temple devotional painting")
+            ),
+            nowElapsedMs = 7_000L
+        )
+        assertTrue("Religious text alone must not bypass a high-confidence visual result", decision is VisualDecision.BlockImmediate)
+        assertEquals(VisualCategory.EXPLICIT_NUDITY, (decision as VisualDecision.BlockImmediate).category)
+    }
+
+    @Test
+    fun aiBoundaryExposesOnlySafeUnsafeAndUncertainVerdicts() {
+        val safe = VisualDecision.Allow("neutral content")
+        val unsafe = VisualDecision.BlockImmediate(
+            reason = "explicit",
+            notificationText = "blocked",
+            category = VisualCategory.EXPLICIT_NUDITY,
+            confidence = 0.95f,
+            zeroDelayExplicit = true
+        )
+        val uncertainBurst = VisualDecision.EscalateBorderlineBurst(
+            reason = "borderline",
+            category = VisualCategory.KISSING_ROMANTIC,
+            confidence = 0.70f,
+            consecutiveHits = 1,
+            requiredHits = 2
+        )
+        val uncertainFailure = VisualDecision.BlockUncertain("visual model unavailable")
+
+        assertEquals(VisualVerdict.SAFE, safe.verdict)
+        assertEquals(VisualVerdict.UNSAFE, unsafe.verdict)
+        assertEquals(VisualVerdict.UNCERTAIN, uncertainBurst.verdict)
+        assertEquals(VisualVerdict.UNCERTAIN, uncertainFailure.verdict)
     }
 
     @Test
