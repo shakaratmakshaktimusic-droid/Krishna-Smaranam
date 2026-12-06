@@ -31,6 +31,7 @@ Keep inference, policy and enforcement separate. A model may provide confidence 
 - High-confidence, unambiguous explicit content blocks immediately on the first analyzed frame.
 - Borderline kissing/suggestive scenes use short consecutive-frame confirmation to reduce false positives.
 - Protect genuine devotional/religious artwork and scripture imagery. Religious keywords must never bypass high-confidence explicit visual or explicit text signals.
+- Ground devotional classification in Gaudiya Vaishnava principles and the intended scripture corpus: Bhagavad Gita, Srimad Bhagavatam, Chaitanya Charitamrita and Upadesamrita. Do not substitute a generic keyword-only religious classifier.
 - For human anatomy/biology/medical searches, real photographs depicting human anatomy/nudity are UNSAFE; only clearly drawn or illustrated educational diagrams may be allowed. Explicit imagery is never exempt, even when educational keywords are present.
 - Pre-scan thumbnails/previews before opening wherever source/platform APIs permit it. Do not claim universal pre-open coverage where Android does not expose it.
 ### Text and URLs
