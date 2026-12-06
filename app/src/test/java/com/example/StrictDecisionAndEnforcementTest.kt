@@ -119,7 +119,7 @@ class StrictDecisionAndEnforcementTest {
     }
 
     @Test
-    fun uncertainMissingModelFailsClosedWithoutBlindlyLockingDevice() {
+    fun missingVisualModelNeverBlocksAnApp() {
         val bridge = RecordingBridge(adminActive = true)
         val orchestrator = EnforcementOrchestrator(bridge)
 
@@ -143,17 +143,13 @@ class StrictDecisionAndEnforcementTest {
         )
 
         assertEquals(ClassificationVerdict.UNCERTAIN, decision.verdict)
-        assertTrue("Fail-closed must restrict unverified content", decision.shouldBlockContent)
-        assertTrue("Fail-closed must pause playback", decision.shouldStopPlayback)
-        assertFalse("Must NOT lock device purely because of missing model / technical uncertainty", decision.shouldLockDevice)
+        assertFalse("Missing model weights are not evidence of unsafe content", decision.shouldBlockContent)
+        assertFalse("Missing model weights must not pause or close an app", decision.shouldStopPlayback)
+        assertFalse("Missing model weights must never lock the device", decision.shouldLockDevice)
 
         val outcome = orchestrator.enforce("com.google.android.youtube", decision, bypassDebounce = true)
-        assertNotNull(outcome)
-        assertFalse(outcome!!.triggeredLock)
-        assertEquals(
-            listOf(EnforcementActionStep.BLOCK_CONTENT, EnforcementActionStep.STOP_PLAYBACK),
-            bridge.executedOrder
-        )
+        assertEquals(null, outcome)
+        assertTrue("No enforcement actions should run for a missing model", bridge.executedOrder.isEmpty())
     }
 
     @Test
