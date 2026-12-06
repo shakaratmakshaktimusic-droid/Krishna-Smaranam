@@ -73,6 +73,7 @@ import com.example.ui.GuardViewModel
 import com.example.ui.RulesScreen
 import com.example.ui.StatusScreen
 import com.example.ui.theme.AIContentGuardTheme
+import com.example.ui.theme.ForestGlassBackdrop
 
 enum class GuardTab(
     val titleRes: Int,
@@ -218,7 +219,8 @@ fun GuardAppShell(viewModel: GuardViewModel) {
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    ForestGlassBackdrop {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 600.dp
 
         Scaffold(
@@ -341,6 +343,7 @@ fun GuardAppShell(viewModel: GuardViewModel) {
                     }
                 }
             }
+        }
         }
     }
 }
