@@ -31,7 +31,7 @@ Keep inference, policy and enforcement separate. A model may provide confidence 
 - High-confidence, unambiguous explicit content blocks immediately on the first analyzed frame.
 - Borderline kissing/suggestive scenes use short consecutive-frame confirmation to reduce false positives.
 - Protect genuine devotional/religious artwork and scripture imagery. Religious keywords must never bypass high-confidence explicit visual or explicit text signals.
-- Apply the owner's strict policy to real human anatomy/medical images; drawn educational diagrams may be treated differently only where explicitly permitted.
+- For human anatomy/biology/medical searches, real photographs depicting human anatomy/nudity are UNSAFE; only clearly drawn or illustrated educational diagrams may be allowed. Explicit imagery is never exempt, even when educational keywords are present.
 - Pre-scan thumbnails/previews before opening wherever source/platform APIs permit it. Do not claim universal pre-open coverage where Android does not expose it.
 ### Text and URLs
 - Preserve Smaranam's existing URL/domain, browser and visible-text protections.
