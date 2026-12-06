@@ -8,13 +8,10 @@ import kotlinx.coroutines.flow.update
 
 data class RuntimeTelemetry(
     val accessibilityServiceRunning: Boolean = false,
-    val localDnsVpnRunning: Boolean = false,
     val screenCaptureRunning: Boolean = false,
     val mediaListenerRunning: Boolean = false,
     val currentForegroundPackage: String = "",
     val currentForegroundIsSensitiveExcluded: Boolean = false,
-    val dnsQueriesInspected: Long = 0L,
-    val dnsQueriesBlocked: Long = 0L,
     val framesAnalyzed: Long = 0L,
     val lastVisualLatencyMs: Long = 0L,
     val lastTextLatencyMs: Long = 0L,
