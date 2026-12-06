@@ -41,7 +41,7 @@ class GuardPreferencesRepository(private val context: Context) {
         val LOCK_ON_EXPLICIT = booleanPreferencesKey("lock_on_explicit")
         val LOCK_ON_SUGGESTIVE = booleanPreferencesKey("lock_on_suggestive")
         val LOCK_ON_BLOCKED_OTT = booleanPreferencesKey("lock_on_blocked_ott")
-        val STRICT_FAIL_CLOSED = booleanPreferencesKey("strict_fail_closed")
+        val STRICT_FAIL_CLOSED = booleanPreferencesKey("strict_fail_closed_v2")
         val BLOCK_OTT = booleanPreferencesKey("block_ott")
         val BLOCK_PIRACY = booleanPreferencesKey("block_piracy")
         val BLOCK_UNKNOWN_STREAMING = booleanPreferencesKey("block_unknown_streaming")
