@@ -27,7 +27,7 @@ When explicit content, suggestive/kissing/intimate scenes, or blocked OTT/piracy
    - **Device Administrator (Required for `lockNow`)**: Tap **Activate** → confirm to allow immediate real screen locking.
    - **Media Control Listener (Recommended)**: Tap **Grant** so background and PiP media players can be stopped directly via `MediaSession`.
    - **Protection Alerts (Android 13+)**: Tap **Allow** so Android can notify you if a service stops or needs attention after a reboot.
-3. **Turn on Local DNS Filter (VPN)** on the **Status** tab to block adult, OTT (Netflix, Prime Video, Disney+ Hotstar, etc.), and piracy/FMHY domains locally.
+3. **No VPN is used or required.** Accessibility monitoring checks supported browsers, Google Search, YouTube/video clients, and explicitly listed OTT apps. Without a VPN, Android does not permit this app to perform system-wide DNS filtering across every app; domain checks are limited to URLs visible in supported browsers.
 4. **Optional — Enable On-Device Video Frame Inspection**:
    - First, import verified `.tflite` visual weights in the **AI Engine** tab (see `MODEL_LICENSES.md`).
    - Then switch on **On-Device Video Frame Inspection** on the **Status** tab and accept Android's screen-capture consent dialog.
