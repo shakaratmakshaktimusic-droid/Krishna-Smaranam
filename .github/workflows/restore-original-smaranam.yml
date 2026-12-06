@@ -37,12 +37,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Keep the source checkout outside the destination tree; otherwise rsync --delete
+          # can delete files from a nested source directory while it is copying.
+          cp -a original-source "$RUNNER_TEMP/original-source"
           rsync -a --delete \
             --exclude='.git/' \
             --exclude='.github/' \
             --exclude='gradle/wrapper/gradle-wrapper.jar' \
             --exclude='public/assets/aistudio/' \
-            original-source/ ./
+            "$RUNNER_TEMP/original-source/" ./
           rm -rf original-source public/assets
 
           python3 - <<'PY'
