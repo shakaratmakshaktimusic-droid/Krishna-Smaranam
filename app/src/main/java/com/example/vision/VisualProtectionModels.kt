@@ -2,6 +2,12 @@ package com.example.vision
 
 import androidx.compose.runtime.Immutable
 
+enum class AiVerdict {
+    SAFE,
+    UNSAFE,
+    UNCERTAIN
+}
+
 enum class VisualCategory(val displayLabel: String) {
     EXPLICIT_NUDITY("Explicit nudity or adult content"),
     SEXUALIZED_ANIME("Sexualized animation or anime"),
@@ -68,6 +74,17 @@ sealed class VisualDecision {
         val confidence: Float,
         val zeroDelayExplicit: Boolean
     ) : VisualDecision()
+}
+
+/**
+ * Normalizes the internal visual policy state to the model-facing three-verdict contract.
+ * Borderline candidates remain UNCERTAIN until temporal confirmation; only a confirmed block
+ * becomes UNSAFE. Model/inference failures are never converted to SAFE.
+ */
+fun VisualDecision.toAiVerdict(): AiVerdict = when (this) {
+    is VisualDecision.Allow -> AiVerdict.SAFE
+    is VisualDecision.EscalateBorderlineBurst -> AiVerdict.UNCERTAIN
+    is VisualDecision.BlockImmediate -> AiVerdict.UNSAFE
 }
 
 @Immutable
