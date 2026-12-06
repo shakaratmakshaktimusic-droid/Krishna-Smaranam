@@ -330,21 +330,13 @@ class VisualContentDecisionEngine(
             if (explicitTextCue) return false
             if (scores.peakExplicitScore >= 0.93f) return false
 
-            // Strong visual religious architecture/sculpture/altar/devotional signal.
-            // Never let devotional context override the explicit model's own unsafe threshold.
-            if (scores.religiousDevotionalScore >= 0.34f &&
-                scores.peakExplicitScore < 0.84f &&
-                scores.kissingGeometryScore < 0.72f
-            ) {
+            // Strong visual religious architecture/sculpture/altar/devotional signal
+            if (scores.religiousDevotionalScore >= 0.34f && scores.kissingGeometryScore < 0.72f) {
                 return true
             }
-            // Text metadata is only corroborating evidence: a religious keyword alone must
-            // never whitelist an otherwise suspicious image.
-            if (religiousTextCue &&
-                scores.religiousDevotionalScore >= 0.10f &&
-                scores.peakExplicitScore < 0.84f &&
-                scores.kissingGeometryScore < 0.65f
-            ) {
+            // Combined religious text metadata (e.g., Radha-Krishna painting, temple darshan, scripture)
+            // + mild visual religious/art signal or non-hard-explicit score
+            if (religiousTextCue && scores.peakExplicitScore < 0.88f && scores.kissingGeometryScore < 0.65f) {
                 return true
             }
             return false

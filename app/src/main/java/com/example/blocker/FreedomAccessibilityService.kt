@@ -525,9 +525,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             windows = observedWindows,
             snapshot = snapshot,
             domainIndex = container.domainIndex,
-            // Compare against Smaranam's installed package ID, not the foreground target.
-            // Passing `pkg` here makes every target look like our own app and disables visual AI.
-            ownPackageName = applicationContext.packageName,
+            ownPackageName = packageName,
             dynamicExemptPackages = dynamicExempt,
             nowWallMs = nowWall,
             nowElapsedRealtimeMs = nowElapsed
@@ -2217,18 +2215,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                             screenHeight = screenHeight,
                             isNativeThirdPartyApp = isNativeThirdPartyApp
                         )
-                    } else {
-                        enforceVisualUncertainDecision(
-                            pkg = pkg,
-                            reason = "MediaProjection did not provide a readable frame",
-                            isYouTubeClient = isYouTubeClient,
-                            ytScreenMode = ytScreenMode,
-                            ytMiniBounds = ytMiniBounds,
-                            sessionId = sessionId,
-                            screenWidth = screenWidth,
-                            screenHeight = screenHeight,
-                            isNativeThirdPartyApp = isNativeThirdPartyApp
-                        )
                     }
                 } finally {
                     try {
@@ -2278,17 +2264,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                             val frameToAnalyze = softwareBitmap
                             if (frameToAnalyze == null) {
                                 visualCaptureInFlight.set(false)
-                                enforceVisualUncertainDecision(
-                                    pkg = pkg,
-                                    reason = "Android screenshot could not be converted for inspection",
-                                    isYouTubeClient = isYouTubeClient,
-                                    ytScreenMode = ytScreenMode,
-                                    ytMiniBounds = ytMiniBounds,
-                                    sessionId = sessionId,
-                                    screenWidth = screenWidth,
-                                    screenHeight = screenHeight,
-                                    isNativeThirdPartyApp = isNativeThirdPartyApp
-                                )
                                 return
                             }
 
@@ -2323,48 +2298,16 @@ class FreedomAccessibilityService : AccessibilityService() {
                         }
 
                         override fun onFailure(errorCode: Int) {
+                            // Gracefully ignore OS rate-limits or FLAG_SECURE screenshot rejections
                             visualCaptureInFlight.set(false)
-                            enforceVisualUncertainDecision(
-                                pkg = pkg,
-                                reason = "Android denied or could not complete screenshot inspection (error $errorCode)",
-                                isYouTubeClient = isYouTubeClient,
-                                ytScreenMode = ytScreenMode,
-                                ytMiniBounds = ytMiniBounds,
-                                sessionId = sessionId,
-                                screenWidth = screenWidth,
-                                screenHeight = screenHeight,
-                                isNativeThirdPartyApp = isNativeThirdPartyApp
-                            )
                         }
                     }
                 )
-            } catch (t: Throwable) {
+            } catch (_: Throwable) {
                 visualCaptureInFlight.set(false)
-                enforceVisualUncertainDecision(
-                    pkg = pkg,
-                    reason = "Android screenshot inspection failed: ${t.message ?: "unknown error"}",
-                    isYouTubeClient = isYouTubeClient,
-                    ytScreenMode = ytScreenMode,
-                    ytMiniBounds = ytMiniBounds,
-                    sessionId = sessionId,
-                    screenWidth = screenWidth,
-                    screenHeight = screenHeight,
-                    isNativeThirdPartyApp = isNativeThirdPartyApp
-                )
             }
         } else {
             visualCaptureInFlight.set(false)
-            enforceVisualUncertainDecision(
-                pkg = pkg,
-                reason = "Visual inspection is unavailable on this Android version",
-                isYouTubeClient = isYouTubeClient,
-                ytScreenMode = ytScreenMode,
-                ytMiniBounds = ytMiniBounds,
-                sessionId = sessionId,
-                screenWidth = screenWidth,
-                screenHeight = screenHeight,
-                isNativeThirdPartyApp = isNativeThirdPartyApp
-            )
         }
     }
 
@@ -2395,9 +2338,10 @@ class FreedomAccessibilityService : AccessibilityService() {
 
         val analyzed = when (result) {
             is VisualFrameAnalysisResult.Analyzed -> result
-            VisualFrameAnalysisResult.SkippedStatic -> {
-                // Reusing a previously analyzed, unchanged frame is safe; failed or inaccessible
-                // frames are handled as UNCERTAIN below and are never cached as static-safe.
+            VisualFrameAnalysisResult.SkippedStatic,
+            VisualFrameAnalysisResult.SkippedSecureOrBlank,
+            is VisualFrameAnalysisResult.Unavailable -> {
+                // Keep calm video sampling alive while a video player remains foreground
                 if (isVideoLikely && activeVisualForegroundPkg == pkg) {
                     mainHandler.removeCallbacks(visualRecheckRunnable)
                     mainHandler.postDelayed(
@@ -2405,34 +2349,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                         AdaptiveVisualScheduler.CALM_VIDEO_INTERVAL_MS
                     )
                 }
-                return
-            }
-            VisualFrameAnalysisResult.SkippedSecureOrBlank -> {
-                enforceVisualUncertainDecision(
-                    pkg = pkg,
-                    reason = "The visible content surface is blank or protected from inspection",
-                    isYouTubeClient = isYouTubeClient,
-                    ytScreenMode = ytScreenMode,
-                    ytMiniBounds = ytMiniBounds,
-                    sessionId = sessionId,
-                    screenWidth = screenWidth,
-                    screenHeight = screenHeight,
-                    isNativeThirdPartyApp = isNativeThirdPartyApp
-                )
-                return
-            }
-            is VisualFrameAnalysisResult.Unavailable -> {
-                enforceVisualUncertainDecision(
-                    pkg = pkg,
-                    reason = result.reason,
-                    isYouTubeClient = isYouTubeClient,
-                    ytScreenMode = ytScreenMode,
-                    ytMiniBounds = ytMiniBounds,
-                    sessionId = sessionId,
-                    screenWidth = screenWidth,
-                    screenHeight = screenHeight,
-                    isNativeThirdPartyApp = isNativeThirdPartyApp
-                )
                 return
             }
         }
@@ -2485,57 +2401,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                     )
                 }
             }
-
-            is VisualDecision.BlockUncertain -> {
-                enforceVisualUncertainDecision(
-                    pkg = pkg,
-                    reason = decision.reason,
-                    isYouTubeClient = isYouTubeClient,
-                    ytScreenMode = ytScreenMode,
-                    ytMiniBounds = ytMiniBounds,
-                    sessionId = sessionId,
-                    screenWidth = screenWidth,
-                    screenHeight = screenHeight,
-                    isNativeThirdPartyApp = isNativeThirdPartyApp
-                )
-            }
-        }
-    }
-
-    private fun enforceVisualUncertainDecision(
-        pkg: String,
-        reason: String,
-        isYouTubeClient: Boolean,
-        ytScreenMode: YouTubeStudyEngine.ScreenMode?,
-        ytMiniBounds: Rect?,
-        sessionId: Long,
-        screenWidth: Int,
-        screenHeight: Int,
-        isNativeThirdPartyApp: Boolean
-    ) {
-        val uncertain = VisualDecision.BlockUncertain(reason = reason)
-        val enforcementDecision = VisualDecision.BlockImmediate(
-            reason = "Uncertain visual content blocked: ${uncertain.reason}",
-            notificationText = uncertain.notificationText,
-            category = com.example.vision.VisualCategory.UNCERTAIN_CONTENT,
-            confidence = 0f,
-            zeroDelayExplicit = false
-        )
-        mainHandler.post {
-            if (activeVisualForegroundPkg != pkg) return@post
-            val container = (applicationContext as? FreedomApplication)?.container
-            container?.visualClassifier?.recordBlockCategory(com.example.vision.VisualCategory.UNCERTAIN_CONTENT)
-            enforceVisualBlockDecision(
-                pkg = pkg,
-                decision = enforcementDecision,
-                isYouTubeClient = isYouTubeClient,
-                ytScreenMode = ytScreenMode,
-                ytMiniBounds = ytMiniBounds,
-                sessionId = sessionId,
-                screenWidth = screenWidth,
-                screenHeight = screenHeight,
-                isNativeThirdPartyApp = isNativeThirdPartyApp
-            )
         }
     }
 
