@@ -96,6 +96,9 @@ class FilterListSyncEngine(
         val existingStatuses = dao.getFilterFeedStatuses().associateBy { it.feedId }
         val hashesByCategory = HashMap<WebsiteCategory, ArrayList<Long>>()
         val updatedCategories = HashSet<WebsiteCategory>()
+        val failedCategories = HashSet<WebsiteCategory>()
+        val notModifiedCategories = HashSet<WebsiteCategory>()
+        var notModifiedCount = 0
         var anyFailure: String? = null
 
         try {
@@ -133,6 +136,8 @@ class FilterListSyncEngine(
 
                     is FeedFetchResult.NotModified -> {
                         // Existing category cache on disk is already current; keep existing hashes if merging
+                        notModifiedCategories.add(feed.category)
+                        notModifiedCount++
                         dao.upsertFilterFeedStatus(
                             FilterFeedStatusEntity(
                                 feedId = feed.id,
@@ -147,6 +152,7 @@ class FilterListSyncEngine(
 
                     is FeedFetchResult.Error -> {
                         anyFailure = fetchResult.message
+                        failedCategories.add(feed.category)
                         dao.upsertFilterFeedStatus(
                             FilterFeedStatusEntity(
                                 feedId = feed.id,
@@ -161,10 +167,18 @@ class FilterListSyncEngine(
                 }
             }
 
-            // Persist merged compact binary hash files for every updated category
+            // Persist merged compact binary hash files for every updated category.
+            // Preserve existing on-disk hashes when merging incremental updates OR when another
+            // feed in the same category failed or returned 304 Not Modified.
             for (category in updatedCategories) {
                 val collected = hashesByCategory[category] ?: continue
-                val existingOnDisk = if (!forceDownload) {
+                if (collected.isEmpty()) continue
+                val preserveExisting = shouldPreserveExistingHashesOnWrite(
+                    forceDownload = forceDownload,
+                    categoryHadFailure = category in failedCategories,
+                    categoryHadNotModified = category in notModifiedCategories
+                )
+                val existingOnDisk = if (preserveExisting) {
                     CompactDomainIndex.readHashFile(File(cacheDir, CompactDomainIndex.fileNameForCategory(category)))
                 } else {
                     LongArray(0)
@@ -183,20 +197,26 @@ class FilterListSyncEngine(
 
             // Atomically reload full binary index into RAM
             domainIndex.reloadFromCacheDir(cacheDir)
+            val anySuccess = updatedCategories.isNotEmpty() || notModifiedCount > 0
             val now = System.currentTimeMillis()
-            fastStore.setLastFilterSyncMs(now)
+            val syncedTimestamp = if (anySuccess) {
+                fastStore.setLastFilterSyncMs(now)
+                now
+            } else {
+                fastStore.getLastFilterSyncMs()
+            }
 
             val total = domainIndex.totalIndexedDomainCount()
             _syncState.value = FilterSyncUiState(
                 isSyncing = false,
-                progressFraction = 1f,
-                currentStatusText = if (anyFailure == null) {
-                    "Protection lists up to date"
-                } else {
-                    "Updated with partial offline fallback"
+                progressFraction = if (anySuccess) 1f else 0f,
+                currentStatusText = when {
+                    anyFailure == null -> "Protection lists up to date"
+                    anySuccess -> "Updated with partial offline fallback"
+                    else -> "Using cached local protection lists"
                 },
                 totalIndexedDomains = total,
-                lastSyncedMs = now,
+                lastSyncedMs = syncedTimestamp,
                 lastError = anyFailure
             )
             Result.success(total)
@@ -248,6 +268,9 @@ class FilterListSyncEngine(
                     line = reader.readLine()
                 }
             }
+            if (hashes.isEmpty()) {
+                return FeedFetchResult.Error("Empty or unparseable filter feed response")
+            }
             val arr = LongArray(hashes.size) { idx -> hashes[idx] }
             Arrays.sort(arr)
             FeedFetchResult.Updated(
@@ -262,6 +285,11 @@ class FilterListSyncEngine(
     }
 
     companion object {
+        internal fun shouldPreserveExistingHashesOnWrite(
+            forceDownload: Boolean,
+            categoryHadFailure: Boolean,
+            categoryHadNotModified: Boolean
+        ): Boolean = !forceDownload || categoryHadFailure || categoryHadNotModified
         /**
          * Parses a single line from hosts (`0.0.0.0 example.com`), AdBlock/uBlock (`||example.com^`),
          * or raw domain-list (`example.com`) formats into a canonical normalized domain.

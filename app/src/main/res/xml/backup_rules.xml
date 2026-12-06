@@ -6,8 +6,6 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Exclude local lock state and any optional user-entered YouTube Data API key from cloud backups -->
+    <exclude domain="sharedpref" path="freedom_fast_state.xml"/>
 </full-backup-content>

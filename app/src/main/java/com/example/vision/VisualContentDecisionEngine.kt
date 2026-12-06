@@ -51,6 +51,90 @@ class VisualContentDecisionEngine(
         }
     }
 
+    /**
+     * Normalized 3-verdict policy boundary wrapping any [VisualFrameAnalysisResult]:
+     *  - Missing/corrupt model ([VisualFrameAnalysisResult.Unavailable]) or DRM/blank frame
+     *    ([VisualFrameAnalysisResult.SkippedSecureOrBlank]) ALWAYS yields [AiVerdict.UNCERTAIN]
+     *    (never fabricated [AiVerdict.SAFE]). If explicit adult text cues are present on screen,
+     *    deterministic fail-protective policy still blocks immediately ([AiVerdict.UNSAFE]).
+     *  - Static unchanged frame ([VisualFrameAnalysisResult.SkippedStatic]) preserves [AiVerdict.UNCERTAIN]
+     *    while a burst is escalated and [AiVerdict.SAFE] otherwise.
+     *  - Analyzed frame maps [VisualDecision.BlockImmediate] -> [AiVerdict.UNSAFE],
+     *    [VisualDecision.EscalateBorderlineBurst] -> [AiVerdict.UNCERTAIN], and
+     *    [VisualDecision.Allow] -> [AiVerdict.SAFE].
+     */
+    fun evaluateAnalysisResult(
+        result: VisualFrameAnalysisResult,
+        context: VisualAnalysisContext,
+        nowElapsedMs: Long
+    ): VisualPolicyEvaluation {
+        return when (result) {
+            is VisualFrameAnalysisResult.Analyzed -> {
+                val decision = evaluateFrame(
+                    scores = result.scores,
+                    context = context,
+                    nowElapsedMs = nowElapsedMs
+                )
+                val verdict = when (decision) {
+                    is VisualDecision.BlockImmediate -> AiVerdict.UNSAFE
+                    is VisualDecision.EscalateBorderlineBurst -> AiVerdict.UNCERTAIN
+                    is VisualDecision.Allow -> AiVerdict.SAFE
+                }
+                VisualPolicyEvaluation(
+                    verdict = verdict,
+                    decision = decision,
+                    failProtectiveActive = false
+                )
+            }
+
+            is VisualFrameAnalysisResult.Unavailable,
+            VisualFrameAnalysisResult.SkippedSecureOrBlank -> {
+                val explicitTextCue = context.hasExplicitTextCue ||
+                    InAppAdultFilterEngine.evaluateCardText(context.contextSnippets).isFlagged
+                if (explicitTextCue) {
+                    reset()
+                    VisualPolicyEvaluation(
+                        verdict = AiVerdict.UNSAFE,
+                        decision = VisualDecision.BlockImmediate(
+                            reason = "Visual classifier uncertain (${if (result is VisualFrameAnalysisResult.Unavailable) result.reason else "FLAG_SECURE/blank"}); blocked via deterministic explicit text guard",
+                            notificationText = "Explicit content was blocked on-device.",
+                            category = VisualCategory.EXPLICIT_NUDITY,
+                            confidence = 1f,
+                            zeroDelayExplicit = true
+                        ),
+                        failProtectiveActive = true
+                    )
+                } else {
+                    val detail = if (result is VisualFrameAnalysisResult.Unavailable) {
+                        "Visual classifier unavailable (${result.reason}); verdict UNCERTAIN with deterministic guards active"
+                    } else {
+                        "Secure or blank frame skipped; verdict UNCERTAIN with deterministic guards active"
+                    }
+                    VisualPolicyEvaluation(
+                        verdict = AiVerdict.UNCERTAIN,
+                        decision = VisualDecision.Allow(
+                            reason = detail,
+                            religiousProtected = false
+                        ),
+                        failProtectiveActive = true
+                    )
+                }
+            }
+
+            VisualFrameAnalysisResult.SkippedStatic -> {
+                val escalated = isBurstEscalated(context.packageName, nowElapsedMs)
+                VisualPolicyEvaluation(
+                    verdict = if (escalated) AiVerdict.UNCERTAIN else AiVerdict.SAFE,
+                    decision = VisualDecision.Allow(
+                        reason = "Unchanged static frame skipped",
+                        religiousProtected = false
+                    ),
+                    failProtectiveActive = false
+                )
+            }
+        }
+    }
+
     fun evaluateFrame(
         scores: VisualClassScores,
         context: VisualAnalysisContext,

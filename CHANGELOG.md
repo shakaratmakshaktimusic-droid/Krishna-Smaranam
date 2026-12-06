@@ -4,6 +4,20 @@ All notable changes to **Freedom** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Compose `FlowRow` `NoSuchMethodError` Runtime Crash (`SessionsScreen.kt`)**: Aligned `composeBom` to `2025.09.00` and applied `platform(libs.androidx.compose.bom)` across `implementation`, `debugImplementation`, and `testImplementation` so compile and runtime classpaths resolve identical `foundation-layout-android:1.9.1`.
+- **KSP Unit-Test Build Race**: Upgraded `googleDevtoolsKsp` from `2.3.5` to `2.3.14`, resolving `ApplicationManager.getApplication() is null` during `:app:kspDebugUnitTestKotlin`.
+- **YouTube Study Mode Miniplayer & Litho Metric Regex**: Fixed `PURE_COUNT_OR_TIME_REGEX` to recognize compact counts paired with metric nouns (`"450K subscribers"`), restored approved minimized Watch/Live miniplayer continuation while keeping unapproved/unknown miniplayers cut in-app (`CLOSE_MINIPLAYER_ONLY`), and guarded minimized Live miniplayers when Live streams are opted out.
+- **Filter List Sync Data-Loss Protection (`FilterListSyncEngine`)**: Rejected empty HTTP 200 responses, preserved existing category hashes when a sibling feed in a multi-feed category fails or returns `304 Not Modified`, and avoided overwriting `lastFilterSyncMs` when all feeds fail offline.
+- **YouTube Subscription Sync Accuracy**: Hardened `YouTubeSubscriptionSyncEngine.cleanCandidateTitle` against space-separated subscriber counts and video-card noise (`views`, `watching now`, `ago`, timestamps), and added exact handle-to-title fallback in `FreedomRepository.resolveSubscriptionCandidate`.
+- **Backup Privacy (`backup_rules.xml`, `data_extraction_rules.xml`)**: Excluded `freedom_fast_state.xml` from Android cloud backup and device transfer.
+
+### Hardened
+- **On-Device Visual AI 3-Verdict Contract & Integrity (`vision/`)**:
+  - Added normalized `AiVerdict` (`SAFE`, `UNSAFE`, `UNCERTAIN`) and `VisualContentDecisionEngine.evaluateAnalysisResult(...)` so missing/corrupt models and `FLAG_SECURE`/blank frames explicitly yield `UNCERTAIN` (never fabricated `SAFE`) while still enforcing deterministic explicit-text blocking.
+  - Added `.tflite` FlatBuffer `"TFL3"` header validation before `CompiledModel.create(...)`, `Application.onTrimMemory(...)` idle model unloading, and honest degraded/error status rendering in `SettingsScreen`.
+  - Added `AI_INTEGRATION_REQUIREMENTS.md`, `AI_INTEGRATION_AUDIT.md`, and `APP_AUDIT.md`.
+
 ### Added
 - **Universal Content Detection Upgrade**:
   - Single-pass bounded `BrowserUrlExtractor.collectCombinedContentEvidence` combines page text with visible card/thumbnail/recommendation `text` and `contentDescription` labels, deduplicates evidence, and uses actual Android display dimensions (`WindowManager.currentWindowMetrics` / `resources.displayMetrics` — never inferred from `AccessibilityNodeInfo` root bounds).

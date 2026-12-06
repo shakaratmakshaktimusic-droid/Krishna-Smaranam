@@ -1584,5 +1584,65 @@ class ContentProtectionUnitTest {
             blockDecision is YouTubeStudyEngine.StudyDecision.BlockPlayback
         )
     }
+
+    @Test
+    fun subscriptionSyncEngine_stripsSpaceSeparatedSubscribersAndRejectsVideoCardNoise() {
+        assertEquals(
+            "ISKCON Desire Tree",
+            com.example.domain.YouTubeSubscriptionSyncEngine.cleanCandidateTitle("ISKCON Desire Tree 1.24M subscribers")
+        )
+        assertEquals(
+            "3Blue1Brown",
+            com.example.domain.YouTubeSubscriptionSyncEngine.cleanCandidateTitle("Unsubscribe from 3Blue1Brown.")
+        )
+        assertEquals(
+            null,
+            com.example.domain.YouTubeSubscriptionSyncEngine.cleanCandidateTitle("Bhagavad Gita Class · 45K views · 2 days ago")
+        )
+        assertEquals(
+            null,
+            com.example.domain.YouTubeSubscriptionSyncEngine.cleanCandidateTitle("12:34")
+        )
+        assertEquals(
+            null,
+            com.example.domain.YouTubeSubscriptionSyncEngine.cleanCandidateTitle("1.2K watching now")
+        )
+    }
+
+    @Test
+    fun filterListSyncEngine_preservesExistingHashesOnPartialCategoryFailureOrNotModified() {
+        // Incremental sync always preserves existing hashes
+        assertTrue(
+            com.example.data.sync.FilterListSyncEngine.shouldPreserveExistingHashesOnWrite(
+                forceDownload = false,
+                categoryHadFailure = false,
+                categoryHadNotModified = false
+            )
+        )
+        // Forced sync where every feed in the category succeeded can replace cleanly
+        assertFalse(
+            com.example.data.sync.FilterListSyncEngine.shouldPreserveExistingHashesOnWrite(
+                forceDownload = true,
+                categoryHadFailure = false,
+                categoryHadNotModified = false
+            )
+        )
+        // Forced sync where a sibling feed in the same category failed MUST preserve existing hashes
+        assertTrue(
+            com.example.data.sync.FilterListSyncEngine.shouldPreserveExistingHashesOnWrite(
+                forceDownload = true,
+                categoryHadFailure = true,
+                categoryHadNotModified = false
+            )
+        )
+        // Forced sync where a sibling feed returned 304 Not Modified MUST preserve existing hashes
+        assertTrue(
+            com.example.data.sync.FilterListSyncEngine.shouldPreserveExistingHashesOnWrite(
+                forceDownload = true,
+                categoryHadFailure = false,
+                categoryHadNotModified = true
+            )
+        )
+    }
 }
 

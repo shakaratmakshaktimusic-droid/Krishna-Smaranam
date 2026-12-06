@@ -192,7 +192,17 @@ object YouTubeSubscriptionSyncEngine {
     )
 
     private val METADATA_NOISE_REGEX = Regex(
-        pattern = "^(?:\\d+[.,]?\\d*[kmb]?\\s*(?:subscribers?|videos?|views?)|\\d+\\s*(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\\s*ago|live|new|shorts)$",
+        pattern = "^(?:\\d+(?:[.,]\\d+)?\\s*(?:(?:[kmb]|lakh|lakhs|crore|crores|thousand|million|billion)\\b\\s*)?(?:subscribers?|subs?|videos?|views?|watching(?:\\s+now)?)?|\\d{1,2}:\\d{2}(?::\\d{2})?|\\d+\\s*(?:sec|secs|seconds?|min|mins|minutes?|hr|hrs|hours?|days?|weeks?|months?|years?)\\s*ago|live|new|shorts)$",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    private val TRAILING_SUBSCRIBER_OR_VIDEO_COUNT_REGEX = Regex(
+        pattern = "(?:[\\s,·•\\-|–—]+|\\b)\\d+(?:[.,]\\d+)?\\s*(?:[kmb]|lakh|lakhs|crore|crores|thousand|million|billion)?\\s*(?:subscribers?|subs?|videos?)\\.?$",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    private val VIDEO_CARD_NOISE_REGEX = Regex(
+        pattern = "(?:\\b\\d+(?:[.,]\\d+)?\\s*[kmb]?\\s*views\\b|\\bwatching\\s+now\\b|\\b\\d+\\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\\s+ago\\b|\\b\\d{1,2}:\\d{2}(?::\\d{2})?\\b)",
         option = RegexOption.IGNORE_CASE
     )
 
@@ -250,33 +260,42 @@ object YouTubeSubscriptionSyncEngine {
     }
 
     fun cleanCandidateTitle(raw: String): String? {
-        var cleaned = raw.trim()
-            .replace("\u200B", "")
-            .removePrefix("Go to channel ")
-            .removePrefix("go to channel ")
+        val initialTrim = raw.trim().replace("\u200B", "").replace("\u00A0", " ")
+        if (initialTrim.isEmpty()) return null
+        // Reject tokens that clearly belong to video feed cards rather than subscription rows
+        if (VIDEO_CARD_NOISE_REGEX.containsMatchIn(initialTrim)) return null
+
+        var cleaned = initialTrim
+            .replace(Regex("^(?:go to channel|unsubscribe from)\\s+", RegexOption.IGNORE_CASE), "")
             .replace("· Subscribed", "", ignoreCase = true)
             .replace(", Subscribed", "", ignoreCase = true)
             .replace("Subscribed", "", ignoreCase = true)
             .replace("Verified", "", ignoreCase = true)
             .replace("Official Artist Channel", "", ignoreCase = true)
             .trim()
-            .trim(',', '·', '•', '-', '—')
+            .trim(',', '·', '•', '-', '—', '.')
             .trim()
 
-        // Strip trailing subscriber/video counts joined by bullets (e.g. "3Blue1Brown · 6.5M subscribers")
+        // Strip trailing subscriber/video counts joined by bullets or spaces
+        // (e.g. "3Blue1Brown · 6.5M subscribers" or "ISKCON Desire Tree 1.24M subscribers")
         val segments = cleaned.split(" · ", " • ", "\n")
-            .map { it.trim() }
+            .map { it.replace(TRAILING_SUBSCRIBER_OR_VIDEO_COUNT_REGEX, "").trim() }
             .filter { it.isNotEmpty() && !METADATA_NOISE_REGEX.matches(it) }
         cleaned = segments.firstOrNull().orEmpty()
+            .replace(TRAILING_SUBSCRIBER_OR_VIDEO_COUNT_REGEX, "")
+            .trim()
+            .trimEnd('.', ',', '·', '•', '-', '—')
+            .trim()
 
         if (cleaned.length !in 2..72) return null
         val lower = cleaned.lowercase()
         if (lower in NON_CHANNEL_UI_LABELS) return null
         if (METADATA_NOISE_REGEX.matches(cleaned)) return null
+        if (YouTubeStudyEngine.isLikelyMetricOrTimestamp(cleaned)) return null
         if (lower.startsWith("http://") || lower.startsWith("https://")) return null
         if (lower.contains("notification") && lower.contains("preference")) return null
         if (lower.startsWith("current setting is")) return null
-        if (lower.startsWith("unsubscribe from")) return null
+        if (lower == "unsubscribe from" || lower.startsWith("play video")) return null
         return cleaned
     }
 

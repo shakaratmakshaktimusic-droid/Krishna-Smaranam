@@ -268,7 +268,22 @@ class OnDeviceVisualClassifier(
     }
 
     fun recordBlockCategory(category: VisualCategory) {
-        _stats.update { it.copy(lastBlockCategory = category.displayLabel) }
+        _stats.update {
+            it.copy(
+                lastVerdict = AiVerdict.UNSAFE,
+                lastBlockCategory = category.displayLabel
+            )
+        }
+    }
+
+    fun recordPolicyOutcome(verdict: AiVerdict, blockCategory: VisualCategory? = null) {
+        _stats.update { current ->
+            current.copy(
+                lastVerdict = verdict,
+                uncertainFrames = if (verdict == AiVerdict.UNCERTAIN) current.uncertainFrames + 1 else current.uncertainFrames,
+                lastBlockCategory = blockCategory?.displayLabel ?: current.lastBlockCategory
+            )
+        }
     }
 
     fun updateBurstServiceActive(active: Boolean) {
@@ -329,7 +344,13 @@ class OnDeviceVisualClassifier(
             runner
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to load $ASSET_NSFW_EXPLICIT", t)
-            _stats.update { it.copy(modelReady = false, initError = "Model load failed: ${t.message}") }
+            _stats.update {
+                it.copy(
+                    modelReady = false,
+                    initError = "Explicit visual model failed: ${t.message ?: "unavailable"}",
+                    lastVerdict = AiVerdict.UNCERTAIN
+                )
+            }
             null
         }
     }
@@ -340,9 +361,17 @@ class OnDeviceVisualClassifier(
             val file = stageModelAsset(context, ASSET_BLAZE_FACE, MODEL_VERSION)
             val runner = BlazeFaceModelRunner(file.absolutePath)
             faceRunner = runner
+            _stats.update { current ->
+                if (current.degradedReason?.contains("face", ignoreCase = true) == true) {
+                    current.copy(degradedReason = null)
+                } else {
+                    current
+                }
+            }
             runner
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to load $ASSET_BLAZE_FACE: ${t.message}")
+            _stats.update { it.copy(degradedReason = "Kissing face model degraded (${t.message ?: "load failed"})") }
             null
         }
     }
@@ -353,9 +382,17 @@ class OnDeviceVisualClassifier(
             val file = stageModelAsset(context, ASSET_SCENE_CONTEXT, MODEL_VERSION)
             val runner = Uint8ModelRunner(file.absolutePath, 224 * 224 * 3)
             sceneRunner = runner
+            _stats.update { current ->
+                if (current.degradedReason?.contains("scene", ignoreCase = true) == true) {
+                    current.copy(degradedReason = null)
+                } else {
+                    current
+                }
+            }
             runner
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to load $ASSET_SCENE_CONTEXT: ${t.message}")
+            _stats.update { it.copy(degradedReason = "Scene context model degraded (${t.message ?: "load failed"})") }
             null
         }
     }
@@ -554,12 +591,35 @@ class OnDeviceVisualClassifier(
             681  // notebook
         )
 
+        /**
+         * Verifies that a staged `.tflite` file exists, meets minimum FlatBuffer size, and carries
+         * the mandatory `"TFL3"` FlatBuffer file identifier at byte offsets 4..7.
+         */
+        internal fun verifyTfliteFlatBufferHeader(file: File): Boolean {
+            if (!file.isFile || file.length() < 16L) return false
+            val header = ByteArray(8)
+            val read = try {
+                file.inputStream().use { it.read(header) }
+            } catch (_: Throwable) {
+                return false
+            }
+            if (read < 8) return false
+            return header[4] == 'T'.code.toByte() &&
+                header[5] == 'F'.code.toByte() &&
+                header[6] == 'L'.code.toByte() &&
+                header[7] == '3'.code.toByte()
+        }
+
         private fun stageModelAsset(context: Context, assetPath: String, version: String): File {
             val safeFileName = assetPath.substringAfterLast('/')
             val targetDir = context.noBackupFilesDir
             val targetFile = File(targetDir, "$version-$safeFileName")
-            if (targetFile.isFile && targetFile.length() > 0L) {
+            if (verifyTfliteFlatBufferHeader(targetFile)) {
                 return targetFile
+            }
+            // Delete corrupt or truncated staged copy before re-extracting
+            if (targetFile.exists()) {
+                runCatching { targetFile.delete() }
             }
             targetDir.listFiles()?.forEach { existing ->
                 if (existing.name.endsWith("-$safeFileName") && existing != targetFile) {
@@ -572,9 +632,17 @@ class OnDeviceVisualClassifier(
                     input.copyTo(output)
                 }
             }
+            if (!verifyTfliteFlatBufferHeader(tmpFile)) {
+                runCatching { tmpFile.delete() }
+                throw IllegalStateException("Corrupt or invalid TFLite FlatBuffer header for $safeFileName")
+            }
             if (!tmpFile.renameTo(targetFile)) {
                 tmpFile.copyTo(targetFile, overwrite = true)
                 tmpFile.delete()
+            }
+            if (!verifyTfliteFlatBufferHeader(targetFile)) {
+                runCatching { targetFile.delete() }
+                throw IllegalStateException("Staged model integrity check failed for $safeFileName")
             }
             return targetFile
         }

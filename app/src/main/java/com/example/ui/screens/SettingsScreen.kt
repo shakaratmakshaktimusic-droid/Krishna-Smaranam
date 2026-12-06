@@ -408,6 +408,8 @@ private fun BlockingSettingsView(
                         color = g.textPrimary
                     )
                     GlassCard(contentPadding = PaddingValues(vertical = 4.dp)) {
+                        val hasFatalModelError = !visualStats.initError.isNullOrBlank()
+                        val hasDegradedModel = !visualStats.degradedReason.isNullOrBlank()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -415,25 +417,47 @@ private fun BlockingSettingsView(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Shield,
+                                imageVector = if (hasFatalModelError || hasDegradedModel) {
+                                    Icons.Rounded.WarningAmber
+                                } else {
+                                    Icons.Rounded.Shield
+                                },
                                 contentDescription = "On-Device Visual Shield status",
-                                tint = ShieldActiveDark,
+                                tint = when {
+                                    hasFatalModelError -> MaterialTheme.colorScheme.error
+                                    hasDegradedModel -> DevotionalGoldDark
+                                    else -> ShieldActiveDark
+                                },
                                 modifier = Modifier.size(22.dp)
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Always-On Offline Image & Video Guard",
+                                    text = if (hasFatalModelError) {
+                                        "Visual Guard Degraded (Fallback Active)"
+                                    } else {
+                                        "Always-On Offline Image & Video Guard"
+                                    },
                                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = g.textPrimary
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 val statusLine = buildString {
-                                    append("Offline LiteRT INT8 · ")
-                                    if (visualStats.framesAnalyzed > 0L) {
-                                        append("${visualStats.framesAnalyzed} analyzed · ${visualStats.framesSkippedStatic} static skipped · ~${visualStats.avgInferenceMs} ms")
-                                    } else {
-                                        append("Ready across browsers, YouTube, Google App & video apps")
+                                    when {
+                                        hasFatalModelError -> {
+                                            append("${visualStats.initError} · Deterministic URL, text & YouTube shields remain active")
+                                        }
+                                        hasDegradedModel -> {
+                                            append("Offline LiteRT INT8 · ${visualStats.degradedReason}")
+                                        }
+                                        else -> {
+                                            append("Offline LiteRT INT8 · ")
+                                            if (visualStats.framesAnalyzed > 0L) {
+                                                append("${visualStats.framesAnalyzed} analyzed · ${visualStats.framesSkippedStatic} static skipped · ~${visualStats.avgInferenceMs} ms")
+                                            } else {
+                                                append("Ready across browsers, YouTube, Google App & video apps")
+                                            }
+                                        }
                                     }
                                     if (!visualStats.lastBlockCategory.isNullOrBlank()) {
                                         append(" · Last: ${visualStats.lastBlockCategory}")
@@ -442,7 +466,7 @@ private fun BlockingSettingsView(
                                 Text(
                                     text = statusLine,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = g.textSecondary
+                                    color = if (hasFatalModelError) MaterialTheme.colorScheme.error else g.textSecondary
                                 )
                             }
                         }

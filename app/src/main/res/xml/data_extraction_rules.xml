@@ -5,15 +5,10 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <!-- Exclude local lock state and any optional user-entered YouTube Data API key from cloud backup -->
+        <exclude domain="sharedpref" path="freedom_fast_state.xml"/>
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="freedom_fast_state.xml"/>
     </device-transfer>
-    -->
 </data-extraction-rules>

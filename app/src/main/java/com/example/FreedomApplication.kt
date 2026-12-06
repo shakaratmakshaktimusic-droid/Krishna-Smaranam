@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import com.example.blocker.FreedomMonitorService
 import com.example.blocker.PermissionStatusChecker
 import com.example.blocker.SessionAlarmScheduler
@@ -58,6 +59,20 @@ class FreedomApplication : Application() {
         container = FreedomContainer(this)
         appScope.launch {
             container.repository.initialize()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!::container.isInitialized) return
+        @Suppress("DEPRECATION")
+        val shouldUnloadModels = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (shouldUnloadModels) {
+            appScope.launch {
+                container.visualClassifier.releaseIdleModels(force = true)
+            }
         }
     }
 }

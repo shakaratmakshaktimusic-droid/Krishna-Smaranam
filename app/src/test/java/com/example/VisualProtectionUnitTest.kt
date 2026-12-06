@@ -1,12 +1,15 @@
 package com.example
 
 import com.example.vision.AdaptiveVisualScheduler
+import com.example.vision.AiVerdict
 import com.example.vision.BlazeFaceDecoder
+import com.example.vision.OnDeviceVisualClassifier
 import com.example.vision.VisualAnalysisContext
 import com.example.vision.VisualCategory
 import com.example.vision.VisualClassScores
 import com.example.vision.VisualContentDecisionEngine
 import com.example.vision.VisualDecision
+import com.example.vision.VisualFrameAnalysisResult
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -432,5 +435,131 @@ class VisualProtectionUnitTest {
         }
         // Lightweight budget: total bundled assets under 15 MB
         assertTrue("Total bundled ML assets should be under 15 MB, was $totalBytes bytes", totalBytes < 15L * 1024L * 1024L)
+    }
+
+    @Test
+    fun threeVerdictContract_unavailableAndSecureFramesNeverFabricateSafeAndRespectExplicitTextFallback() {
+        val engine = VisualContentDecisionEngine()
+        val neutralCtx = VisualAnalysisContext(
+            packageName = "com.android.chrome",
+            contextSnippets = listOf("Wikipedia history article")
+        )
+        val explicitCtx = VisualAnalysisContext(
+            packageName = "com.android.chrome",
+            contextSnippets = listOf("hardcore xxx porn tube")
+        )
+
+        // 1. Model unavailable without explicit text -> UNCERTAIN (NEVER SAFE)
+        val unavailableEval = engine.evaluateAnalysisResult(
+            result = VisualFrameAnalysisResult.Unavailable("Corrupt TFLite model"),
+            context = neutralCtx,
+            nowElapsedMs = 1_000L
+        )
+        assertEquals(AiVerdict.UNCERTAIN, unavailableEval.verdict)
+        assertTrue(unavailableEval.failProtectiveActive)
+
+        // 2. Model unavailable WITH explicit text cue -> fail-protective UNSAFE BlockImmediate
+        val unavailableExplicitEval = engine.evaluateAnalysisResult(
+            result = VisualFrameAnalysisResult.Unavailable("Corrupt TFLite model"),
+            context = explicitCtx,
+            nowElapsedMs = 2_000L
+        )
+        assertEquals(AiVerdict.UNSAFE, unavailableExplicitEval.verdict)
+        assertTrue(unavailableExplicitEval.failProtectiveActive)
+        assertTrue(unavailableExplicitEval.decision is VisualDecision.BlockImmediate)
+
+        // 3. FLAG_SECURE / blank frame without explicit text -> UNCERTAIN (NEVER SAFE)
+        val secureEval = engine.evaluateAnalysisResult(
+            result = VisualFrameAnalysisResult.SkippedSecureOrBlank,
+            context = neutralCtx,
+            nowElapsedMs = 3_000L
+        )
+        assertEquals(AiVerdict.UNCERTAIN, secureEval.verdict)
+        assertTrue(secureEval.failProtectiveActive)
+
+        // 4. FLAG_SECURE / blank frame WITH explicit text cue -> UNSAFE BlockImmediate
+        val secureExplicitEval = engine.evaluateAnalysisResult(
+            result = VisualFrameAnalysisResult.SkippedSecureOrBlank,
+            context = explicitCtx,
+            nowElapsedMs = 4_000L
+        )
+        assertEquals(AiVerdict.UNSAFE, secureExplicitEval.verdict)
+        assertTrue(secureExplicitEval.decision is VisualDecision.BlockImmediate)
+
+        // 5. Analyzed frames map cleanly to SAFE, UNCERTAIN (borderline frame 1), and UNSAFE
+        val safeEval = engine.evaluateAnalysisResult(
+            result = VisualFrameAnalysisResult.Analyzed(
+                scores = VisualClassScores(explicitNudityScore = 0.04f, ordinaryNeutralScore = 0.85f),
+                inferenceMs = 28L,
+                quadrantScanPerformed = false
+            ),
+            context = neutralCtx,
+            nowElapsedMs = 5_000L
+        )
+        assertEquals(AiVerdict.SAFE, safeEval.verdict)
+
+        val borderlineEval = engine.evaluateAnalysisResult(
+            result = VisualFrameAnalysisResult.Analyzed(
+                scores = VisualClassScores(kissingGeometryScore = 0.72f, hasLipContact = true, faceCount = 2),
+                inferenceMs = 35L,
+                quadrantScanPerformed = false
+            ),
+            context = neutralCtx,
+            nowElapsedMs = 6_000L
+        )
+        assertEquals(AiVerdict.UNCERTAIN, borderlineEval.verdict)
+        assertTrue(borderlineEval.decision is VisualDecision.EscalateBorderlineBurst)
+
+        val explicitEval = engine.evaluateAnalysisResult(
+            result = VisualFrameAnalysisResult.Analyzed(
+                scores = VisualClassScores(explicitNudityScore = 0.92f),
+                inferenceMs = 22L,
+                quadrantScanPerformed = false
+            ),
+            context = neutralCtx,
+            nowElapsedMs = 7_000L
+        )
+        assertEquals(AiVerdict.UNSAFE, explicitEval.verdict)
+        assertTrue(explicitEval.decision is VisualDecision.BlockImmediate)
+    }
+
+    @Test
+    fun tfliteFlatBufferHeaderValidation_acceptsBundledModelsAndRejectsCorruptFiles() {
+        val baseDir = listOf(File("src/main/assets/ml"), File("app/src/main/assets/ml"))
+            .firstOrNull { it.isDirectory }
+        assertTrue("Expected bundled ml assets directory", baseDir != null)
+        val dir = baseDir!!
+        listOf(
+            "nsfw_explicit_int8.tflite",
+            "blaze_face_short_range.tflite",
+            "scene_context_int8.tflite"
+        ).forEach { name ->
+            val modelFile = File(dir, name)
+            assertTrue(
+                "Bundled $name must carry valid TFL3 FlatBuffer magic header",
+                OnDeviceVisualClassifier.verifyTfliteFlatBufferHeader(modelFile)
+            )
+        }
+
+        val tmpDir = File(System.getProperty("java.io.tmpdir"), "smaranam_tflite_header_test").apply { mkdirs() }
+        try {
+            val missing = File(tmpDir, "missing.tflite").apply { delete() }
+            assertFalse(OnDeviceVisualClassifier.verifyTfliteFlatBufferHeader(missing))
+
+            val truncated = File(tmpDir, "truncated.tflite").apply { writeBytes(ByteArray(8)) }
+            assertFalse(OnDeviceVisualClassifier.verifyTfliteFlatBufferHeader(truncated))
+
+            val badMagic = File(tmpDir, "bad_magic.tflite").apply {
+                writeBytes(byteArrayOf(0, 0, 0, 0, 'X'.code.toByte(), 'X'.code.toByte(), 'X'.code.toByte(), 'X'.code.toByte()) + ByteArray(24))
+            }
+            assertFalse(OnDeviceVisualClassifier.verifyTfliteFlatBufferHeader(badMagic))
+
+            val validMagic = File(tmpDir, "valid_magic.tflite").apply {
+                writeBytes(byteArrayOf(24, 0, 0, 0, 'T'.code.toByte(), 'F'.code.toByte(), 'L'.code.toByte(), '3'.code.toByte()) + ByteArray(24))
+            }
+            assertTrue(OnDeviceVisualClassifier.verifyTfliteFlatBufferHeader(validMagic))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 }

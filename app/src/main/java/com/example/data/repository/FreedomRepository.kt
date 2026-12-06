@@ -994,20 +994,12 @@ class FreedomRepository(
         cand: YouTubeSubscriptionSyncEngine.SubscriptionCaptureCandidate,
         apiKey: String
     ): VerifiedYouTubeChannel? {
-        val state = when {
-            !cand.channelId.isNullOrBlank() && YouTubeStudyEngine.isValidPermanentChannelId(cand.channelId) ->
-                youtubeChannelResolver.verifyByPermanentChannelId(cand.channelId, apiKey)
-            !cand.handle.isNullOrBlank() ->
-                youtubeChannelResolver.resolveInput(cand.handle, apiKey)
-            !cand.title.isNullOrBlank() ->
-                youtubeChannelResolver.resolveInput(cand.title, apiKey)
-            else -> ChannelLookupState.Idle
-        }
-        return when (state) {
+        val targetHandle = YouTubeStudyEngine.normalizeHandle(cand.handle)
+        val targetTitle = YouTubeStudyEngine.normalizeChannelTitle(cand.title)
+
+        fun pickExactMatch(state: ChannelLookupState): VerifiedYouTubeChannel? = when (state) {
             is ChannelLookupState.VerifiedCandidate -> state.channel
             is ChannelLookupState.SearchResults -> {
-                val targetTitle = YouTubeStudyEngine.normalizeChannelTitle(cand.title)
-                val targetHandle = YouTubeStudyEngine.normalizeHandle(cand.handle)
                 state.candidates.firstOrNull { ch ->
                     (targetHandle.isNotEmpty() && YouTubeStudyEngine.normalizeHandle(ch.handle) == targetHandle) ||
                         (targetTitle.isNotEmpty() && YouTubeStudyEngine.normalizeChannelTitle(ch.title) == targetTitle)
@@ -1015,6 +1007,20 @@ class FreedomRepository(
             }
             else -> null
         }
+
+        if (!cand.channelId.isNullOrBlank() && YouTubeStudyEngine.isValidPermanentChannelId(cand.channelId)) {
+            pickExactMatch(youtubeChannelResolver.verifyByPermanentChannelId(cand.channelId, apiKey))
+                ?.let { return it }
+        }
+        if (targetHandle.isNotEmpty()) {
+            pickExactMatch(youtubeChannelResolver.resolveInput(targetHandle, apiKey))
+                ?.let { return it }
+        }
+        if (!cand.title.isNullOrBlank() && targetTitle.isNotEmpty()) {
+            pickExactMatch(youtubeChannelResolver.resolveInput(cand.title, apiKey))
+                ?.let { return it }
+        }
+        return null
     }
 
     suspend fun importSubscriptionsFromTakeoutCsv(csvContent: String): Pair<StrictModePolicy.GuardResult, String> {
