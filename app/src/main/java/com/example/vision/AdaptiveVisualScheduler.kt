@@ -9,12 +9,16 @@ import kotlin.math.min
  */
 object AdaptiveVisualScheduler {
 
-    const val CALM_WEB_INTERVAL_MS = 2_400L
-    const val CALM_VIDEO_INTERVAL_MS = 3_200L
+    const val CALM_WEB_INTERVAL_MS = 1_800L
+    const val CALM_VIDEO_INTERVAL_MS = 2_400L
+    const val TRANSITION_ACCESSIBILITY_INTERVAL_MS = 1_020L
+    const val TRANSITION_MEDIA_PROJECTION_INTERVAL_MS = 320L
     const val BURST_ACCESSIBILITY_INTERVAL_MS = 1_050L
     const val BURST_MEDIA_PROJECTION_INTERVAL_MS = 400L
+    const val DELAYED_IMAGE_LOAD_RECHECK_MS = 1_100L
+    const val DELAYED_IMAGE_LOAD_PROJECTION_RECHECK_MS = 450L
     const val STATIC_DHASH_THRESHOLD = 4
-    const val IDLE_UNLOAD_MS = 45_000L
+    const val IDLE_UNLOAD_MS = 90_000L
 
     private const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
 
@@ -141,11 +145,14 @@ object AdaptiveVisualScheduler {
     fun requiredIntervalMs(
         isBurstEscalated: Boolean,
         isMediaProjectionActive: Boolean,
-        isVideoPlaybackLikely: Boolean
+        isVideoPlaybackLikely: Boolean,
+        isScreenTransitionOrScroll: Boolean = false
     ): Long {
         return when {
             isBurstEscalated && isMediaProjectionActive -> BURST_MEDIA_PROJECTION_INTERVAL_MS
             isBurstEscalated -> BURST_ACCESSIBILITY_INTERVAL_MS
+            isScreenTransitionOrScroll && isMediaProjectionActive -> TRANSITION_MEDIA_PROJECTION_INTERVAL_MS
+            isScreenTransitionOrScroll -> TRANSITION_ACCESSIBILITY_INTERVAL_MS
             isVideoPlaybackLikely -> CALM_VIDEO_INTERVAL_MS
             else -> CALM_WEB_INTERVAL_MS
         }
@@ -157,14 +164,16 @@ object AdaptiveVisualScheduler {
         isInteractive: Boolean,
         isBurstEscalated: Boolean,
         isMediaProjectionActive: Boolean,
-        isVideoPlaybackLikely: Boolean
+        isVideoPlaybackLikely: Boolean,
+        isScreenTransitionOrScroll: Boolean = false
     ): Boolean {
         if (!isInteractive) return false
         if (lastCaptureElapsedMs <= 0L) return true
         val minInterval = requiredIntervalMs(
             isBurstEscalated = isBurstEscalated,
             isMediaProjectionActive = isMediaProjectionActive,
-            isVideoPlaybackLikely = isVideoPlaybackLikely
+            isVideoPlaybackLikely = isVideoPlaybackLikely,
+            isScreenTransitionOrScroll = isScreenTransitionOrScroll
         )
         return (nowElapsedMs - lastCaptureElapsedMs) >= minInterval
     }

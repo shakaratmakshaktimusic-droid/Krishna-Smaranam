@@ -1,0 +1,270 @@
+package com.example.vision
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Pure Kotlin sub-millisecond image region prioritization, blur/sharpness estimation,
+ * gender-neutral body-coverage pixel geometry, and per-region incremental change tracking.
+ *
+ * Designed specifically for:
+ *  - Dense thumbnail grids (Google Images, browsers, Pinterest, Reddit) where explicit
+ *    thumbnails occupy a small fraction of the display.
+ *  - Blurred/low-res previews that sharpen asynchronously after tapping or scrolling.
+ *  - Distinguishing bare-chested male upper-body exposure (lower body properly covered)
+ *    from full-body/lower-body nudity.
+ */
+object VisualRegionAnalyzer {
+
+    const val BLURRED_SHARPNESS_THRESHOLD = 11.5f
+    const val SHARP_TRANSITION_DELTA = 6.0f
+    const val REGION_DHASH_CHANGE_THRESHOLD = 3
+
+    data class PixelRect(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+        val fromAccessibility: Boolean = false
+    ) {
+        val width: Int get() = (right - left).coerceAtLeast(0)
+        val height: Int get() = (bottom - top).coerceAtLeast(0)
+        val area: Long get() = width.toLong() * height.toLong()
+    }
+
+    data class BodyCoverageMetrics(
+        val overallSkinRatio: Float,
+        val upperBodySkinRatio: Float,
+        val lowerBodySkinRatio: Float,
+        val lowerCoveredRatio: Float,
+        val sharpnessScore: Float,
+        val isBlurredPreview: Boolean
+    )
+
+    data class RegionFingerprint(
+        val regionKey: Int,
+        val dHash64: Long,
+        val sharpnessScore: Float
+    )
+
+    /**
+     * Stateful per-region change & blur-to-sharp tracker.
+     * Ensures a single newly loaded or newly sharpened thumbnail in a dense grid is NEVER
+     * skipped even when the full-screen 9x8 global dHash barely changed.
+     */
+    class PerRegionChangeTracker {
+        private var lastPackage: String = ""
+        private val lastFingerprints = HashMap<Int, RegionFingerprint>(16)
+
+        fun reset(packageName: String = "") {
+            lastPackage = packageName
+            lastFingerprints.clear()
+        }
+
+        /**
+         * Returns true if this region is new, visually changed (dHash distance > threshold),
+         * or sharpened significantly from a blurred preview to a clearer image.
+         */
+        fun hasRegionChangedOrSharpened(
+            packageName: String,
+            regionKey: Int,
+            dHash64: Long,
+            sharpnessScore: Float
+        ): Boolean {
+            if (packageName != lastPackage) {
+                reset(packageName)
+            }
+            val prev = lastFingerprints[regionKey]
+            lastFingerprints[regionKey] = RegionFingerprint(regionKey, dHash64, sharpnessScore)
+            if (prev == null) return true
+            val hashDiff = AdaptiveVisualScheduler.hammingDistance(prev.dHash64, dHash64)
+            if (hashDiff > REGION_DHASH_CHANGE_THRESHOLD) return true
+            val sharpenedFromBlur = prev.sharpnessScore < BLURRED_SHARPNESS_THRESHOLD &&
+                (sharpnessScore - prev.sharpnessScore) >= SHARP_TRANSITION_DELTA
+            return sharpenedFromBlur
+        }
+    }
+
+    /**
+     * Builds prioritized candidate crop regions for thumbnail/grid inspection:
+     *  - When Accessibility provides real image/thumbnail bounds inside the content viewport,
+     *    clips and deduplicates them (filtering tiny icons) and keeps up to [maxRegions]
+     *    regions prioritized by prominence and grid diversity.
+     *  - When Accessibility cannot expose individual DOM `<img>` bounds (common inside Chrome
+     *    composited WebViews), generates an overlapping multi-scale 3x3 grid (9 overlapping
+     *    tiles covering small Google Images thumbnails without slicing across tile seams)
+     *    so dense grids are scanned far more reliably than a coarse 2x2 split.
+     */
+    fun buildCandidateRegions(
+        accessibilityImageRegions: List<PixelRect>,
+        contentLeft: Int,
+        contentTop: Int,
+        contentRight: Int,
+        contentBottom: Int,
+        maxRegions: Int = 9
+    ): List<PixelRect> {
+        val contentW = (contentRight - contentLeft).coerceAtLeast(0)
+        val contentH = (contentBottom - contentTop).coerceAtLeast(0)
+        if (contentW < 48 || contentH < 48 || maxRegions <= 0) return emptyList()
+
+        val minTileW = max(48, (contentW * 0.14f).toInt())
+        val minTileH = max(48, (contentH * 0.08f).toInt())
+        val fullArea = contentW.toLong() * contentH.toLong()
+
+        val validAccessibility = ArrayList<PixelRect>()
+        for (raw in accessibilityImageRegions) {
+            val l = raw.left.coerceIn(contentLeft, contentRight)
+            val t = raw.top.coerceIn(contentTop, contentBottom)
+            val r = raw.right.coerceIn(contentLeft, contentRight)
+            val b = raw.bottom.coerceIn(contentTop, contentBottom)
+            val w = r - l
+            val h = b - t
+            if (w < minTileW || h < minTileH) continue
+            // Skip regions that essentially duplicate the entire viewport (already scanned in Stage 1)
+            if (w.toLong() * h.toLong() >= (fullArea * 0.85).toLong()) continue
+            val candidate = PixelRect(l, t, r, b, fromAccessibility = true)
+            if (validAccessibility.none { iou(it, candidate) >= 0.72f }) {
+                validAccessibility.add(candidate)
+            }
+        }
+
+        if (validAccessibility.isNotEmpty()) {
+            return validAccessibility
+                .sortedByDescending { it.area }
+                .take(maxRegions)
+        }
+
+        // Overlapping 3x3 multi-scale grid fallback for Chrome/WebView dense thumbnail grids
+        // Each tile spans ~42% width x ~42% height with overlap so thumbnails straddling seams stay intact.
+        val cols = 3
+        val rows = 3
+        val stepX = contentW / cols
+        val stepY = contentH / rows
+        val padX = (stepX * 0.14f).toInt()
+        val padY = (stepY * 0.14f).toInt()
+
+        val grid = ArrayList<PixelRect>(cols * rows)
+        for (row in 0 until rows) {
+            val baseTop = contentTop + row * stepY
+            val baseBottom = if (row == rows - 1) contentBottom else contentTop + (row + 1) * stepY
+            val t = (baseTop - padY).coerceAtLeast(contentTop)
+            val b = (baseBottom + padY).coerceAtMost(contentBottom)
+            for (col in 0 until cols) {
+                val baseLeft = contentLeft + col * stepX
+                val baseRight = if (col == cols - 1) contentRight else contentLeft + (col + 1) * stepX
+                val l = (baseLeft - padX).coerceAtLeast(contentLeft)
+                val r = (baseRight + padX).coerceAtMost(contentRight)
+                if (r - l >= 32 && b - t >= 32) {
+                    grid.add(PixelRect(l, t, r, b, fromAccessibility = false))
+                }
+            }
+        }
+        return grid.take(maxRegions)
+    }
+
+    /**
+     * Sub-millisecond pixel analyzer for a 224x224 (or any WxH) ARGB crop:
+     *  - Skin-tone presence in YCbCr color space (robust across diverse human skin tones).
+     *  - Upper-body (top 52%) vs lower-body (bottom 48%) skin distribution for distinguishing
+     *    bare-chested male upper bodies (properly covered lower body) from lower/full nudity.
+     *  - Edge gradient sharpness proxy for detecting blurred/low-resolution previews.
+     */
+    fun analyzeBodyCoverage(argbPixels: IntArray, width: Int, height: Int): BodyCoverageMetrics {
+        if (width < 16 || height < 16 || argbPixels.size < width * height) {
+            return BodyCoverageMetrics(0f, 0f, 0f, 1f, 0f, isBlurredPreview = true)
+        }
+
+        // Sample on a fast ~32x32 stride (~1,024 samples -> <0.15 ms on mobile CPU)
+        val stepX = max(1, width / 32)
+        val stepY = max(1, height / 32)
+        val midY = (height * 0.52f).toInt()
+
+        var totalSamples = 0
+        var totalSkin = 0
+        var upperSamples = 0
+        var upperSkin = 0
+        var lowerSamples = 0
+        var lowerSkin = 0
+
+        var gradSum = 0L
+        var gradCount = 0
+
+        var y = stepY
+        while (y < height - stepY) {
+            val rowOffset = y * width
+            val prevRowOffset = (y - stepY) * width
+            var x = stepX
+            while (x < width - stepX) {
+                val px = argbPixels[rowOffset + x]
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+
+                val isSkin = isYCbCrSkinPixel(r, g, b)
+                totalSamples++
+                if (isSkin) totalSkin++
+                if (y < midY) {
+                    upperSamples++
+                    if (isSkin) upperSkin++
+                } else {
+                    lowerSamples++
+                    if (isSkin) lowerSkin++
+                }
+
+                // Fast horizontal + vertical luma gradient magnitude for blur/sharpness estimation
+                val luma = (r * 77 + g * 150 + b * 29) ushr 8
+                val leftPx = argbPixels[rowOffset + x - stepX]
+                val leftLuma = (((leftPx ushr 16) and 0xFF) * 77 + ((leftPx ushr 8) and 0xFF) * 150 + (leftPx and 0xFF) * 29) ushr 8
+                val upPx = argbPixels[prevRowOffset + x]
+                val upLuma = (((upPx ushr 16) and 0xFF) * 77 + ((upPx ushr 8) and 0xFF) * 150 + (upPx and 0xFF) * 29) ushr 8
+                gradSum += abs(luma - leftLuma) + abs(luma - upLuma)
+                gradCount++
+
+                x += stepX
+            }
+            y += stepY
+        }
+
+        val overallSkin = if (totalSamples > 0) totalSkin.toFloat() / totalSamples else 0f
+        val upperSkinRatio = if (upperSamples > 0) upperSkin.toFloat() / upperSamples else 0f
+        val lowerSkinRatio = if (lowerSamples > 0) lowerSkin.toFloat() / lowerSamples else 0f
+        val lowerCovered = (1f - lowerSkinRatio).coerceIn(0f, 1f)
+        val sharpness = if (gradCount > 0) gradSum.toFloat() / gradCount else 0f
+
+        return BodyCoverageMetrics(
+            overallSkinRatio = overallSkin,
+            upperBodySkinRatio = upperSkinRatio,
+            lowerBodySkinRatio = lowerSkinRatio,
+            lowerCoveredRatio = lowerCovered,
+            sharpnessScore = sharpness,
+            isBlurredPreview = sharpness < BLURRED_SHARPNESS_THRESHOLD
+        )
+    }
+
+    /**
+     * Fast integer YCbCr skin-tone classifier covering light, olive, brown, and dark skin tones.
+     * Used ONLY for region prioritization and upper/lower body coverage geometry — NEVER as a
+     * standalone block trigger (neural networks + policy make the actual decision).
+     */
+    fun isYCbCrSkinPixel(r: Int, g: Int, b: Int): Boolean {
+        val y = (77 * r + 150 * g + 29 * b) ushr 8
+        if (y < 42 || y > 245) return false
+        val cb = 128 + ((-43 * r - 85 * g + 128 * b) shr 8)
+        val cr = 128 + ((128 * r - 107 * g - 21 * b) shr 8)
+        return cb in 77..129 && cr in 133..176 && r > g && r > b
+    }
+
+    private fun iou(a: PixelRect, b: PixelRect): Float {
+        val interLeft = max(a.left, b.left)
+        val interTop = max(a.top, b.top)
+        val interRight = min(a.right, b.right)
+        val interBottom = min(a.bottom, b.bottom)
+        val interW = (interRight - interLeft).coerceAtLeast(0)
+        val interH = (interBottom - interTop).coerceAtLeast(0)
+        val interArea = interW.toLong() * interH.toLong()
+        if (interArea <= 0L) return 0f
+        val union = a.area + b.area - interArea
+        return if (union <= 0L) 0f else interArea.toFloat() / union.toFloat()
+    }
+}

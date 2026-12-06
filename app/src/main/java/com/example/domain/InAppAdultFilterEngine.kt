@@ -436,7 +436,16 @@ object InAppAdultFilterEngine {
 
         var score = maxOf(origScore, obfScore) + if (hasMaturityMarker) 4 else 0
         var hasHardConsumptionSignal = origHard || obfHard
-        val hasExplicitPhrase = origPhrase || obfPhrase
+        var hasExplicitPhrase = origPhrase || obfPhrase
+
+        // 2b. Non-adjacent anatomical / full-body nudity co-occurrence (catches URLs/filenames like
+        //     `File:Naked_human_male_body_front_anterior.png` where intervening words separate
+        //     "naked" and "body", while keeping idioms like "naked mole rat" and "naked truth" safe).
+        val combinedTokens = if (obfuscatedTokens.isEmpty()) originalTokens else (originalTokens + obfuscatedTokens)
+        if (hasAnatomicalNudityCooccurrence(combinedTokens, normalized)) {
+            score += 4
+            hasExplicitPhrase = true
+        }
 
         // 3. Explicit age-gate signal ("18+" paired with any medium/suggestive signal)
         if ((normalized.contains("18+") || normalized.contains("18 plus")) && score >= 1) {
@@ -470,6 +479,31 @@ object InAppAdultFilterEngine {
             confidenceScore = score,
             reason = if (flagged) "Adult or mature content filtered by Freedom" else ""
         )
+    }
+
+    private val NUDITY_COOCCURRENCE_ROOTS = setOf(
+        "naked", "nude", "nudes", "nudity", "unclothed", "fullfrontal"
+    )
+    private val ANATOMICAL_BODY_COOCCURRENCE_MARKERS = setOf(
+        "body", "anterior", "posterior", "frontal", "genitalia", "genital", "genitals",
+        "penis", "vagina", "vulva", "phallus", "pubic", "crotch", "groin", "anatomy",
+        "anatomical", "scrotum", "testicle", "testicles", "buttocks", "breasts"
+    )
+    private val SAFE_NAKED_IDIOMS = listOf(
+        "naked mole", "naked truth", "naked eye", "naked gun", "naked lunch", "naked short"
+    )
+
+    private fun hasAnatomicalNudityCooccurrence(tokens: List<String>, normalizedRaw: String): Boolean {
+        if (tokens.size < 2) return false
+        if (SAFE_NAKED_IDIOMS.any { normalizedRaw.contains(it) }) return false
+        var hasNudityRoot = false
+        var hasAnatomicalMarker = false
+        for (t in tokens) {
+            if (t in NUDITY_COOCCURRENCE_ROOTS) hasNudityRoot = true
+            if (t in ANATOMICAL_BODY_COOCCURRENCE_MARKERS) hasAnatomicalMarker = true
+            if (hasNudityRoot && hasAnatomicalMarker) return true
+        }
+        return false
     }
 
     /**

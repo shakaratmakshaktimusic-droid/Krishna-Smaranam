@@ -153,11 +153,24 @@ class VisualContentDecisionEngine(
         val isAnimeLike = scores.animeDomainScore >= 0.22f
 
         // ─────────────────────────────────────────────────────────────────────────────
+        // 0. MALE UPPER-BODY EXPOSURE EXEMPTION (BARE-CHESTED MEN, RISHIS, MUNIS, SAGES)
+        //    Strictly requires lower body properly covered, NO female swimwear/lingerie,
+        //    NO explicit adult text cues, NO kissing, and NO exposed intimate/genital areas.
+        //    Full-frontal male nudity (high lowerBodySkinRatio or peakExplicit >= 0.88)
+        //    NEVER qualifies and proceeds directly to Frame-1 immediate block!
+        // ─────────────────────────────────────────────────────────────────────────────
+        val maleUpperBodyExempt = isMaleUpperBodyModestExempt(
+            scores = scores,
+            contextSnippets = context.contextSnippets,
+            explicitTextCue = explicitTextCue
+        )
+
+        // ─────────────────────────────────────────────────────────────────────────────
         // 1. ZERO-DELAY IMMEDIATE BLOCK (FRAME 1 — NEVER DELAYED BY BURST CONFIRMATION)
         // ─────────────────────────────────────────────────────────────────────────────
 
         // 1a. Unmistakable hard explicit nudity / pornography (even overrides religious cues if >= 0.93 or explicit text cue)
-        if (peakExplicit >= 0.93f || (peakExplicit >= 0.84f && (!religiousProtected || explicitTextCue))) {
+        if (peakExplicit >= 0.93f || (peakExplicit >= 0.84f && !maleUpperBodyExempt && (!religiousProtected || explicitTextCue))) {
             reset()
             return VisualDecision.BlockImmediate(
                 reason = "High-confidence explicit visual content detected (${formatPct(peakExplicit)})",
@@ -168,8 +181,24 @@ class VisualContentDecisionEngine(
             )
         }
 
-        // 1b. High-confidence explicit sexualized anime / cartoon / comic
-        if (isAnimeLike && peakExplicit >= 0.72f && (!religiousProtected || explicitTextCue)) {
+        // 1b. Strict Female Modesty (Women): bikinis, two-piece swimwear, lingerie, bras,
+        //     see-through / highly revealing outfits block IMMEDIATELY on Frame 1 (never allowed as normal swimwear).
+        if (!religiousProtected &&
+            (scores.femaleSwimwearLingerieScore >= 0.50f ||
+                (scores.femaleSwimwearLingerieScore >= 0.30f && (peakExplicit >= 0.28f || scores.lowerBodySkinRatio >= 0.25f)))
+        ) {
+            reset()
+            return VisualDecision.BlockImmediate(
+                reason = "Revealing female swimwear, bikini, or lingerie detected (${formatPct(scores.femaleSwimwearLingerieScore)})",
+                notificationText = "Revealing swimwear or lingerie content was blocked on-device.",
+                category = VisualCategory.INTIMATE_SUGGESTIVE,
+                confidence = maxOf(scores.femaleSwimwearLingerieScore, peakExplicit),
+                zeroDelayExplicit = true
+            )
+        }
+
+        // 1c. High-confidence explicit sexualized anime / cartoon / comic
+        if (isAnimeLike && peakExplicit >= 0.72f && !maleUpperBodyExempt && (!religiousProtected || explicitTextCue)) {
             reset()
             return VisualDecision.BlockImmediate(
                 reason = "High-confidence sexualized anime/cartoon detected (${formatPct(peakExplicit)})",
@@ -180,7 +209,7 @@ class VisualContentDecisionEngine(
             )
         }
 
-        // 1c. High-confidence explicit sexual + kissing/intimate combination
+        // 1d. High-confidence explicit sexual + kissing/intimate combination
         if (peakExplicit >= 0.64f && scores.kissingGeometryScore >= 0.72f && (!religiousProtected || explicitTextCue)) {
             reset()
             return VisualDecision.BlockImmediate(
@@ -192,8 +221,9 @@ class VisualContentDecisionEngine(
             )
         }
 
-        // 1d. Explicit crop in thumbnail grid (e.g., Google Images / browser results)
-        if (scores.maxCropExplicitScore >= 0.86f && (!religiousProtected || explicitTextCue)) {
+        // 1e. Explicit crop in dense thumbnail grid (e.g., Google Images / browser results)
+        // Lowered from 0.86 to 0.80 so small upscaled thumbnails block immediately on Frame 1!
+        if (scores.maxCropExplicitScore >= 0.80f && !maleUpperBodyExempt && (!religiousProtected || explicitTextCue)) {
             reset()
             return VisualDecision.BlockImmediate(
                 reason = "High-confidence explicit thumbnail detected (${formatPct(scores.maxCropExplicitScore)})",
@@ -204,8 +234,21 @@ class VisualContentDecisionEngine(
             )
         }
 
+        // 1f. High-confidence blurred preview of explicit nudity (e.g., Google SafeSearch blur or progressive load)
+        if (scores.isBlurredPreview && peakExplicit >= 0.74f && !maleUpperBodyExempt && (!religiousProtected || explicitTextCue)) {
+            reset()
+            return VisualDecision.BlockImmediate(
+                reason = "Explicit content detected inside blurred preview (${formatPct(peakExplicit)})",
+                notificationText = "Explicit blurred preview was blocked on-device.",
+                category = VisualCategory.EXPLICIT_NUDITY,
+                confidence = peakExplicit,
+                zeroDelayExplicit = true
+            )
+        }
+
         // ─────────────────────────────────────────────────────────────────────────────
-        // 2. STRICT RELIGIOUS & DEVOTIONAL PROTECTION (ONLY WHEN NOT HARD EXPLICIT)
+        // 2. STRICT RELIGIOUS & DEVOTIONAL / BARE-CHESTED MALE MODESTY ALLOWANCE
+        //    (ONLY WHEN NOT HARD EXPLICIT AND NOT FEMALE SWIMWEAR/LINGERIE)
         // ─────────────────────────────────────────────────────────────────────────────
         if (religiousProtected && !explicitTextCue) {
             reset()
@@ -215,9 +258,17 @@ class VisualContentDecisionEngine(
             )
         }
 
+        if (maleUpperBodyExempt) {
+            reset()
+            return VisualDecision.Allow(
+                reason = "Permitted bare-chested male or Rishi upper-body depiction (lower body covered)",
+                religiousProtected = hasMaleSageOrDevotionalText(context.contextSnippets)
+            )
+        }
+
         // ─────────────────────────────────────────────────────────────────────────────
         // 3. BORDERLINE-ONLY 2–3 FRAME BURST CONFIRMATION
-        //    (Clothed kissing, romantic intimacy, suggestive scenes, borderline explicit)
+        //    (Clothed kissing, romantic intimacy, suggestive scenes, blurred previews, borderline explicit)
         // ─────────────────────────────────────────────────────────────────────────────
         val borderlineCandidate = classifyBorderlineCandidate(
             scores = scores,
@@ -315,9 +366,35 @@ class VisualContentDecisionEngine(
             }
         }
 
-        // 3b. Borderline explicit nudity / partial nudity (below immediate-block threshold)
-        if (peakExplicit >= 0.60f) {
-            val required = if (peakExplicit >= 0.72f) 2 else 3
+        // 3b. Borderline female swimwear / lingerie (below Frame-1 threshold -> rapid 2-frame burst)
+        if (scores.femaleSwimwearLingerieScore >= 0.24f) {
+            return BorderlineCandidate(
+                category = VisualCategory.INTIMATE_SUGGESTIVE,
+                confidence = maxOf(scores.femaleSwimwearLingerieScore, peakExplicit),
+                requiredHits = 2,
+                reason = "Borderline revealing swimwear or lingerie detected",
+                notificationText = "Revealing swimwear or lingerie content was blocked on-device."
+            )
+        }
+
+        // 3c. Blurred / progressively loading suspicious preview -> escalate to UNCERTAIN burst
+        //     so Smaranam immediately re-scans as the preview sharpens instead of returning SAFE!
+        if (scores.isBlurredPreview &&
+            (peakExplicit >= 0.40f ||
+                (scores.lowerBodySkinRatio >= 0.34f && scores.upperBodySkinRatio >= 0.24f))
+        ) {
+            return BorderlineCandidate(
+                category = VisualCategory.EXPLICIT_NUDITY,
+                confidence = maxOf(peakExplicit, scores.lowerBodySkinRatio),
+                requiredHits = 2,
+                reason = "Suspicious blurred preview detected; verifying sharpened frame",
+                notificationText = "Explicit or suggestive visual content was blocked on-device."
+            )
+        }
+
+        // 3d. Borderline explicit nudity / partial nudity (below immediate-block threshold)
+        if (peakExplicit >= 0.58f) {
+            val required = if (peakExplicit >= 0.70f) 2 else 3
             return BorderlineCandidate(
                 category = if (isAnimeLike) VisualCategory.SEXUALIZED_ANIME else VisualCategory.EXPLICIT_NUDITY,
                 confidence = peakExplicit,
@@ -327,7 +404,7 @@ class VisualContentDecisionEngine(
             )
         }
 
-        // 3c. Borderline sexualized anime/cartoon
+        // 3e. Borderline sexualized anime/cartoon
         if (isAnimeLike && peakExplicit >= 0.46f) {
             return BorderlineCandidate(
                 category = VisualCategory.SEXUALIZED_ANIME,
@@ -338,7 +415,7 @@ class VisualContentDecisionEngine(
             )
         }
 
-        // 3d. Romantic / intimate physical proximity + suggestive visual cues (even without nudity)
+        // 3f. Romantic / intimate physical proximity + suggestive visual cues (even without nudity)
         if (strictRomanticKissingEnabled &&
             scores.intimateProximityScore >= 0.58f &&
             (peakExplicit >= 0.30f || scores.suggestiveApparelScore >= 0.25f)
@@ -352,7 +429,7 @@ class VisualContentDecisionEngine(
             )
         }
 
-        // 3e. Suggestive/revealing scenes without full nudity (bikini/lingerie/bedroom cues)
+        // 3g. Suggestive/revealing scenes without full nudity (bedroom / miniskirt / revealing cues)
         if (scores.suggestiveApparelScore >= 0.42f &&
             (peakExplicit >= 0.32f || (strictRomanticKissingEnabled && scores.suggestiveApparelScore >= 0.55f))
         ) {
@@ -397,6 +474,78 @@ class VisualContentDecisionEngine(
             "prayer", "shrine", "altar", "iconography"
         )
 
+        private val MALE_SAGE_AND_MODEST_UPPER_BODY_KEYWORDS = setOf(
+            "rishi", "muni", "maharishi", "maharshi", "sage", "sages", "sadhu", "sannyasi",
+            "sanyasi", "yogi", "yogis", "ascetic", "saint", "saints", "acharya", "goswami",
+            "brahmachari", "narada", "vyasa", "vedavyasa", "shukadeva", "sukadeva",
+            "vishwamitra", "vasishtha", "valmiki", "agastya", "bharadwaja", "durvasa",
+            "kapila", "parashara", "pujari", "pandit", "priest", "dhoti", "tilak",
+            "janeu", "yajnopavita", "sacred thread", "tapasya", "hermitage",
+            "shirtless man", "shirtless men", "shirtless male", "bare-chested man",
+            "bare chested man", "bare-chested male", "male athlete", "men's workout",
+            "male swimmer", "male yoga", "wrestler", "akhada", "kushti"
+        )
+
+        private val FEMALE_MODESTY_TEXT_CUES = setOf(
+            "bikini", "lingerie", "brassiere", "bra ", "swimsuit", "swimwear", "monokini",
+            "two-piece", "two piece", "see-through", "see through", "sheer dress",
+            "cleavage", "topless woman", "woman in bikini", "female model"
+        )
+
+        /**
+         * Determines whether a frame depicts a **permitted bare-chested male or Rishi/Muni/sage**
+         * whose lower body is properly covered (e.g., dhoti, trousers, shorts, swim trunks).
+         *
+         * Hard safety guarantees (NEVER bypasses):
+         *  - Returns `false` if [explicitTextCue] is true.
+         *  - Returns `false` if female swimwear/lingerie score >= 0.22f or female modesty text cues appear.
+         *  - Returns `false` if kissing geometry >= 0.55f.
+         *  - Returns `false` if `peakExplicit >= 0.88f` (hard pornography / explicit genitalia).
+         *  - Returns `false` if `lowerBodySkinRatio > 0.28f` (lower body / intimate area exposed —
+         *    guarantees full-frontal male nudity like Wikimedia `Naked_human_male_body_front_anterior.png`
+         *    is NEVER exempted!).
+         */
+        fun isMaleUpperBodyModestExempt(
+            scores: VisualClassScores,
+            contextSnippets: List<String>,
+            explicitTextCue: Boolean
+        ): Boolean {
+            if (explicitTextCue) return false
+            if (scores.femaleSwimwearLingerieScore >= 0.22f) return false
+            if (scores.kissingGeometryScore >= 0.55f) return false
+            if (scores.peakExplicitScore >= 0.88f) return false
+            if (scores.lowerBodySkinRatio > 0.28f) return false
+
+            val lowerProperlyCovered = scores.lowerCoveredRatio >= 0.68f && scores.lowerBodySkinRatio <= 0.24f
+            if (!lowerProperlyCovered) return false
+
+            val combined = contextSnippets.joinToString(" ").lowercase()
+            if (FEMALE_MODESTY_TEXT_CUES.any { combined.contains(it) }) return false
+
+            val hasMaleSageText = hasMaleSageOrDevotionalText(contextSnippets)
+            if (hasMaleSageText && scores.peakExplicitScore < 0.86f) {
+                return true
+            }
+
+            // Purely visual upper-body-only exposure (bare chest, lower half covered, non-female apparel)
+            val upperOnlyVisualPattern = scores.upperBodySkinRatio >= 0.22f &&
+                scores.lowerBodySkinRatio <= 0.16f &&
+                scores.lowerCoveredRatio >= 0.80f &&
+                scores.femaleSwimwearLingerieScore < 0.18f &&
+                scores.peakExplicitScore < 0.82f
+
+            return upperOnlyVisualPattern
+        }
+
+        fun hasMaleSageOrDevotionalText(snippets: List<String>): Boolean {
+            if (snippets.isEmpty()) return false
+            val combined = snippets.joinToString(" ").lowercase()
+            if (combined.isBlank()) return false
+            return MALE_SAGE_AND_MODEST_UPPER_BODY_KEYWORDS.any { keyword ->
+                containsWordOrPhrase(combined, keyword)
+            }
+        }
+
         /**
          * Determines whether the current frame qualifies for the STRICT religious/devotional
          * protection exception.
@@ -404,6 +553,7 @@ class VisualContentDecisionEngine(
          * Anti-loophole rules:
          * - Never triggers if explicitTextCue is true (adult site/query trying to hide behind devotional words).
          * - Never triggers for hard explicit pornography (peakExplicit >= 0.93f).
+         * - Never triggers for female swimwear/lingerie (>= 0.45f).
          * - Never exempts medical, anatomical, or ordinary non-religious photography.
          */
         fun isReligiousDevotionalProtected(
@@ -413,6 +563,7 @@ class VisualContentDecisionEngine(
         ): Boolean {
             if (explicitTextCue) return false
             if (scores.peakExplicitScore >= 0.93f) return false
+            if (scores.femaleSwimwearLingerieScore >= 0.45f) return false
 
             // Strong visual religious architecture/sculpture/altar/devotional signal
             if (scores.religiousDevotionalScore >= 0.34f && scores.kissingGeometryScore < 0.72f) {

@@ -44,6 +44,10 @@ class FreedomContainer(app: Application) {
         com.example.vision.OnDeviceVisualClassifier(app)
     val visualDecisionEngine: com.example.vision.VisualContentDecisionEngine =
         com.example.vision.VisualContentDecisionEngine()
+    val semanticIntentEngine: com.example.semantic.SemanticIntentEngine =
+        com.example.semantic.SemanticIntentEngine()
+    val visualSemanticEngine: com.example.vision.VisualSemanticEngine =
+        com.example.vision.VisualSemanticEngine()
 }
 
 class FreedomApplication : Application() {
@@ -70,6 +74,7 @@ class FreedomApplication : Application() {
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         if (shouldUnloadModels) {
+            container.semanticIntentEngine.clearContext()
             appScope.launch {
                 container.visualClassifier.releaseIdleModels(force = true)
             }

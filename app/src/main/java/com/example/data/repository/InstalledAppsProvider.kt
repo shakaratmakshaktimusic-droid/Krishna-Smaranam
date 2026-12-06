@@ -5,7 +5,10 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.os.SystemClock
 import android.view.inputmethod.InputMethodManager
+import com.example.blocker.BrowserUrlExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -17,8 +20,8 @@ data class InstalledAppInfo(
 )
 
 /**
- * Discovers installed launchable apps via PackageManager <queries> without requiring
- * QUERY_ALL_PACKAGES, and identifies essential system components (launcher, dialer, IMEs)
+ * Discovers installed launchable apps and web browsers via PackageManager <queries> without
+ * requiring QUERY_ALL_PACKAGES, and identifies essential system components (launcher, dialer, IMEs)
  * that must always stay exempt from blocking to prevent locking out the phone.
  */
 class InstalledAppsProvider(private val context: Context) {
@@ -27,6 +30,40 @@ class InstalledAppsProvider(private val context: Context) {
 
     @Volatile
     private var cachedDynamicExempt: Set<String>? = null
+
+    @Volatile
+    private var cachedInstalledBrowsers: Set<String>? = null
+
+    @Volatile
+    private var lastBrowserScanElapsedMs: Long = 0L
+
+    /**
+     * Dynamically discovers ALL installed web browsers (including newly installed third-party
+     * or privacy browsers not in the static ID map) using the existing `<queries>` declaration
+     * for `ACTION_VIEW` + `CATEGORY_BROWSABLE` + `https` — requires zero additional permissions.
+     */
+    fun getInstalledBrowserPackages(forceRefresh: Boolean = false): Set<String> {
+        val now = SystemClock.elapsedRealtime()
+        val existing = cachedInstalledBrowsers
+        if (!forceRefresh && existing != null && (now - lastBrowserScanElapsedMs) in 0L..60_000L) {
+            return existing
+        }
+        val discovered = LinkedHashSet<String>(BrowserUrlExtractor.KNOWN_BROWSER_PACKAGES)
+        runCatching {
+            val browseIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+            val resolved = pm.queryIntentActivities(browseIntent, PackageManager.MATCH_ALL)
+            for (info in resolved) {
+                val pkg = info.activityInfo?.packageName ?: continue
+                if (pkg == context.packageName) continue
+                if (pkg == "android" || pkg.startsWith("com.android.internal")) continue
+                discovered.add(pkg)
+            }
+        }
+        cachedInstalledBrowsers = discovered
+        lastBrowserScanElapsedMs = now
+        return discovered
+    }
 
     fun getDynamicExemptPackages(forceRefresh: Boolean = false): Set<String> {
         if (!forceRefresh) {

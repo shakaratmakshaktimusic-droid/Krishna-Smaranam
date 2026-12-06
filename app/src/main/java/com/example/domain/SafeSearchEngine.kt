@@ -283,6 +283,91 @@ object SafeSearchEngine {
         return Decision.NotASearchUrl
     }
 
+    sealed class NativeGoogleAppDecision {
+        data object None : NativeGoogleAppDecision()
+        data class BlockSafeSearchTamper(val reason: String) : NativeGoogleAppDecision()
+        data class EnforceSafeSearchInBrowser(
+            val enforcedUrl: String,
+            val searchQuery: String
+        ) : NativeGoogleAppDecision()
+        data class ImageSearchActive(val searchQuery: String?) : NativeGoogleAppDecision()
+    }
+
+    /**
+     * Evaluates the native Google App (`com.google.android.googlequicksearchbox`) UI text & active
+     * search query when SafeSearch is enabled.
+     *
+     * Because Android sandboxes Google App's internal account/SafeSearch preferences so third-party
+     * apps cannot rewrite them directly, Smaranam enforces three reliable native layers:
+     *  1. Blocks SafeSearch settings UI tampering ("Off" / "Blur" / "Turn off SafeSearch") ALWAYS
+     *     while SafeSearch protection is ON (not only during Strict Mode).
+     *  2. When Google App shows an explicit "SafeSearch is off" or "Blur explicit images" banner
+     *     for an active search query, opens that query in a browser with `safe=active&ssui=on`.
+     *  3. Flags active Google Images / Lens / preview views so visual protection engages fast
+     *     multi-tile inspection and delayed-load rechecks.
+     */
+    fun evaluateNativeGoogleApp(
+        query: String?,
+        visibleSnippets: List<String>,
+        config: ContentProtectionConfig,
+        strictMode: Boolean
+    ): NativeGoogleAppDecision {
+        if (!config.safeSearchEnabled) return NativeGoogleAppDecision.None
+        if (visibleSnippets.isEmpty() && query.isNullOrBlank()) return NativeGoogleAppDecision.None
+
+        val joined = visibleSnippets.joinToString(" ").lowercase()
+
+        val onSafeSearchSettingsUi = (joined.contains("safesearch") || joined.contains("safe search")) &&
+            (joined.contains("explicit results") ||
+                joined.contains("turn off safesearch") ||
+                joined.contains("blur explicit images") ||
+                joined.contains("manage safesearch") ||
+                joined.contains("show all relevant results") ||
+                (joined.contains("filter") && joined.contains("blur") && joined.contains("off")))
+
+        if (onSafeSearchSettingsUi) {
+            return NativeGoogleAppDecision.BlockSafeSearchTamper(
+                reason = "Google App SafeSearch settings locked by Smaranam"
+            )
+        }
+
+        val showsSafeSearchOffBanner = joined.contains("safesearch is off") ||
+            joined.contains("safesearch: off") ||
+            joined.contains("safesearch off") ||
+            joined.contains("explicit results are not filtered")
+
+        if (showsSafeSearchOffBanner) {
+            val cleanQuery = query?.trim().orEmpty()
+            if (cleanQuery.isNotEmpty()) {
+                val encoded = runCatching { URLEncoder.encode(cleanQuery, "UTF-8") }.getOrDefault(cleanQuery)
+                return NativeGoogleAppDecision.EnforceSafeSearchInBrowser(
+                    enforcedUrl = "https://www.google.com/search?q=$encoded&safe=active&ssui=on",
+                    searchQuery = cleanQuery
+                )
+            }
+            return NativeGoogleAppDecision.BlockSafeSearchTamper(
+                reason = "Google App SafeSearch is turned off"
+            )
+        }
+
+        val looksLikeImageSearch = joined.contains("images may be subject to copyright") ||
+            joined.contains("related images") ||
+            joined.contains("visual matches") ||
+            (visibleSnippets.any { it.equals("Images", ignoreCase = true) } &&
+                (joined.contains("visit") || joined.contains("save") || joined.contains("share")))
+
+        if (looksLikeImageSearch) {
+            if (strictMode && config.blockImageSearchInStrictMode) {
+                return NativeGoogleAppDecision.BlockSafeSearchTamper(
+                    reason = "Google App Image Search blocked during Strict Mode"
+                )
+            }
+            return NativeGoogleAppDecision.ImageSearchActive(query?.trim()?.takeIf { it.isNotEmpty() })
+        }
+
+        return NativeGoogleAppDecision.None
+    }
+
     /**
      * Checks visible browser page text for SafeSearch toggle tampering inside settings pages
      * (e.g., user opened Google SafeSearch settings and tapped "Off" or "Blur").
@@ -290,12 +375,11 @@ object SafeSearchEngine {
     fun detectSafeSearchSettingsTamperText(
         host: String?,
         visibleSnippets: List<String>,
-        strictMode: Boolean
+        strictMode: Boolean,
+        alwaysOnSafeSearchEnabled: Boolean = false
     ): Boolean {
-        if (!strictMode || host.isNullOrBlank()) return false
-        val isSearchHost = DEFAULT_PROVIDER_RULES.any { rule ->
-            rule.hosts.any { h -> host == h || host.endsWith(".$h") }
-        }
+        if ((!strictMode && !alwaysOnSafeSearchEnabled) || host.isNullOrBlank()) return false
+        val isSearchHost = findProviderForHost(host, DEFAULT_PROVIDER_RULES) != null
         if (!isSearchHost) return false
 
         val joined = visibleSnippets.joinToString(" ").lowercase()

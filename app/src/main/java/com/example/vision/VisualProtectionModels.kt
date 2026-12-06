@@ -22,12 +22,19 @@ data class VisualClassScores(
     val maxCropExplicitScore: Float = 0f,
     val kissingGeometryScore: Float = 0f,
     val intimateProximityScore: Float = 0f,
+    val femaleSwimwearLingerieScore: Float = 0f,
     val suggestiveApparelScore: Float = 0f,
     val animeDomainScore: Float = 0f,
     val religiousDevotionalScore: Float = 0f,
     val ordinaryNeutralScore: Float = 0f,
     val faceCount: Int = 0,
-    val hasLipContact: Boolean = false
+    val hasLipContact: Boolean = false,
+    val upperBodySkinRatio: Float = 0f,
+    val lowerBodySkinRatio: Float = 0f,
+    val lowerCoveredRatio: Float = 1f,
+    val sharpnessScore: Float = 20f,
+    val isBlurredPreview: Boolean = false,
+    val regionsScanned: Int = 1
 ) {
     val peakExplicitScore: Float
         get() = maxOf(explicitNudityScore, maxCropExplicitScore)
@@ -38,14 +45,17 @@ data class VisualAnalysisContext(
     val contextSnippets: List<String> = emptyList(),
     val strictRomanticKissingEnabled: Boolean = true,
     val isVideoPlayback: Boolean = false,
-    val hasExplicitTextCue: Boolean = false
+    val hasExplicitTextCue: Boolean = false,
+    val isImageSearchOrPreview: Boolean = false
 )
 
 sealed class VisualFrameAnalysisResult {
     data class Analyzed(
         val scores: VisualClassScores,
         val inferenceMs: Long,
-        val quadrantScanPerformed: Boolean
+        val quadrantScanPerformed: Boolean,
+        val preprocessMs: Long = 0L,
+        val regionsScanned: Int = scores.regionsScanned
     ) : VisualFrameAnalysisResult()
 
     data object SkippedStatic : VisualFrameAnalysisResult()
@@ -107,6 +117,11 @@ data class VisualRuntimeStats(
     val acceleratorLabel: String = "On-device INT8 CPU",
     val burstServiceActive: Boolean = false,
     val avgInferenceMs: Long = 0L,
+    val lastCaptureMs: Long = 0L,
+    val lastPreprocessMs: Long = 0L,
+    val lastInferenceMs: Long = 0L,
+    val lastTotalPipelineMs: Long = 0L,
+    val lastRegionsScanned: Int = 0,
     val framesAnalyzed: Long = 0L,
     val framesSkippedStatic: Long = 0L,
     val framesSkippedSecure: Long = 0L,

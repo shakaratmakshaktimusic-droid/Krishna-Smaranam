@@ -40,6 +40,8 @@ import com.example.domain.YouTubeChannelVerificationTracker
 import com.example.domain.YouTubeClientRegistry
 import com.example.domain.YouTubeStudyEngine
 import com.example.domain.YouTubeSubscriptionSyncEngine
+import com.example.semantic.SemanticEvaluationResult
+import com.example.semantic.SemanticIntent
 import com.example.vision.AiVerdict
 import com.example.vision.AdaptiveVisualScheduler
 import com.example.vision.toAiVerdict
@@ -47,6 +49,7 @@ import com.example.vision.MediaProjectionBurstService
 import com.example.vision.VisualAnalysisContext
 import com.example.vision.VisualDecision
 import com.example.vision.VisualFrameAnalysisResult
+import com.example.vision.VisualRegionAnalyzer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -219,11 +222,24 @@ class FreedomAccessibilityService : AccessibilityService() {
     @Volatile
     private var activeVisualForegroundPkg: String = ""
 
+    @Volatile
+    private var lastVisualContentKey: String = ""
+
+    @Volatile
+    private var lastScrollOrTransitionElapsedMs: Long = 0L
+
+    @Volatile
+    private var delayedImageRecheckPendingKey: String = ""
+
     private val visualScreenshotCallbackExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "SmaranamShotCb").apply { isDaemon = true }
     }
 
     private val visualRecheckRunnable = Runnable {
+        recheckActiveWindowsNow()
+    }
+
+    private val delayedImageRecheckRunnable = Runnable {
         recheckActiveWindowsNow()
     }
 
@@ -264,8 +280,13 @@ class FreedomAccessibilityService : AccessibilityService() {
             when (action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     mainHandler.removeCallbacks(visualRecheckRunnable)
+                    mainHandler.removeCallbacks(delayedImageRecheckRunnable)
                     mainHandler.removeCallbacks(visualIdleUnloadRunnable)
+                    if (::overlayManager.isInitialized) {
+                        overlayManager.dismissTransientInspectionVeil()
+                    }
                     container.visualDecisionEngine.reset()
+                    container.semanticIntentEngine.clearContext()
                     serviceScope.launch {
                         container.visualClassifier.releaseIdleModels(force = true)
                     }
@@ -353,6 +374,14 @@ class FreedomAccessibilityService : AccessibilityService() {
         _isRunning.value = true
         instance = this
         registerTimeAndScreenReceiver()
+        // Pre-warm Stage 1 explicit visual model asynchronously so the very first opened image
+        // pays zero cold-initialization latency, and warm dynamic browser discovery cache.
+        (applicationContext as? FreedomApplication)?.container?.let { container ->
+            container.installedAppsProvider.getInstalledBrowserPackages(forceRefresh = true)
+            if (container.fastStore.readContentProtectionConfig().visualProtectionEnabled) {
+                container.visualClassifier.warmUpAsync()
+            }
+        }
         // Immediately reconcile schedules & arm transition timer even if OS restarted
         // the AccessibilityService in the background without opening Smaranam.
         requestScheduleReconciliation(force = true)
@@ -363,16 +392,31 @@ class FreedomAccessibilityService : AccessibilityService() {
         val eventType = event.eventType
         val eventPkg = event.packageName?.toString()
         val eventClass = event.className?.toString()
+        val now = SystemClock.elapsedRealtime()
 
-        // Tighter 120ms throttle inside YouTube clients so fast click + swipe-down to miniplayer
-        // is caught before playback buffers; 240ms elsewhere to keep CPU near zero.
+        if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
+            eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        ) {
+            lastScrollOrTransitionElapsedMs = now
+        }
+
+        // Tight 120ms throttle for YouTube, browsers, and Google App so newly opened images,
+        // previews, thumbnails, and fast swipe-downs are caught rapidly; 220ms elsewhere.
         if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
             eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
         ) {
-            val now = SystemClock.elapsedRealtime()
-            val isYtEvent = !eventPkg.isNullOrBlank() &&
-                (eventPkg.contains("youtube", ignoreCase = true) || eventPkg.contains("morphe", ignoreCase = true))
-            val minInterval = if (isYtEvent) 120L else 240L
+            val dynamicBrowsers = (applicationContext as? FreedomApplication)
+                ?.container
+                ?.installedAppsProvider
+                ?.getInstalledBrowserPackages()
+                .orEmpty()
+            val isPriorityEvent = !eventPkg.isNullOrBlank() && (
+                eventPkg.contains("youtube", ignoreCase = true) ||
+                    eventPkg.contains("morphe", ignoreCase = true) ||
+                    BrowserUrlExtractor.isGoogleAppPackage(eventPkg) ||
+                    BrowserUrlExtractor.isBrowserPackage(eventPkg, dynamicBrowsers)
+                )
+            val minInterval = if (isPriorityEvent) 120L else 220L
             if (now - lastContentScanMs < minInterval) return
             lastContentScanMs = now
         }
@@ -442,6 +486,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                 snapshot.blockedWebCategories.isNotEmpty() ||
                 snapshot.customBlockedDomains.isNotEmpty()
 
+        val dynamicBrowsers = container.installedAppsProvider.getInstalledBrowserPackages()
+
         for (win in allWindows) {
             if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             val root = runCatching { win.root }.getOrNull() ?: continue
@@ -467,11 +513,13 @@ class FreedomAccessibilityService : AccessibilityService() {
 
             val classForWindow = if (pkg == triggerPackage) triggerClassName else null
             val rawWebInspection = if (shouldInspectWebContent &&
-                (pkg in snapshot.allowedPackages || BrowserUrlExtractor.isBrowserPackage(pkg))
+                (pkg in snapshot.allowedPackages || BrowserUrlExtractor.isBrowserPackage(pkg, dynamicBrowsers))
             ) {
-                BrowserUrlExtractor.inspectWindow(root, pkg, classForWindow)
+                BrowserUrlExtractor.inspectWindow(root, pkg, classForWindow, dynamicBrowsers)
             } else {
-                BrowserUrlExtractor.WebInspectionResult(isKnownBrowser = BrowserUrlExtractor.isBrowserPackage(pkg))
+                BrowserUrlExtractor.WebInspectionResult(
+                    isKnownBrowser = BrowserUrlExtractor.isBrowserPackage(pkg, dynamicBrowsers)
+                )
             }
             val webInspection = resolveEffectiveWebInspection(pkg, rawWebInspection, nowElapsed)
 
@@ -499,9 +547,11 @@ class FreedomAccessibilityService : AccessibilityService() {
         if (observedWindows.isEmpty() && !triggerPackage.isNullOrBlank()) {
             val root = runCatching { rootInActiveWindow }.getOrNull()
             val rawWebInspection = if (shouldInspectWebContent) {
-                BrowserUrlExtractor.inspectWindow(root, triggerPackage, triggerClassName)
+                BrowserUrlExtractor.inspectWindow(root, triggerPackage, triggerClassName, dynamicBrowsers)
             } else {
-                BrowserUrlExtractor.WebInspectionResult(isKnownBrowser = BrowserUrlExtractor.isBrowserPackage(triggerPackage))
+                BrowserUrlExtractor.WebInspectionResult(
+                    isKnownBrowser = BrowserUrlExtractor.isBrowserPackage(triggerPackage, dynamicBrowsers)
+                )
             }
             val webInspection = resolveEffectiveWebInspection(triggerPackage, rawWebInspection, nowElapsed)
             if (root != null && !webInspection.extractedHost.isNullOrBlank() && !webInspection.isUrlBarFocused) {
@@ -996,7 +1046,8 @@ class FreedomAccessibilityService : AccessibilityService() {
             performGlobalAction(GLOBAL_ACTION_BACK)
             // Bounded single follow-up: if the browser tab had no Back history (e.g. direct deep link
             // or fresh tab) and is STILL parked on a blocked website, escalate cleanly to Home!
-            if (BrowserUrlExtractor.isBrowserPackage(blockedPackage)) {
+            val dynamicBrowsers = container.installedAppsProvider.getInstalledBrowserPackages()
+            if (BrowserUrlExtractor.isBrowserPackage(blockedPackage, dynamicBrowsers)) {
                 mainHandler.postDelayed({
                     val freshSnap = container.fastStore.readSnapshot()
                     val nowW = System.currentTimeMillis()
@@ -1004,7 +1055,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                     if (!freshSnap.isStillActive(nowW, nowE)) return@postDelayed
                     val activeRoot = runCatching { rootInActiveWindow }.getOrNull() ?: return@postDelayed
                     if (activeRoot.packageName?.toString() != blockedPackage) return@postDelayed
-                    val checkWeb = BrowserUrlExtractor.inspectWindow(activeRoot, blockedPackage, null)
+                    val checkWeb = BrowserUrlExtractor.inspectWindow(activeRoot, blockedPackage, null, dynamicBrowsers)
                     if (checkWeb.isUrlBarFocused || checkWeb.isBrowserHomeOrHistoryScreen) return@postDelayed
                     val host = checkWeb.extractedHost
                     if (!host.isNullOrBlank()) {
@@ -1703,9 +1754,10 @@ class FreedomAccessibilityService : AccessibilityService() {
             //    (Explicit/Adult/Piracy Cut FIRST -> Loop-Free SafeSearch -> Deep DOM + Visual!)
             // -----------------------------------------------------------------
             val classForWindow = if (pkg == triggerPackage) triggerClassName else null
+            val dynamicBrowsers = container.installedAppsProvider.getInstalledBrowserPackages()
             val isGoogleApp = BrowserUrlExtractor.isGoogleAppPackage(pkg)
-            val isKnownBrowserOrGoogle = BrowserUrlExtractor.isBrowserPackage(pkg) || isGoogleApp
-            val rawWebInfo = BrowserUrlExtractor.inspectWindow(root, pkg, classForWindow)
+            val isKnownBrowserOrGoogle = BrowserUrlExtractor.isBrowserPackage(pkg, dynamicBrowsers) || isGoogleApp
+            val rawWebInfo = BrowserUrlExtractor.inspectWindow(root, pkg, classForWindow, dynamicBrowsers)
             val webInfo = resolveEffectiveWebInspection(pkg, rawWebInfo, SystemClock.elapsedRealtime())
             val isBrowserOrWeb = isKnownBrowserOrGoogle ||
                 webInfo.isCustomTabOrWebView ||
@@ -1829,12 +1881,37 @@ class FreedomAccessibilityService : AccessibilityService() {
                     else -> webInfo.googleAppSearchQuery
                 }
 
-                val queryCheck = InAppAdultFilterEngine.evaluateQueryOrUrl(activeSearchQuery ?: rawUrl)
-                if (!isUserAllowlisted && queryCheck.isFlagged) {
+                val queryOrUrlTarget = activeSearchQuery ?: rawUrl
+                val queryCheck = InAppAdultFilterEngine.evaluateQueryOrUrl(queryOrUrlTarget)
+                val semanticQueryEval = if (!queryOrUrlTarget.isNullOrBlank()) {
+                    container.semanticIntentEngine.evaluate(
+                        utterance = queryOrUrlTarget,
+                        packageName = pkg,
+                        nowElapsedMs = SystemClock.elapsedRealtime()
+                    )
+                } else {
+                    null
+                }
+                val semanticAllowsBenignContext = semanticQueryEval != null &&
+                    semanticQueryEval.verdict == AiVerdict.SAFE &&
+                    (semanticQueryEval.intent == SemanticIntent.SPIRITUAL_SELF_IMPROVEMENT ||
+                        semanticQueryEval.intent == SemanticIntent.PREVENTION_RECOVERY_ADDICTION ||
+                        semanticQueryEval.intent == SemanticIntent.EDUCATIONAL_DISCUSSION ||
+                        semanticQueryEval.intent == SemanticIntent.MEDICAL_SCIENTIFIC)
+                val shouldBlockQuery = !isUserAllowlisted && (
+                    semanticQueryEval?.verdict == AiVerdict.UNSAFE ||
+                        (queryCheck.isFlagged && !semanticAllowsBenignContext)
+                    )
+                if (shouldBlockQuery) {
+                    val blockReason = when {
+                        semanticQueryEval?.verdict == AiVerdict.UNSAFE ->
+                            "Semantic guard: ${semanticQueryEval.intent.displayCategory}"
+                        else -> queryCheck.reason.ifBlank { "Explicit search query or URL filtered" }
+                    }
                     enforceContentProtectionEviction(
                         blockedPackage = pkg,
                         navigateHome = false,
-                        reason = queryCheck.reason.ifBlank { "Explicit search query or URL filtered" },
+                        reason = blockReason,
                         notificationText = "Inappropriate search filtered by Freedom.",
                         sessionId = sessionId
                     )
@@ -1970,19 +2047,64 @@ class FreedomAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // Detect visible SafeSearch toggle tampering in settings UI during Strict Mode
-                if (strictMode && !extractedHost.isNullOrBlank()) {
+                // Native Google App SafeSearch enforcement (works even outside Strict Mode!):
+                // blocks SafeSearch settings tampering, redirects off-banner searches to a browser
+                // with `safe=active&ssui=on`, and flags active Google Images views for fast visual scans.
+                var nativeGoogleImageSearchActive = false
+                if (isGoogleApp && contentConfig.safeSearchEnabled) {
+                    when (val googleAppSafe = SafeSearchEngine.evaluateNativeGoogleApp(
+                        query = activeSearchQuery,
+                        visibleSnippets = pageSnippets,
+                        config = contentConfig,
+                        strictMode = strictMode
+                    )) {
+                        is SafeSearchEngine.NativeGoogleAppDecision.BlockSafeSearchTamper -> {
+                            enforceContentProtectionEviction(
+                                blockedPackage = pkg,
+                                navigateHome = false,
+                                reason = googleAppSafe.reason,
+                                notificationText = "Google SafeSearch is protected by Smaranam.",
+                                sessionId = sessionId,
+                                isNativeThirdPartyApp = true
+                            )
+                            return
+                        }
+
+                        is SafeSearchEngine.NativeGoogleAppDecision.EnforceSafeSearchInBrowser -> {
+                            val targetBrowser = dynamicBrowsers.firstOrNull { it != pkg } ?: "com.android.chrome"
+                            val redirected = enforceSafeSearchUrlRedirectOnce(
+                                browserPackage = targetBrowser,
+                                providerId = "google_native_app",
+                                providerName = "Google SafeSearch",
+                                searchQuery = googleAppSafe.searchQuery,
+                                enforcedUrl = googleAppSafe.enforcedUrl,
+                                sessionId = sessionId
+                            )
+                            if (redirected) return
+                        }
+
+                        is SafeSearchEngine.NativeGoogleAppDecision.ImageSearchActive -> {
+                            nativeGoogleImageSearchActive = true
+                        }
+
+                        SafeSearchEngine.NativeGoogleAppDecision.None -> Unit
+                    }
+                }
+
+                // Detect visible SafeSearch toggle tampering in browser settings UI (always active when SafeSearch ON)
+                if ((strictMode || contentConfig.safeSearchEnabled) && !extractedHost.isNullOrBlank()) {
                     if (SafeSearchEngine.detectSafeSearchSettingsTamperText(
                             host = extractedHost,
                             visibleSnippets = pageSnippets,
-                            strictMode = true
+                            strictMode = strictMode,
+                            alwaysOnSafeSearchEnabled = contentConfig.safeSearchEnabled
                         )
                     ) {
                         enforceContentProtectionEviction(
                             blockedPackage = pkg,
                             navigateHome = false,
-                            reason = "Attempt to disable SafeSearch blocked in Strict Mode",
-                            notificationText = "SafeSearch cannot be weakened during Strict Mode.",
+                            reason = "Attempt to disable SafeSearch blocked",
+                            notificationText = "SafeSearch cannot be weakened while protection is active.",
                             sessionId = sessionId
                         )
                         return
@@ -2040,11 +2162,28 @@ class FreedomAccessibilityService : AccessibilityService() {
 
                 // Always-on on-device visual recognition for Browsers, WebViews & Google App
                 if (!isUserAllowlisted) {
+                    val isImageSearchOrPreview = nativeGoogleImageSearchActive ||
+                        BrowserUrlExtractor.isGoogleImagesOrMediaPreview(
+                            rawUrl = rawUrl,
+                            visibleSnippets = pageSnippets,
+                            isGoogleApp = isGoogleApp
+                        )
+                    val accessibilityImageRegions = if (isImageSearchOrPreview || webInfo.isKnownBrowser || isGoogleApp) {
+                        BrowserUrlExtractor.collectVisibleImageRegions(
+                            root = root,
+                            screenWidth = screenWidth,
+                            screenHeight = screenHeight,
+                            maxRegions = 9
+                        )
+                    } else {
+                        emptyList()
+                    }
                     val visualContextSnippets = buildList(pageSnippets.size + 2) {
                         if (!activeSearchQuery.isNullOrBlank()) add(activeSearchQuery)
                         if (!rawUrl.isNullOrBlank()) add(rawUrl)
                         addAll(pageSnippets)
                     }
+                    val contentKey = "$pkg|${rawUrl ?: activeSearchQuery.orEmpty()}|$isImageSearchOrPreview"
                     maybeScheduleOnDeviceVisualInspection(
                         pkg = pkg,
                         contentConfig = contentConfig,
@@ -2057,7 +2196,11 @@ class FreedomAccessibilityService : AccessibilityService() {
                         sessionId = sessionId,
                         screenWidth = screenWidth,
                         screenHeight = screenHeight,
-                        isNativeThirdPartyApp = isGoogleApp
+                        isNativeThirdPartyApp = isGoogleApp,
+                        isImageSearchOrPreview = isImageSearchOrPreview,
+                        contentTransitionKey = contentKey,
+                        accessibilityImageRegions = accessibilityImageRegions,
+                        semanticEvaluation = semanticQueryEval
                     )
                 }
             } else {
@@ -2137,7 +2280,11 @@ class FreedomAccessibilityService : AccessibilityService() {
         sessionId: Long,
         screenWidth: Int,
         screenHeight: Int,
-        isNativeThirdPartyApp: Boolean
+        isNativeThirdPartyApp: Boolean,
+        isImageSearchOrPreview: Boolean = false,
+        contentTransitionKey: String = "",
+        accessibilityImageRegions: List<VisualRegionAnalyzer.PixelRect> = emptyList(),
+        semanticEvaluation: SemanticEvaluationResult? = null
     ) {
         if (!contentConfig.visualProtectionEnabled) return
         val container = (applicationContext as? FreedomApplication)?.container ?: return
@@ -2156,6 +2303,11 @@ class FreedomAccessibilityService : AccessibilityService() {
         )
         if (!inScope) return
 
+        if (activeVisualForegroundPkg != pkg) {
+            overlayManager.dismissTransientInspectionVeil()
+            delayedImageRecheckPendingKey = ""
+            container.semanticIntentEngine.onPackageChanged(pkg)
+        }
         activeVisualForegroundPkg = pkg
         container.visualDecisionEngine.onForegroundPackageChanged(pkg)
 
@@ -2169,30 +2321,49 @@ class FreedomAccessibilityService : AccessibilityService() {
             isYouTubeWatchOrShorts = isYouTubeWatchOrShorts
         )
 
+        val contentChanged = contentTransitionKey.isNotEmpty() && contentTransitionKey != lastVisualContentKey
+        val recentTransitionOrScroll = contentChanged ||
+            (nowElapsed - lastScrollOrTransitionElapsedMs) in 0L..1_500L
+
         val shouldCapture = AdaptiveVisualScheduler.shouldCaptureNow(
             nowElapsedMs = nowElapsed,
             lastCaptureElapsedMs = lastVisualCaptureElapsedMs,
             isInteractive = isInteractive,
             isBurstEscalated = isBurstEscalated,
             isMediaProjectionActive = burstServiceActive,
-            isVideoPlaybackLikely = isVideoLikely
+            isVideoPlaybackLikely = isVideoLikely,
+            isScreenTransitionOrScroll = recentTransitionOrScroll
         )
         if (!shouldCapture) return
         if (!visualCaptureInFlight.compareAndSet(false, true)) return
 
         lastVisualCaptureElapsedMs = nowElapsed
+        if (contentTransitionKey.isNotEmpty()) {
+            lastVisualContentKey = contentTransitionKey
+        }
 
         // Reset idle auto-unload timer
         mainHandler.removeCallbacks(visualIdleUnloadRunnable)
         mainHandler.postDelayed(visualIdleUnloadRunnable, AdaptiveVisualScheduler.IDLE_UNLOAD_MS)
 
-        val includeQuadrants = AdaptiveVisualScheduler.shouldScanQuadrants(pkg, isKnownBrowser)
+        // Risk-gated transient inspection veil: shown ONLY when entering a newly navigated
+        // Google Images preview, Wikimedia file, or image-search transition (never on ordinary
+        // text pages or repeated static polls). Hard-capped at 550 ms and dismissed immediately on SAFE.
+        val showVeil = isImageSearchOrPreview && contentChanged && !isYouTubeClient
+        if (showVeil) {
+            overlayManager.showTransientInspectionVeil(maxDurationMs = 550L)
+        }
+
+        val includeQuadrants = AdaptiveVisualScheduler.shouldScanQuadrants(pkg, isKnownBrowser) ||
+            isImageSearchOrPreview
         val analysisContext = VisualAnalysisContext(
             packageName = pkg,
             contextSnippets = contextSnippets.take(36),
             strictRomanticKissingEnabled = contentConfig.strictRomanticKissingEnabled,
-            isVideoPlayback = isVideoLikely
+            isVideoPlayback = isVideoLikely,
+            isImageSearchOrPreview = isImageSearchOrPreview
         )
+        val captureStartElapsedMs = SystemClock.elapsedRealtime()
 
         // Path 1: Optional High-Speed MediaProjection Burst Mode (when user opted in)
         if (burstServiceActive) {
@@ -2200,12 +2371,13 @@ class FreedomAccessibilityService : AccessibilityService() {
                 var capturedBitmap: Bitmap? = null
                 try {
                     capturedBitmap = MediaProjectionBurstService.captureLatestFrameBitmap()
+                    val captureElapsedMs = (SystemClock.elapsedRealtime() - captureStartElapsedMs).coerceAtLeast(1L)
                     if (capturedBitmap != null) {
                         processCapturedVisualFrame(
                             bitmap = capturedBitmap,
                             pkg = pkg,
                             includeQuadrants = includeQuadrants,
-                            bypassStaticSkip = isBurstEscalated,
+                            bypassStaticSkip = isBurstEscalated || contentChanged,
                             analysisContext = analysisContext,
                             isYouTubeClient = isYouTubeClient,
                             ytScreenMode = ytScreenMode,
@@ -2215,8 +2387,16 @@ class FreedomAccessibilityService : AccessibilityService() {
                             sessionId = sessionId,
                             screenWidth = screenWidth,
                             screenHeight = screenHeight,
-                            isNativeThirdPartyApp = isNativeThirdPartyApp
+                            isNativeThirdPartyApp = isNativeThirdPartyApp,
+                            accessibilityImageRegions = accessibilityImageRegions,
+                            captureElapsedMs = captureElapsedMs,
+                            contentTransitionKey = contentTransitionKey,
+                            recentTransitionOrScroll = recentTransitionOrScroll,
+                            veilShown = showVeil,
+                            semanticEvaluation = semanticEvaluation
                         )
+                    } else if (showVeil) {
+                        overlayManager.dismissTransientInspectionVeil()
                     }
                 } finally {
                     try {
@@ -2263,8 +2443,10 @@ class FreedomAccessibilityService : AccessibilityService() {
                                 softwareBitmap = null
                             }
 
+                            val captureElapsedMs = (SystemClock.elapsedRealtime() - captureStartElapsedMs).coerceAtLeast(1L)
                             val frameToAnalyze = softwareBitmap
                             if (frameToAnalyze == null) {
+                                if (showVeil) overlayManager.dismissTransientInspectionVeil()
                                 visualCaptureInFlight.set(false)
                                 return
                             }
@@ -2275,7 +2457,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                                         bitmap = frameToAnalyze,
                                         pkg = pkg,
                                         includeQuadrants = includeQuadrants,
-                                        bypassStaticSkip = isBurstEscalated,
+                                        bypassStaticSkip = isBurstEscalated || contentChanged,
                                         analysisContext = analysisContext,
                                         isYouTubeClient = isYouTubeClient,
                                         ytScreenMode = ytScreenMode,
@@ -2285,7 +2467,13 @@ class FreedomAccessibilityService : AccessibilityService() {
                                         sessionId = sessionId,
                                         screenWidth = screenWidth,
                                         screenHeight = screenHeight,
-                                        isNativeThirdPartyApp = isNativeThirdPartyApp
+                                        isNativeThirdPartyApp = isNativeThirdPartyApp,
+                                        accessibilityImageRegions = accessibilityImageRegions,
+                                        captureElapsedMs = captureElapsedMs,
+                                        contentTransitionKey = contentTransitionKey,
+                                        recentTransitionOrScroll = recentTransitionOrScroll,
+                                        veilShown = showVeil,
+                                        semanticEvaluation = semanticEvaluation
                                     )
                                 } finally {
                                     try {
@@ -2301,14 +2489,17 @@ class FreedomAccessibilityService : AccessibilityService() {
 
                         override fun onFailure(errorCode: Int) {
                             // Gracefully ignore OS rate-limits or FLAG_SECURE screenshot rejections
+                            if (showVeil) overlayManager.dismissTransientInspectionVeil()
                             visualCaptureInFlight.set(false)
                         }
                     }
                 )
             } catch (_: Throwable) {
+                if (showVeil) overlayManager.dismissTransientInspectionVeil()
                 visualCaptureInFlight.set(false)
             }
         } else {
+            if (showVeil) overlayManager.dismissTransientInspectionVeil()
             visualCaptureInFlight.set(false)
         }
     }
@@ -2327,25 +2518,43 @@ class FreedomAccessibilityService : AccessibilityService() {
         sessionId: Long,
         screenWidth: Int,
         screenHeight: Int,
-        isNativeThirdPartyApp: Boolean
+        isNativeThirdPartyApp: Boolean,
+        accessibilityImageRegions: List<VisualRegionAnalyzer.PixelRect> = emptyList(),
+        captureElapsedMs: Long = 0L,
+        contentTransitionKey: String = "",
+        recentTransitionOrScroll: Boolean = false,
+        veilShown: Boolean = false,
+        semanticEvaluation: SemanticEvaluationResult? = null
     ) {
-        val container = (applicationContext as? FreedomApplication)?.container ?: return
+        val container = (applicationContext as? FreedomApplication)?.container ?: run {
+            if (veilShown) overlayManager.dismissTransientInspectionVeil()
+            return
+        }
         val result = container.visualClassifier.analyzeBitmap(
             sourceBitmap = bitmap,
             packageName = pkg,
             includeQuadrants = includeQuadrants,
             strictRomanticKissingEnabled = analysisContext.strictRomanticKissingEnabled,
-            bypassStaticSkip = bypassStaticSkip
+            bypassStaticSkip = bypassStaticSkip,
+            accessibilityImageRegions = accessibilityImageRegions,
+            captureElapsedMs = captureElapsedMs,
+            isVideoPlayback = isVideoLikely
         )
 
         // Discard stale result if user already left that app
-        if (activeVisualForegroundPkg != pkg) return
+        if (activeVisualForegroundPkg != pkg) {
+            if (veilShown) overlayManager.dismissTransientInspectionVeil()
+            return
+        }
 
-        val evaluation = container.visualDecisionEngine.evaluateAnalysisResult(
-            result = result,
-            context = analysisContext,
+        val multimodalVerdict = container.visualSemanticEngine.interpretAndFuse(
+            frameResult = result,
+            visualContext = analysisContext,
+            decisionEngine = container.visualDecisionEngine,
+            semanticResult = semanticEvaluation,
             nowElapsedMs = SystemClock.elapsedRealtime()
         )
+        val evaluation = multimodalVerdict.evaluation
         val decision = evaluation.decision
         container.visualClassifier.recordPolicyOutcome(
             verdict = evaluation.verdict,
@@ -2354,10 +2563,17 @@ class FreedomAccessibilityService : AccessibilityService() {
 
         when (evaluation.verdict) {
             AiVerdict.UNSAFE -> {
-                val blockDecision = decision as? VisualDecision.BlockImmediate ?: return
+                val blockDecision = decision as? VisualDecision.BlockImmediate ?: run {
+                    if (veilShown) overlayManager.dismissTransientInspectionVeil()
+                    return
+                }
                 mainHandler.removeCallbacks(visualRecheckRunnable)
+                mainHandler.removeCallbacks(delayedImageRecheckRunnable)
                 mainHandler.post {
-                    if (activeVisualForegroundPkg != pkg) return@post
+                    if (activeVisualForegroundPkg != pkg) {
+                        overlayManager.dismissTransientInspectionVeil()
+                        return@post
+                    }
                     enforceVisualBlockDecision(
                         pkg = pkg,
                         decision = blockDecision,
@@ -2369,10 +2585,13 @@ class FreedomAccessibilityService : AccessibilityService() {
                         screenHeight = screenHeight,
                         isNativeThirdPartyApp = isNativeThirdPartyApp
                     )
+                    overlayManager.dismissTransientInspectionVeil()
                 }
             }
 
             AiVerdict.UNCERTAIN -> {
+                // Never leave screen veiled while waiting for follow-up burst sample
+                if (veilShown) overlayManager.dismissTransientInspectionVeil()
                 if (decision is VisualDecision.EscalateBorderlineBurst) {
                     val delayMs = AdaptiveVisualScheduler.requiredIntervalMs(
                         isBurstEscalated = true,
@@ -2391,7 +2610,24 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
 
             AiVerdict.SAFE -> {
-                if (isVideoLikely && activeVisualForegroundPkg == pkg) {
+                if (veilShown) overlayManager.dismissTransientInspectionVeil()
+                val wasBlurred = (result as? VisualFrameAnalysisResult.Analyzed)?.scores?.isBlurredPreview == true
+                if ((analysisContext.isImageSearchOrPreview || wasBlurred || recentTransitionOrScroll) &&
+                    contentTransitionKey.isNotEmpty() &&
+                    delayedImageRecheckPendingKey != contentTransitionKey &&
+                    activeVisualForegroundPkg == pkg
+                ) {
+                    // Schedule ONE bounded delayed-load recheck so lazily loaded or blur->clear
+                    // thumbnails are automatically re-scanned as soon as network decoding finishes!
+                    delayedImageRecheckPendingKey = contentTransitionKey
+                    val delayMs = if (burstServiceActive) {
+                        AdaptiveVisualScheduler.DELAYED_IMAGE_LOAD_PROJECTION_RECHECK_MS
+                    } else {
+                        AdaptiveVisualScheduler.DELAYED_IMAGE_LOAD_RECHECK_MS
+                    }
+                    mainHandler.removeCallbacks(delayedImageRecheckRunnable)
+                    mainHandler.postDelayed(delayedImageRecheckRunnable, delayMs)
+                } else if (isVideoLikely && activeVisualForegroundPkg == pkg) {
                     mainHandler.removeCallbacks(visualRecheckRunnable)
                     mainHandler.postDelayed(
                         visualRecheckRunnable,
@@ -2909,7 +3145,11 @@ class FreedomAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         mainHandler.removeCallbacks(floatingWatchdogRunnable)
         mainHandler.removeCallbacks(visualRecheckRunnable)
+        mainHandler.removeCallbacks(delayedImageRecheckRunnable)
         mainHandler.removeCallbacks(visualIdleUnloadRunnable)
+        if (::overlayManager.isInitialized) {
+            overlayManager.dismissTransientInspectionVeil()
+        }
     }
 
     override fun onDestroy() {
@@ -2919,6 +3159,7 @@ class FreedomAccessibilityService : AccessibilityService() {
         ytVerificationTracker.clearAllCache()
         (applicationContext as? FreedomApplication)?.container?.let { container ->
             container.visualDecisionEngine.reset()
+            container.semanticIntentEngine.clearContext()
         }
         runCatching { visualScreenshotCallbackExecutor.shutdownNow() }
         if (::overlayManager.isInitialized) {

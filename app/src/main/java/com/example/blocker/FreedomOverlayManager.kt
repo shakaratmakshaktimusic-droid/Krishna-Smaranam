@@ -39,8 +39,14 @@ class FreedomOverlayManager(
     private var actionButtonRef: Button? = null
     private var removeRunnable: Runnable? = null
 
+    private var inspectionVeilView: View? = null
+    private var veilAutoRemoveRunnable: Runnable? = null
+
     val isVisible: Boolean
         get() = activeView != null
+
+    val isInspectionVeilVisible: Boolean
+        get() = inspectionVeilView != null
 
     fun showShield(
         title: String,
@@ -214,8 +220,79 @@ class FreedomOverlayManager(
         }
     }
 
+    /**
+     * Lightweight, zero-flicker protective veil shown ONLY during high-risk image/preview
+     * transitions (e.g., opening a Google Images fullscreen preview or an ambiguous image page)
+     * while on-device visual classification finishes.
+     *
+     * Safety guarantees:
+     *  - Hard-capped [maxDurationMs] (default 550 ms, max 900 ms) so the screen can NEVER stay
+     *    stuck covered if inference fails or the user switches apps.
+     *  - Dismissed immediately via [dismissTransientInspectionVeil] the millisecond `SAFE` returns.
+     *  - Non-focusable & non-touchable so it never hijacks Back gestures or keyboard focus.
+     */
+    fun showTransientInspectionVeil(maxDurationMs: Long = 550L) {
+        if (!useAccessibilityOverlay && !Settings.canDrawOverlays(context)) return
+        val boundedMs = maxDurationMs.coerceIn(180L, 900L)
+        mainHandler.post {
+            if (activeView != null) return@post
+            val existing = inspectionVeilView
+            if (existing != null && existing.isAttachedToWindow) {
+                scheduleVeilAutoRemove(boundedMs)
+                return@post
+            }
+            removeInspectionVeilInternal()
+
+            val density = context.resources.displayMetrics.density
+            fun dp(value: Int): Int = (value * density).toInt()
+
+            val container = FrameLayout(context).apply {
+                setBackgroundColor(Color.parseColor("#F20B1C33"))
+            }
+            val label = TextView(context).apply {
+                text = "Smaranam · Checking image safety…"
+                setTextColor(Color.parseColor("#E2BE74"))
+                textSize = 14f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(24), dp(14), dp(24), dp(14))
+            }
+            container.addView(
+                label,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                )
+            )
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                resolveWindowType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+
+            runCatching {
+                windowManager.addView(container, params)
+                inspectionVeilView = container
+                scheduleVeilAutoRemove(boundedMs)
+            }
+        }
+    }
+
+    fun dismissTransientInspectionVeil() {
+        mainHandler.post { removeInspectionVeilInternal() }
+    }
+
     fun dismiss() {
-        mainHandler.post { removeOverlayInternal() }
+        mainHandler.post {
+            removeInspectionVeilInternal()
+            removeOverlayInternal()
+        }
     }
 
     private fun scheduleAutoRemove(durationMs: Long) {
@@ -228,6 +305,14 @@ class FreedomOverlayManager(
         }
     }
 
+    private fun scheduleVeilAutoRemove(durationMs: Long) {
+        veilAutoRemoveRunnable?.let { mainHandler.removeCallbacks(it) }
+        veilAutoRemoveRunnable = null
+        val runnable = Runnable { removeInspectionVeilInternal() }
+        veilAutoRemoveRunnable = runnable
+        mainHandler.postDelayed(runnable, durationMs)
+    }
+
     private fun resolveWindowType(): Int {
         if (useAccessibilityOverlay) {
             return WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
@@ -238,6 +323,15 @@ class FreedomOverlayManager(
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+    }
+
+    private fun removeInspectionVeilInternal() {
+        veilAutoRemoveRunnable?.let { mainHandler.removeCallbacks(it) }
+        veilAutoRemoveRunnable = null
+        inspectionVeilView?.let { view ->
+            runCatching { windowManager.removeViewImmediate(view) }
+        }
+        inspectionVeilView = null
     }
 
     private fun removeOverlayInternal() {
