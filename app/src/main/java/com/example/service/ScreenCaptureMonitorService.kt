@@ -180,6 +180,7 @@ class ScreenCaptureMonitorService : Service() {
                     app.temporalVideoAnalyzer.resetSession(fgPkg)
                     lastAnalyzedPackage = fgPkg
                 }
+                val (lumaSig, isUniformBlack) = app.temporalVideoAnalyzer.computeLumaSignature(bitmap)
 
                 // Stage 1 + lazy Stage 2 LiteRT visual inference
                 val visualResult = app.visualClassifier.classifyBitmap(bitmap)
