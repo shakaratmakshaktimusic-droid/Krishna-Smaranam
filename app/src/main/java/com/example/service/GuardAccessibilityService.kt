@@ -268,7 +268,13 @@ class GuardAccessibilityService : AccessibilityService() {
             }
         }
         if (candidateRoots.isEmpty()) {
-            rootInActiveWindow?.let { candidateRoots.add(it) }
+            // The active root can change between the event and this asynchronous inspection.
+            // Never read a different app's window as a fallback.
+            rootInActiveWindow?.let { root ->
+                if (root.packageName?.toString() == targetPackage) {
+                    candidateRoots.add(root)
+                }
+            }
         }
 
         for (root in candidateRoots) {
