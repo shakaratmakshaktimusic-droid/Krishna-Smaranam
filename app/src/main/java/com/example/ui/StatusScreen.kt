@@ -64,7 +64,7 @@ fun StatusScreen(
 
     val overallTone = when {
         !state.settings.protectionEnabled -> BadgeTone.DANGER
-        perms.coreProtectionReady -> BadgeTone.WARNING
+        perms.coreProtectionReady -> BadgeTone.SAFE
         else -> BadgeTone.DANGER
     }
     val overallTitle = when {
