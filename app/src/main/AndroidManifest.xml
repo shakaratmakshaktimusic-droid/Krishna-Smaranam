@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Local DNS forwarding and optional user-initiated verified blocklist/model updates only -->
+    <!-- Internet is used only for optional verified blocklist/model updates; no VPN service is used -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -90,17 +90,6 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
-        </service>
-
-        <!-- Local On-Device DNS VpnService (domain filtering only; no HTTPS decryption) -->
-        <service
-            android:name=".service.LocalDnsVpnService"
-            android:exported="false"
-            android:label="@string/vpn_service_label"
-            android:permission="android.permission.BIND_VPN_SERVICE">
-            <intent-filter>
-                <action android:name="android.net.VpnService" />
-            </intent-filter>
         </service>
 
         <!-- User-consented MediaProjection foreground service for adaptive on-device video frame scanning -->
