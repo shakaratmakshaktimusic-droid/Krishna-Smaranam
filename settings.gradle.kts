@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AI Content Guard"
+rootProject.name = "Smaranam"
 
 include(":app")

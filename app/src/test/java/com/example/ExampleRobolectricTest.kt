@@ -1,126 +1,241 @@
 package com.example
 
+import android.app.Application
 import android.content.Context
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.ClassificationVerdict
-import com.example.data.ContentCategory
-import com.example.data.DomainCategory
-import com.example.data.EnforcementActionStep
-import com.example.data.EnforcementOutcome
-import com.example.data.EnforcementStepResult
-import com.example.data.GuardDatabase
-import com.example.data.GuardRepository
-import com.example.data.PackageRuleType
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.test.runTest
-import org.junit.After
+import com.example.data.local.AllowedWebsiteEntity
+import com.example.data.local.AutoLearnedHashEntity
+import com.example.data.local.BlocklistAllowedAppEntity
+import com.example.data.local.BlocklistProfileEntity
+import com.example.data.local.CustomBlockedWebsiteEntity
+import com.example.data.local.FastBlockStateStore
+import com.example.data.local.FreedomDatabase
+import com.example.data.local.ScheduleEntity
+import com.example.domain.DndMode
+import com.example.domain.DomainBlockMatcher
+import com.example.domain.FilterUpdateFrequency
+import com.example.domain.ScheduleCalculator
+import com.example.domain.SettingsWaitStateMachine
+import com.example.domain.ThemeMode
+import com.example.domain.WebsiteCategory
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], application = Application::class)
 class ExampleRobolectricTest {
 
-    private lateinit var context: Context
-    private lateinit var db: GuardDatabase
-    private lateinit var repository: GuardRepository
-
-    @Before
-    fun setUp() {
-        context = ApplicationProvider.getApplicationContext()
-        db = GuardDatabase.createInMemory(context)
-        repository = GuardRepository(db)
-    }
-
-    @After
-    fun tearDown() {
-        db.close()
+    @Test
+    fun appResources_matchSmaranamName() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals("Smaranam", context.getString(R.string.app_name))
     }
 
     @Test
-    fun appNameMatchesPlatformMetadata() {
-        assertEquals("AI Content Guard", context.getString(R.string.app_name))
-    }
+    fun fastBlockStateStore_persistsZeroVpnSessionPreferencesAndSettingsUnlock() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = FastBlockStateStore(context)
 
-    @Test
-    fun seedsDefaultOttPiracyFmhyAndBankingExclusionRulesLocally() = runTest {
-        repository.ensureSeededAndWarmCache()
-
-        // OTT platforms & subdomains
-        assertEquals(DomainCategory.OTT_STREAMING, repository.matchBlockedDomain("www.netflix.com"))
-        assertEquals(DomainCategory.OTT_STREAMING, repository.matchBlockedDomain("m.hotstar.com"))
-        assertEquals(DomainCategory.OTT_STREAMING, repository.matchBlockedDomain("https://www.primevideo.com/detail/123"))
-        assertTrue(repository.isBlockedOttPackage("com.netflix.mediaclient"))
-        assertTrue(repository.isBlockedOttPackage("in.startv.hotstar"))
-        assertTrue(repository.isBlockedOttPackage("com.amazon.avod.thirdpartyclient"))
-
-        // Piracy directories including FMHY & mirrors
-        assertEquals(DomainCategory.PIRACY_FMHY, repository.matchBlockedDomain("fmhy.net"))
-        assertEquals(DomainCategory.PIRACY_FMHY, repository.matchBlockedDomain("sub.fmhy.pages.dev"))
-        assertEquals(DomainCategory.PIRACY_FMHY, repository.matchBlockedDomain("fmhy.vercel.app"))
-        assertEquals(DomainCategory.PIRACY_FMHY, repository.matchBlockedDomain("watchmovies-free-hd.example"))
-
-        // Adult TLD & explicit sites
-        assertEquals(DomainCategory.ADULT_EXPLICIT, repository.matchBlockedDomain("randomsite.xxx"))
-        assertEquals(DomainCategory.ADULT_EXPLICIT, repository.matchBlockedDomain("pornhub.com"))
-
-        // Harmless domains allowed
-        assertNull(repository.matchBlockedDomain("wikipedia.org"))
-        assertNull(repository.matchBlockedDomain("developer.android.com"))
-
-        // Banking / UPI privacy exclusions
-        assertTrue(repository.isSensitiveExcludedPackage("com.google.android.apps.nbu.paisa.user"))
-        assertTrue(repository.isSensitiveExcludedPackage("com.phonepe.app"))
-        assertTrue(repository.isSensitiveExcludedPackage("com.example.mybank.upi"))
-        assertFalse(repository.isSensitiveExcludedPackage("com.google.android.youtube"))
-    }
-
-    @Test
-    fun supportsCustomVideoClientsAndSanitizedLocalIncidentLogs() = runTest {
-        repository.ensureSeededAndWarmCache()
-
-        // Verified built-in clients
-        assertTrue(repository.isMonitoredVideoClient("com.google.android.youtube"))
-        assertTrue(repository.isMonitoredVideoClient("org.schabi.newpipe"))
-        assertTrue(repository.isMonitoredVideoClient("com.github.libretube"))
-        assertTrue(repository.isMonitoredVideoClient("app.revanced.android.youtube"))
-
-        // User adds custom fork (e.g. YouTube Morphe build) without inventing package IDs
-        val added = repository.addOrUpdatePackageRule(
-            packageName = "org.custom.morphe.client",
-            displayName = "YouTube Morphe (User Build)",
-            ruleType = PackageRuleType.MONITORED_VIDEO_CLIENT,
-            note = "User added"
+        store.writeSession(
+            isActive = true,
+            sessionId = 42L,
+            blocklistId = 7L,
+            label = "Deep Work",
+            endWallTimeMs = 999_999L,
+            endElapsedRealtimeMs = 500_000L,
+            strictMode = true,
+            fullInternetBrowsingBlock = true,
+            allowedPackages = setOf("com.android.chrome", "com.example.notes"),
+            allowedWebPatterns = setOf("wikipedia.org", "youtube.com/@veritasium"),
+            customBlockedDomains = setOf("distracting.example"),
+            blockedWebCategories = setOf(WebsiteCategory.SOCIAL, WebsiteCategory.ADULT)
         )
-        assertTrue(added)
-        assertTrue(repository.isMonitoredVideoClient("org.custom.morphe.client"))
 
-        // Record sanitized incident log locally
-        repository.recordIncident(
-            EnforcementOutcome(
-                verdict = ClassificationVerdict.EXPLICIT,
-                category = ContentCategory.BLOCKED_OTT_STREAMING,
-                offendingPackage = "com.netflix.mediaclient",
-                triggeredLock = true,
-                steps = listOf(
-                    EnforcementStepResult(EnforcementActionStep.BLOCK_CONTENT, true, "Accessibility"),
-                    EnforcementStepResult(EnforcementActionStep.STOP_PLAYBACK, true, "AudioFocus"),
-                    EnforcementStepResult(EnforcementActionStep.CLOSE_OR_RESTRICT_APP, true, "HOME+kill"),
-                    EnforcementStepResult(EnforcementActionStep.LOCK_DEVICE, true, "lockNow")
-                ),
-                latencyMs = 14L
+        store.setThemeMode(ThemeMode.DARK)
+        store.setDndEnabled(true)
+        store.setDndMode(DndMode.ALARMS_ONLY)
+        store.setHideBlockedNotificationsEnabled(true)
+        store.setFilterUpdateFrequency(FilterUpdateFrequency.WEEKLY)
+
+        val expiry = store.grantTemporarySettingsUnlock(nowElapsedRealtimeMs = 100_000L)
+        assertEquals(100_000L + SettingsWaitStateMachine.TEMPORARY_UNLOCK_DURATION_MS, expiry)
+
+        val reloadedStore = FastBlockStateStore(context)
+        val snap = reloadedStore.readSnapshot()
+        assertTrue(snap.isActive)
+        assertEquals(42L, snap.sessionId)
+        assertEquals(7L, snap.blocklistId)
+        assertEquals("Deep Work", snap.label)
+        assertTrue(snap.strictMode)
+        assertTrue(snap.fullInternetBrowsingBlock)
+        assertTrue("com.example.notes" in snap.allowedPackages)
+        assertTrue("wikipedia.org" in snap.allowedWebPatterns)
+        assertTrue("distracting.example" in snap.customBlockedDomains)
+        assertEquals(setOf(WebsiteCategory.SOCIAL, WebsiteCategory.ADULT), snap.blockedWebCategories)
+        assertEquals(expiry, snap.settingsUnlockedUntilElapsedMs)
+        assertTrue(snap.enableDndDuringSession)
+        assertTrue(snap.hideBlockedNotifications)
+
+        assertEquals(ThemeMode.DARK, reloadedStore.getThemeMode())
+        assertEquals(DndMode.ALARMS_ONLY, reloadedStore.getDndMode())
+        assertEquals(FilterUpdateFrequency.WEEKLY, reloadedStore.getFilterUpdateFrequency())
+
+        reloadedStore.clearSession()
+        val cleared = reloadedStore.readSnapshot()
+        assertFalse(cleared.isActive)
+        assertEquals(0L, cleared.settingsUnlockedUntilElapsedMs)
+    }
+
+    @Test
+    fun roomDatabaseV3_crudForBlocklistsAllowedWebsitesAutoLearnedHashesAndSchedules() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, FreedomDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.freedomDao()
+
+            // 1. Reusable Blocklist Profile + Allowed Apps
+            val blocklistId = dao.insertBlocklist(
+                BlocklistProfileEntity(
+                    name = "Deep Study",
+                    fullInternetBrowsingBlock = true,
+                    blockedWebCategoriesCsv = WebsiteCategory.toCsv(
+                        setOf(WebsiteCategory.SOCIAL, WebsiteCategory.ADULT, WebsiteCategory.GAMBLING)
+                    )
+                )
             )
+            dao.upsertBlocklistAllowedApp(
+                BlocklistAllowedAppEntity(
+                    blocklistId = blocklistId,
+                    packageName = "com.example.anki",
+                    appLabel = "AnkiDroid"
+                )
+            )
+            val allowedApps = dao.getAllowedPackagesForBlocklist(blocklistId)
+            assertEquals(listOf("com.example.anki"), allowedApps)
+
+            // 2. Website Allowlist (URL Exceptions) + Custom Blocked Websites
+            dao.upsertAllowedWebsite(AllowedWebsiteEntity(pattern = "wikipedia.org", isPathRule = false))
+            dao.upsertAllowedWebsite(AllowedWebsiteEntity(pattern = "youtube.com/@3blue1brown", isPathRule = true))
+            val allowPatterns = dao.getAllowedWebsitePatterns().toSet()
+            assertEquals(setOf("wikipedia.org", "youtube.com/@3blue1brown"), allowPatterns)
+
+            dao.upsertCustomBlockedWebsite(CustomBlockedWebsiteEntity(domain = "distracting-site.com"))
+            assertEquals(listOf("distracting-site.com"), dao.getCustomBlockedDomains())
+
+            // 3. Hidden 64-bit Auto-Learned Domain Hashes
+            val hash64 = DomainBlockMatcher.fnv1a64("unknown-mirror.xyz")
+            dao.insertAutoLearnedHash(
+                AutoLearnedHashEntity(domainHash64 = hash64, categoryId = WebsiteCategory.ADULT.id)
+            )
+            val learned = dao.getAllAutoLearnedHashes()
+            assertEquals(1, learned.size)
+            assertEquals(hash64, learned.first().domainHash64)
+
+            // 4. Both Recurring and One-Time "Later" Schedules
+            val recurringId = dao.insertSchedule(
+                ScheduleEntity(
+                    name = "Weekday Work",
+                    blocklistId = blocklistId,
+                    isRecurring = true,
+                    daysMask = ScheduleCalculator.WEEKDAYS_MASK,
+                    startMinuteOfDay = 9 * 60,
+                    endMinuteOfDay = 17 * 60,
+                    strictMode = true,
+                    enabled = true
+                )
+            )
+            val laterId = dao.insertSchedule(
+                ScheduleEntity(
+                    name = "Tonight Exam Prep",
+                    blocklistId = blocklistId,
+                    isRecurring = false,
+                    oneTimeStartMs = 1_000_000L,
+                    oneTimeEndMs = 2_000_000L,
+                    strictMode = true,
+                    enabled = true
+                )
+            )
+            val enabled = dao.getEnabledSchedules()
+            assertEquals(2, enabled.size)
+            assertTrue(enabled.any { it.id == recurringId && it.isRecurring })
+            assertTrue(enabled.any { it.id == laterId && !it.isRecurring })
+
+            // Expired one-time schedule auto-disable
+            dao.disableExpiredOneTimeSchedules(nowMs = 2_500_000L)
+            val remainingEnabled = dao.getEnabledSchedules()
+            assertEquals(1, remainingEnabled.size)
+            assertEquals(recurringId, remainingEnabled.first().id)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun fastBlockStateStore_persistsScriptureSelectionAndResetsDailySadhanaOnNewDay() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = FastBlockStateStore(context)
+
+        // Default scripture filter is "all"
+        assertEquals("all", store.getSelectedScripturePrefix())
+
+        // Persist Srimad Bhagavatam and verify reload
+        store.setSelectedScripturePrefix("sb_")
+        assertEquals("sb_", FastBlockStateStore(context).getSelectedScripturePrefix())
+
+        // Persist Chaitanya Charitamrita and Sri Upadesamrita
+        store.setSelectedScripturePrefix("cc_")
+        assertEquals("cc_", FastBlockStateStore(context).getSelectedScripturePrefix())
+        store.setSelectedScripturePrefix("noi_")
+        assertEquals("noi_", FastBlockStateStore(context).getSelectedScripturePrefix())
+
+        // Daily Sadhana checklist: save checked & custom items on Day 1
+        val day1Items = listOf(
+            com.example.domain.DailySadhanaItem("japa", "Japa / Chanting", completed = true),
+            com.example.domain.DailySadhanaItem("reading", "Scripture Reading", completed = true),
+            com.example.domain.DailySadhanaItem("custom_1", "Mangala Arati", completed = false)
         )
-        val logs = repository.recentIncidentsFlow.first()
-        assertEquals(1, logs.size)
-        assertEquals("com.netflix.mediaclient", logs.first().offendingPackage)
-        assertTrue(logs.first().deviceLocked)
+        store.saveDailySadhanaItems("2026-335", day1Items)
+
+        val reloadedSameDay = FastBlockStateStore(context).getDailySadhanaItems("2026-335")
+        assertEquals(3, reloadedSameDay.size)
+        assertTrue(reloadedSameDay[0].completed)
+        assertTrue(reloadedSameDay[1].completed)
+        assertEquals("Mangala Arati", reloadedSameDay[2].title)
+        assertFalse(reloadedSameDay[2].completed)
+
+        // Next day ("2026-336") must keep custom titles but auto-reset all checkmarks to false!
+        val nextDayItems = FastBlockStateStore(context).getDailySadhanaItems("2026-336")
+        assertEquals(3, nextDayItems.size)
+        assertEquals("Mangala Arati", nextDayItems[2].title)
+        assertTrue("Expected all Sadhana items unchecked on new day", nextDayItems.none { it.completed })
+    }
+
+    @Test
+    fun guardPermissionStatus_requiresBothAccessibilitySettingAndLiveConnection() {
+        val enabledNotConnected = com.example.blocker.GuardPermissionStatus(
+            accessibilityEnabled = true,
+            accessibilityServiceConnected = false,
+            deviceAdminEnabled = false,
+            overlayGranted = true,
+            notificationListenerEnabled = false,
+            dndPolicyAccessGranted = false,
+            exactAlarmGranted = true,
+            notificationsGranted = true,
+            batteryOptimizationIgnored = true
+        )
+        assertFalse(enabledNotConnected.isCoreBlockingReady)
+
+        val enabledAndConnected = enabledNotConnected.copy(accessibilityServiceConnected = true)
+        assertTrue(enabledAndConnected.isCoreBlockingReady)
     }
 }
+

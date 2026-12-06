@@ -2,62 +2,53 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Internet is used only for optional verified blocklist/model updates; no VPN service is used -->
+    <!-- Used exclusively to download open-source categorized website filter list updates over HTTPS -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Real-time session monitoring, block alert notifications & background process termination -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
 
-    <!-- Least-privilege package visibility for supported browsers, video clients, and blocked OTT platforms -->
+    <!-- Automatic Do Not Disturb during focus sessions -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+
+    <!-- Exact schedule activation (Later & Recurring) & survival across reboots -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Optional overlay fallback & BAL exemption (TYPE_ACCESSIBILITY_OVERLAY is primary) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- Package visibility without QUERY_ALL_PACKAGES: discover launchable apps, launcher, dialer, browsers & IMEs -->
     <queries>
-        <!-- Verified YouTube and open-source video clients -->
-        <package android:name="com.google.android.youtube" />
-        <package android:name="org.schabi.newpipe" />
-        <package android:name="com.github.libretube" />
-        <package android:name="app.revanced.android.youtube" />
-        <!-- Browsers and Google Search -->
-        <package android:name="com.android.chrome" />
-        <package android:name="org.mozilla.firefox" />
-        <package android:name="com.brave.browser" />
-        <package android:name="com.microsoft.emmx" />
-        <package android:name="com.opera.browser" />
-        <package android:name="com.duckduckgo.mobile.android" />
-        <package android:name="com.sec.android.app.sbrowser" />
-        <package android:name="com.vivaldi.browser" />
-        <package android:name="com.google.android.googlequicksearchbox" />
-        <!-- Blocked OTT and movie streaming platforms -->
-        <package android:name="com.netflix.mediaclient" />
-        <package android:name="com.amazon.avod.thirdpartyclient" />
-        <package android:name="in.startv.hotstar" />
-        <package android:name="com.disney.disneyplus" />
-        <package android:name="com.hulu.plus" />
-        <package android:name="com.wbd.stream" />
-        <package android:name="com.graymatrix.did" />
-        <package android:name="com.sonyliv" />
-        <package android:name="com.mxtech.videoplayer.ad" />
-        <package android:name="com.jio.media.ondemand" />
-        <package android:name="com.crunchyroll.crunchyroid" />
-        <package android:name="com.apple.atve.androidtv.appletv" />
-        <package android:name="com.peacocktv.peacockandroid" />
-        <package android:name="com.cbs.ott" />
-        <!-- Intent queries to detect installed browsers & video players without QUERY_ALL_PACKAGES -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+        </intent>
+        <intent>
+            <action android:name="android.view.InputMethod" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="https" />
         </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:mimeType="video/*" />
-        </intent>
     </queries>
 
     <application
-        android:name=".GuardApplication"
-        android:allowBackup="false"
+        android:name=".FreedomApplication"
+        android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -78,11 +69,21 @@
             </intent-filter>
         </activity>
 
-        <!-- Accessibility Service for permitted visible UI, browser, search, and video inspection -->
-        <service
-            android:name=".service.GuardAccessibilityService"
+        <!-- Non-resizable so launching Block Shield / Settings Waiting Room forces exit from split-screen -->
+        <activity
+            android:name=".blocker.BlockOverlayActivity"
+            android:excludeFromRecents="true"
             android:exported="false"
-            android:label="@string/app_name"
+            android:launchMode="singleTask"
+            android:noHistory="true"
+            android:resizeableActivity="false"
+            android:taskAffinity=""
+            android:theme="@style/Theme.MyApplication" />
+
+        <service
+            android:name=".blocker.FreedomAccessibilityService"
+            android:exported="false"
+            android:label="@string/accessibility_service_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -92,46 +93,59 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- User-consented MediaProjection foreground service for adaptive on-device video frame scanning -->
+        <!-- Suppresses distracting notifications from blocked apps during active sessions -->
         <service
-            android:name=".service.ScreenCaptureMonitorService"
+            android:name=".blocker.FreedomNotificationListenerService"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection" />
-
-        <!-- Optional NotificationListenerService to access active MediaSession transport controls -->
-        <service
-            android:name=".service.GuardMediaNotificationListener"
-            android:exported="false"
-            android:label="@string/media_listener_label"
+            android:label="@string/notification_listener_label"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
 
-        <!-- Device Administrator Receiver for DevicePolicyManager.lockNow() and optional Device Owner support -->
+        <service
+            android:name=".blocker.FreedomMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Monitors active focus sessions, displays live countdown notification, manages DND state, enforces multi-window/PiP blocking, and relocks expired Settings windows." />
+        </service>
+
+        <!-- Optional user-enabled high-speed video burst sampler (2-3 FPS during borderline scenes only) -->
+        <service
+            android:name=".vision.MediaProjectionBurstService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
         <receiver
-            android:name=".service.GuardDeviceAdminReceiver"
+            android:name=".blocker.FreedomSystemReceiver"
+            android:directBootAware="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".blocker.FreedomDeviceAdminReceiver"
             android:description="@string/device_admin_description"
             android:exported="true"
-            android:label="@string/app_name"
+            android:label="@string/device_admin_label"
             android:permission="android.permission.BIND_DEVICE_ADMIN">
             <meta-data
                 android:name="android.app.device_admin"
                 android:resource="@xml/device_admin_policies" />
             <intent-filter>
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-                <action android:name="android.app.action.DEVICE_ADMIN_DISABLED" />
-            </intent-filter>
-        </receiver>
-
-        <!-- Boot and package-update recovery receiver -->
-        <receiver
-            android:name=".service.BootRecoveryReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

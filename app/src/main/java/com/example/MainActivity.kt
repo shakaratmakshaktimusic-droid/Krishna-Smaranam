@@ -1,54 +1,57 @@
 package com.example
 
-import android.Manifest
-import android.app.Activity
-import android.app.admin.DevicePolicyManager
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
-import android.media.projection.MediaProjectionManager
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Rule
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Rule
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,292 +61,373 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.ModelStage
-import com.example.service.GuardDeviceAdminReceiver
-import com.example.service.ScreenCaptureMonitorService
-import com.example.ui.AiEngineScreen
-import com.example.ui.DiagnosticsScreen
-import com.example.ui.GuardViewModel
-import com.example.ui.RulesScreen
-import com.example.ui.StatusScreen
-import com.example.ui.theme.AIContentGuardTheme
+import com.example.ui.FreedomViewModel
+import com.example.ui.screens.BlocklistsScreen
+import com.example.ui.screens.SessionsScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TodayScreen
+import com.example.ui.screens.YouTubeStudyManagerView
+import com.example.ui.theme.BackdropMood
 import com.example.ui.theme.ForestGlassBackdrop
+import com.example.ui.theme.FreedomGlass
+import com.example.ui.theme.FreedomMotion
+import com.example.ui.theme.FreedomTheme
+import com.example.ui.theme.rememberFreedomHaptics
 
-enum class GuardTab(
-    val titleRes: Int,
+private enum class FreedomTab(
+    val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val tag: String
 ) {
-    STATUS(R.string.tab_status, Icons.Filled.Shield, Icons.Outlined.Shield, "nav_tab_status"),
-    AI_ENGINE(R.string.tab_ai, Icons.Filled.Memory, Icons.Outlined.Memory, "nav_tab_ai"),
-    RULES(R.string.tab_rules, Icons.Filled.Rule, Icons.Outlined.Rule, "nav_tab_rules"),
-    DIAGNOSTICS(R.string.tab_diagnostics, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_tab_settings")
+    TODAY("Today", Icons.Rounded.WbSunny, Icons.Outlined.WbSunny, "nav_today"),
+    SESSIONS("Sessions", Icons.Rounded.Flag, Icons.Outlined.Flag, "nav_sessions"),
+    BLOCKLISTS("Blocklists", Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_blocklists"),
+    SETTINGS("Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
 }
+
+private val DockShape = RoundedCornerShape(26.dp)
+private val DockCapsuleShape = RoundedCornerShape(20.dp)
 
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: GuardViewModel by viewModels()
+    private val viewModel: FreedomViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            AIContentGuardTheme {
-                GuardAppShell(viewModel = viewModel)
+            val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+            FreedomTheme(themeMode = themeMode) {
+                FreedomAppRoot(viewModel = viewModel)
             }
         }
     }
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshSystemState()
+        viewModel.refreshPermissions()
+        viewModel.refreshDailyVerseIfNeeded()
+        viewModel.refreshDailySadhanaIfNewDay()
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GuardAppShell(viewModel: GuardViewModel) {
-    val context = LocalContext.current
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var currentTab by rememberSaveable { mutableStateOf(GuardTab.STATUS) }
-    var pendingModelImportStage by rememberSaveable { mutableStateOf(ModelStage.STAGE1_FAST_VISUAL.name) }
+private fun FreedomAppRoot(viewModel: FreedomViewModel) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var currentTab by rememberSaveable { mutableStateOf(FreedomTab.TODAY) }
+    var openBlockingSettingsDirectly by remember { mutableStateOf(false) }
+    var showContentProtection by rememberSaveable { mutableStateOf(false) }
 
-    // Return to Status tab on back press from secondary tabs
-    BackHandler(enabled = currentTab != GuardTab.STATUS) {
-        currentTab = GuardTab.STATUS
-    }
-
-    LaunchedEffect(state.statusBannerMessage) {
-        val msg = state.statusBannerMessage
-        if (!msg.isNullOrBlank()) {
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect { msg ->
             snackbarHostState.showSnackbar(msg)
-            viewModel.clearBanner()
         }
     }
 
-    // Real Android permission and consent launchers (zero secret bypassing)
-    val notificationPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) {
-        viewModel.refreshSystemState()
+    val mood = when {
+        uiState.isStrictModeActive -> BackdropMood.LOCKED
+        uiState.isSessionActive -> BackdropMood.ACTIVE
+        else -> BackdropMood.CALM
     }
 
-    val deviceAdminLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) {
-        viewModel.refreshSystemState()
-    }
-
-    val mediaProjectionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
-            ScreenCaptureMonitorService.start(context, result.resultCode, data)
-        }
-        viewModel.refreshSystemState()
-    }
-
-    val modelFilePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            val stage = runCatching { ModelStage.valueOf(pendingModelImportStage) }
-                .getOrDefault(ModelStage.STAGE1_FAST_VISUAL)
-            viewModel.importLocalLiteRtModel(stage, uri)
-        }
-    }
-
-    // Zero-permission Android Photo Picker for on-device image inspection self-test
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.runOnDeviceImageSelfTest(uri)
-        }
-    }
-
-    val openAccessibility: () -> Unit = {
-        runCatching {
-            context.startActivity(
-                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }
-    }
-
-    val requestDeviceAdmin: () -> Unit = {
-        val adminComponent = ComponentName(context, GuardDeviceAdminReceiver::class.java)
-        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
-            putExtra(
-                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                context.getString(R.string.device_admin_description)
-            )
-        }
-        deviceAdminLauncher.launch(intent)
-    }
-
-    val requestNotifications: () -> Unit = {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            viewModel.refreshSystemState()
-        }
-    }
-
-    val openMediaListenerSettings: () -> Unit = {
-        runCatching {
-            context.startActivity(
-                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }
-    }
-
-    val toggleScreenCapture: (Boolean) -> Unit = { enable ->
-        if (enable) {
-            val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-            val captureIntent = mgr?.createScreenCaptureIntent()
-            if (captureIntent != null) {
-                mediaProjectionLauncher.launch(captureIntent)
-            }
-        } else {
-            ScreenCaptureMonitorService.stop(context)
-        }
-    }
-
-    ForestGlassBackdrop {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavRail = maxWidth >= 600.dp
-
+    ForestGlassBackdrop(mood = mood) {
         Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        titleContentColor = MaterialTheme.colorScheme.onSurface
-                    )
-                )
-            },
             bottomBar = {
-                if (!useNavRail) {
-                    NavigationBar {
-                        GuardTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.titleRes)
-                                    )
-                                },
-                                label = { Text(stringResource(tab.titleRes)) },
-                                modifier = Modifier.testTag(tab.tag)
-                            )
-                        }
-                    }
+                if (!showContentProtection) {
+                    FreedomBottomNavBar(
+                        currentTab = currentTab,
+                        onSelectTab = { currentTab = it }
+                    )
                 }
             }
         ) { innerPadding ->
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
                     .padding(innerPadding)
             ) {
-                if (useNavRail) {
-                    NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                        GuardTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.titleRes)
-                                    )
-                                },
-                                label = { Text(stringResource(tab.titleRes)) },
-                                modifier = Modifier.testTag(tab.tag)
-                            )
+                if (showContentProtection) {
+                    YouTubeStudyManagerView(
+                        uiState = uiState,
+                        channelLookupFlow = viewModel.channelLookupState,
+                        subscriptionSyncFlow = viewModel.subscriptionSyncState,
+                        onToggleStudyMode = { viewModel.setYouTubeStudyModeEnabled(it) },
+                        onToggleAllowShorts = { viewModel.setYouTubeAllowShorts(it) },
+                        onToggleAllowLive = { viewModel.setYouTubeAllowLive(it) },
+                        onToggleAutoSyncSubscriptions = { viewModel.setYouTubeAutoSyncSubscriptions(it) },
+                        onStartGuidedSubscriptionScan = { viewModel.startGuidedSubscriptionScan() },
+                        onStopGuidedSubscriptionScan = { viewModel.stopGuidedSubscriptionScan() },
+                        onImportSubscriptionsCsv = { viewModel.importSubscriptionsCsvFromUri(it) },
+                        onSaveApiKey = { viewModel.saveYouTubeDataApiKey(it) },
+                        onLookupChannel = { viewModel.lookupYouTubeChannel(it) },
+                        onVerifyManualChannelId = { viewModel.verifyManualYouTubeChannelId(it) },
+                        onSelectSearchCandidate = { viewModel.selectSearchCandidateForConfirmation(it) },
+                        onConfirmApproveChannel = { viewModel.confirmApproveYouTubeChannel(it) },
+                        onRemoveApprovedChannel = { viewModel.removeApprovedYouTubeChannel(it) },
+                        onResetLookup = { viewModel.resetChannelLookup() },
+                        onBack = {
+                            viewModel.resetChannelLookup()
+                            showContentProtection = false
                         }
+                    )
+                } else {
+                // Smooth, critically-damped directional tab transitions (zero rubbery bounce)
+                AnimatedContent(
+                    targetState = currentTab,
+                    transitionSpec = {
+                        val movingRight = targetState.ordinal >= initialState.ordinal
+                        val enterOffset: (Int) -> Int = { fullWidth ->
+                            if (movingRight) fullWidth / 14 else -fullWidth / 14
+                        }
+                        val exitOffset: (Int) -> Int = { fullWidth ->
+                            if (movingRight) -fullWidth / 18 else fullWidth / 18
+                        }
+                        (slideInHorizontally(
+                            animationSpec = FreedomMotion.SlideOffsetSpec,
+                            initialOffsetX = enterOffset
+                        ) + fadeIn(animationSpec = FreedomMotion.FastFadeIn)) togetherWith (slideOutHorizontally(
+                            animationSpec = FreedomMotion.SlideOffsetSpec,
+                            targetOffsetX = exitOffset
+                        ) + fadeOut(animationSpec = FreedomMotion.FastFadeOut))
+                    },
+                    label = "freedom_main_tabs"
+                ) { tab ->
+                    when (tab) {
+                        FreedomTab.TODAY -> TodayScreen(
+                            uiState = uiState,
+                            remainingMillisFlow = viewModel.remainingMillis,
+                            dailyOfferingFlow = viewModel.dailyOfferingText,
+                            currentVerseFlow = viewModel.currentVerse,
+                            selectedScriptureFlow = viewModel.selectedScripture,
+                            isFetchingVerseFlow = viewModel.isFetchingVerse,
+                            dailySadhanaFlow = viewModel.dailySadhanaItems,
+                            onUpdateDailyOffering = { viewModel.updateDailyOffering(it) },
+                            onNextVerse = { viewModel.nextDevotionalVerse() },
+                            onSelectScripture = { viewModel.selectScripture(it) },
+                            onToggleSadhana = { viewModel.toggleSadhanaItem(it) },
+                            onAddSadhana = { viewModel.addSadhanaItem(it) },
+                            onRemoveSadhana = { viewModel.removeSadhanaItem(it) },
+                            onStartSessionClick = { currentTab = FreedomTab.SESSIONS },
+                            onOpenBlocklists = { currentTab = FreedomTab.BLOCKLISTS },
+                            onStopSession = { viewModel.stopActiveSession() },
+                            onExtendSession = { viewModel.extendActiveSession(it) },
+                            onToggleSchedule = { sched, enabled -> viewModel.toggleSchedule(sched, enabled) },
+                            onOpenSettingsPermissions = {
+                                openBlockingSettingsDirectly = true
+                                currentTab = FreedomTab.SETTINGS
+                            },
+                            onOpenContentProtection = { showContentProtection = true }
+                        )
+
+                        FreedomTab.SESSIONS -> SessionsScreen(
+                            uiState = uiState,
+                            onStartSessionNow = { label, blocklistId, minutes, strict ->
+                                viewModel.startSessionNow(label, blocklistId, minutes, strict)
+                                currentTab = FreedomTab.TODAY
+                            },
+                            onScheduleLater = { name, blocklistId, startMs, endMs, strict ->
+                                viewModel.scheduleSessionLater(name, blocklistId, startMs, endMs, strict)
+                            },
+                            onSaveRecurring = { viewModel.saveRecurringSchedule(it) },
+                            onToggleSchedule = { sched, enabled -> viewModel.toggleSchedule(sched, enabled) },
+                            onDeleteSchedule = { viewModel.deleteSchedule(it) },
+                            onNavigateToBlocklists = { currentTab = FreedomTab.BLOCKLISTS }
+                        )
+
+                        FreedomTab.BLOCKLISTS -> BlocklistsScreen(
+                            uiState = uiState,
+                            onSaveBlocklist = { id, name, fullBrowsing, cats, apps, onSuccess ->
+                                viewModel.saveBlocklistProfile(id, name, fullBrowsing, cats, apps, onSuccess)
+                            },
+                            onDeleteBlocklist = { viewModel.deleteBlocklistProfile(it) },
+                            onAddAllowedWebsite = { viewModel.addAllowedWebsite(it) },
+                            onRemoveAllowedWebsite = { viewModel.removeAllowedWebsite(it) },
+                            onAddCustomBlockedWebsite = { viewModel.addCustomBlockedWebsite(it) },
+                            onRemoveCustomBlockedWebsite = { viewModel.removeCustomBlockedWebsite(it) },
+                            onOpenContentProtection = { showContentProtection = true }
+                        )
+
+                        FreedomTab.SETTINGS -> SettingsScreen(
+                            uiState = uiState,
+                            permissionChecker = viewModel.permissionChecker,
+                            visualStatsFlow = viewModel.visualRuntimeStats,
+                            mediaProjectionBurstActiveFlow = viewModel.mediaProjectionBurstActive,
+                            openBlockingDirectly = openBlockingSettingsDirectly,
+                            onConsumeOpenBlockingDirectly = { openBlockingSettingsDirectly = false },
+                            onRefreshPermissions = { viewModel.refreshPermissions() },
+                            onSetThemeMode = { viewModel.setThemeMode(it) },
+                            onSetLockedModeDefault = { viewModel.setLockedModeDefault(it) },
+                            onSetDndEnabled = { viewModel.setDndEnabled(it) },
+                            onSetDndMode = { viewModel.setDndMode(it) },
+                            onSetHideNotifications = { viewModel.setHideBlockedNotifications(it) },
+                            onSetStrictRomanticKissing = { viewModel.setStrictRomanticKissingEnabled(it) },
+                            onSetAutoDetectUnknownSites = { viewModel.setAutoDetectUnknownSites(it) },
+                            onSetFilterFrequency = { viewModel.setFilterUpdateFrequency(it) },
+                            onUpdateFiltersNow = { viewModel.updateFilterListsNow() }
+                        )
                     }
                 }
+                }
+            }
+        }
+    }
+}
 
+/**
+ * Floating frosted glass bottom dock with GPU-translated sliding active capsule
+ * (zero layout invalidations during tab switches).
+ */
+@Composable
+private fun FreedomBottomNavBar(
+    currentTab: FreedomTab,
+    onSelectTab: (FreedomTab) -> Unit
+) {
+    val g = FreedomGlass.colors
+    val haptics = rememberFreedomHaptics()
+    val tabs = FreedomTab.entries
+    val selectedIdx = currentTab.ordinal
+    val density = LocalDensity.current
+
+    val rimBorder = remember(g.isDark, g.glassBorder) {
+        BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    if (g.isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.96f),
+                    g.glassBorder
+                )
+            )
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Surface(
+            shape = DockShape,
+            color = g.navSurface,
+            shadowElevation = if (g.isDark) 4.dp else 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(66.dp)
+                .clip(DockShape)
+                .border(rimBorder, DockShape)
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(5.dp)
+            ) {
+                val tabWidth = maxWidth / tabs.size
+                val tabWidthPx = with(density) { tabWidth.toPx() }
+                val animatedIndex by animateFloatAsState(
+                    targetValue = selectedIdx.toFloat(),
+                    animationSpec = FreedomMotion.CrispFloatSpec,
+                    label = "dock_active_capsule"
+                )
+
+                // GPU-only sliding Vrindavan golden-twilight capsule under the active tab
                 Box(
+                    modifier = Modifier
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            translationX = animatedIndex * tabWidthPx
+                        }
+                        .clip(DockCapsuleShape)
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    g.devotionalGold.copy(alpha = if (g.isDark) 0.28f else 0.16f),
+                                    g.lotusRose.copy(alpha = if (g.isDark) 0.16f else 0.10f)
+                                )
+                            )
+                        )
+                        .border(
+                            1.dp,
+                            g.devotionalGold.copy(alpha = if (g.isDark) 0.36f else 0.26f),
+                            DockCapsuleShape
+                        )
+                )
+
+                Row(
                     modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 840.dp)
-                    ) {
-                        when (currentTab) {
-                            GuardTab.STATUS -> StatusScreen(
-                                state = state,
-                                onToggleProtection = viewModel::setProtectionEnabled,
-                                onOpenAccessibilitySettings = openAccessibility,
-                                onRequestDeviceAdmin = requestDeviceAdmin,
-                                onRequestNotificationPermission = requestNotifications,
-                                onOpenMediaListenerSettings = openMediaListenerSettings,
-                                onToggleScreenCapture = toggleScreenCapture,
-                                onTestRealDeviceLock = viewModel::triggerExplicitLockSelfTest,
-                                onRefreshPermissions = viewModel::refreshSystemState
-                            )
-                            GuardTab.AI_ENGINE -> AiEngineScreen(
-                                state = state,
-                                onImportModel = { stage ->
-                                    pendingModelImportStage = stage.name
-                                    modelFilePickerLauncher.launch(arrayOf("*/*"))
-                                },
-                                onRunTextSelfTest = viewModel::runTextAndUrlSelfTest,
-                                onPickImageSelfTest = {
-                                    photoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
+                    tabs.forEach { tab ->
+                        val selected = tab == currentTab
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.08f else 1f,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "dock_icon_scale"
+                        )
+                        val contentColor by animateColorAsState(
+                            targetValue = if (selected) g.primaryAccent else g.textSecondary,
+                            animationSpec = tween(durationMillis = 150),
+                            label = "dock_tint"
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(DockCapsuleShape)
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null
+                                ) {
+                                    if (!selected) {
+                                        haptics.tap()
+                                        onSelectTab(tab)
+                                    }
                                 }
+                                .testTag(tab.tag),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = contentColor,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
                             )
-                            GuardTab.RULES -> RulesScreen(
-                                state = state,
-                                onAddDomain = viewModel::addCustomDomain,
-                                onToggleDomain = viewModel::toggleDomain,
-                                onDeleteDomain = viewModel::deleteCustomDomain,
-                                onAddPackageRule = viewModel::addCustomPackageRule,
-                                onTogglePackageRule = viewModel::togglePackageRule,
-                                onDeletePackageRule = viewModel::deleteCustomPackageRule,
-                                onVerifyBlocklistsNow = viewModel::runLocalIntegrityVerification
-                            )
-                            GuardTab.DIAGNOSTICS -> DiagnosticsScreen(
-                                state = state,
-                                onUpdateLockPolicies = viewModel::updateLockPolicies,
-                                onUpdateStrictFailClosed = viewModel::setStrictFailClosed,
-                                onUpdatePlatformRules = viewModel::updatePlatformRules,
-                                onSelectPerformanceProfile = viewModel::setPerformanceProfile,
-                                onClearIncidentLogs = viewModel::clearIncidentLogs
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = contentColor
                             )
                         }
                     }
                 }
             }
-        }
         }
     }
 }
