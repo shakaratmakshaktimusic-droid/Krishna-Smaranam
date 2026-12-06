@@ -7,7 +7,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
-import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -67,7 +66,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ModelStage
 import com.example.service.GuardDeviceAdminReceiver
-import com.example.service.LocalDnsVpnService
 import com.example.service.ScreenCaptureMonitorService
 import com.example.ui.AiEngineScreen
 import com.example.ui.DiagnosticsScreen
@@ -143,15 +141,6 @@ fun GuardAppShell(viewModel: GuardViewModel) {
         viewModel.refreshSystemState()
     }
 
-    val vpnConsentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            LocalDnsVpnService.start(context)
-        }
-        viewModel.refreshSystemState()
-    }
-
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -214,19 +203,6 @@ fun GuardAppShell(viewModel: GuardViewModel) {
             context.startActivity(
                 Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
-        }
-    }
-
-    val toggleVpn: (Boolean) -> Unit = { enable ->
-        if (enable) {
-            val prepareIntent = VpnService.prepare(context)
-            if (prepareIntent != null) {
-                vpnConsentLauncher.launch(prepareIntent)
-            } else {
-                LocalDnsVpnService.start(context)
-            }
-        } else {
-            LocalDnsVpnService.stop(context)
         }
     }
 
@@ -326,7 +302,6 @@ fun GuardAppShell(viewModel: GuardViewModel) {
                                 onRequestDeviceAdmin = requestDeviceAdmin,
                                 onRequestNotificationPermission = requestNotifications,
                                 onOpenMediaListenerSettings = openMediaListenerSettings,
-                                onToggleLocalDnsVpn = toggleVpn,
                                 onToggleScreenCapture = toggleScreenCapture,
                                 onTestRealDeviceLock = viewModel::triggerExplicitLockSelfTest,
                                 onRefreshPermissions = viewModel::refreshSystemState
