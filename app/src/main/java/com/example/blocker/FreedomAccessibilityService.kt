@@ -525,7 +525,9 @@ class FreedomAccessibilityService : AccessibilityService() {
             windows = observedWindows,
             snapshot = snapshot,
             domainIndex = container.domainIndex,
-            ownPackageName = packageName,
+            // Compare against Smaranam's installed package ID, not the foreground target.
+            // Passing `pkg` here makes every target look like our own app and disables visual AI.
+            ownPackageName = applicationContext.packageName,
             dynamicExemptPackages = dynamicExempt,
             nowWallMs = nowWall,
             nowElapsedRealtimeMs = nowElapsed
