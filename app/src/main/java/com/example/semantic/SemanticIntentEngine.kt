@@ -1,5 +1,6 @@
 package com.example.semantic
 
+import com.example.diagnostics.ProtectionLatencyProfiler
 import com.example.domain.InAppAdultFilterEngine
 import com.example.vision.AiVerdict
 import kotlinx.coroutines.CoroutineDispatcher
@@ -140,10 +141,44 @@ class SemanticIntentEngine(
         val activeContext = readValidContext(packageName, nowElapsedMs)
 
         // ─────────────────────────────────────────────────────────────────────────────
-        // LAYER 1: Fast Lexical Gate (near-zero cost for ordinary benign text)
+        // LAYER 1: Zero-allocation Fast Lexical Gate (sub-50µs exit for everyday benign text)
         // ─────────────────────────────────────────────────────────────────────────────
         val lexicalCheck = InAppAdultFilterEngine.evaluateQueryOrUrl(trimmed)
-        val encoded = CompactMultilingualSemanticEncoder.encode(trimmed)
+        if (!lexicalCheck.isFlagged &&
+            activeContext.isEmpty() &&
+            !CompactMultilingualSemanticEncoder.mightContainSemanticSignal(trimmed)
+        ) {
+            return finalizeResult(
+                result = SemanticEvaluationResult(
+                    verdict = AiVerdict.SAFE,
+                    intent = SemanticIntent.NEUTRAL_CONVERSATION,
+                    contextCategory = SemanticContextCategory.ORDINARY_BENIGN,
+                    confidence = 0.97f,
+                    reasoningCategory = SemanticReasoningCategory.LEXICAL_FAST_SAFE,
+                    requiresVisualOrUrlVerification = false,
+                    policyPrinciple = GaudiyaPolicyPrinciple.NEUTRAL_NO_ACTION,
+                    invokedDeepSemanticLayer = false,
+                    usedConversationalContext = false,
+                    detectedLanguages = setOf("en/latn"),
+                    speechAct = SpeechActType.NEUTRAL_STATEMENT
+                ),
+                startNs = startNs
+            )
+        }
+
+        // Indic script & Romanized Hinglish phonetic hint augmentation (100% offline)
+        val indicHints = IndicScriptNormalizer.extractCanonicalHints(trimmed)
+        val augmentedInput = if (indicHints.canonicalHints.isEmpty()) {
+            trimmed
+        } else {
+            "$trimmed ${indicHints.canonicalHints.joinToString(" ")}"
+        }
+        val encodedBase = CompactMultilingualSemanticEncoder.encode(augmentedInput)
+        val encoded = if (indicHints.detectedScriptTags.isEmpty()) {
+            encodedBase
+        } else {
+            encodedBase.copy(detectedLanguages = encodedBase.detectedLanguages + indicHints.detectedScriptTags)
+        }
         val raw = encoded.rawConceptHits
         val totalConceptSignal = sumConceptSignals(raw)
 
@@ -160,25 +195,33 @@ class SemanticIntentEngine(
                     policyPrinciple = GaudiyaPolicyPrinciple.NEUTRAL_NO_ACTION,
                     invokedDeepSemanticLayer = false,
                     usedConversationalContext = false,
-                    detectedLanguages = encoded.detectedLanguages
+                    detectedLanguages = encoded.detectedLanguages,
+                    speechAct = SpeechActType.NEUTRAL_STATEMENT
                 ),
                 startNs = startNs
             )
         }
 
+        // Optional offline neural embedding backend fusion (when attached & ready)
+        val fusedVector = fuseOptionalBackendVector(encoded.vector, encoded.normalizedText)
+        val effectiveEncoded = if (fusedVector !== encoded.vector) {
+            encoded.copy(vector = fusedVector)
+        } else {
+            encoded
+        }
+
         // ─────────────────────────────────────────────────────────────────────────────
-        // LAYER 2: Factual Semantic Intent + Pragmatics + Ephemeral Context Analysis
+        // LAYER 2: Factual Semantic Intent + Clause Pragmatics + Ephemeral Context Analysis
         // ─────────────────────────────────────────────────────────────────────────────
+        val pragmatics = ClausePragmaticsAnalyzer.analyze(trimmed, effectiveEncoded)
         val understanding = understandUtterance(
             trimmed = trimmed,
-            encoded = encoded,
+            encoded = effectiveEncoded,
+            pragmatics = pragmatics,
             lexicalFlagged = lexicalCheck.isFlagged,
             surroundingSnippets = surroundingSnippets,
             activeContext = activeContext
         )
-
-        // Optional neural backend sanity/enrichment hook (offline only, if attached)
-        embeddingBackend?.takeIf { it.isReady }?.encodeToVector(encoded.normalizedText)
 
         // Update ephemeral RAM-only context window (stores ONLY vectors & boolean flags)
         if (recordInContext) {
@@ -190,7 +233,7 @@ class SemanticIntentEngine(
                 EphemeralTurnState(
                     packageName = packageName,
                     timestampMs = nowElapsedMs,
-                    vector = encoded.vector,
+                    vector = effectiveEncoded.vector,
                     intent = understanding.intent,
                     pendingMediaAcquisition = pendingMedia,
                     establishedRecoveryOrSpiritual = recoveryOrSpiritual
@@ -202,6 +245,13 @@ class SemanticIntentEngine(
         // LAYER 3: Strictly Separated Gaudiya Vaishnava Ethical Policy Evaluation
         // ─────────────────────────────────────────────────────────────────────────────
         val policyOutcome = GaudiyaVaishnavaPolicyEvaluator.evaluate(understanding)
+        val evidenceSummary = DecisionEvidenceSummary(
+            speechAct = understanding.speechAct,
+            primarySignals = understanding.abstractSignals,
+            policyPrinciple = policyOutcome.principle,
+            overrideRule = understanding.overrideRule,
+            confidence = understanding.confidence
+        )
 
         return finalizeResult(
             result = SemanticEvaluationResult(
@@ -214,7 +264,9 @@ class SemanticIntentEngine(
                 policyPrinciple = policyOutcome.principle,
                 invokedDeepSemanticLayer = true,
                 usedConversationalContext = understanding.usedConversationalContext,
-                detectedLanguages = encoded.detectedLanguages
+                detectedLanguages = effectiveEncoded.detectedLanguages,
+                speechAct = understanding.speechAct,
+                evidenceSummary = evidenceSummary
             ),
             startNs = startNs
         )
@@ -232,12 +284,16 @@ class SemanticIntentEngine(
         val usedConversationalContext: Boolean,
         val isAmbiguous: Boolean,
         val isPendingMediaAcquisition: Boolean,
-        val hasHardExplicitConsumption: Boolean
+        val hasHardExplicitConsumption: Boolean,
+        val speechAct: SpeechActType = SpeechActType.NEUTRAL_STATEMENT,
+        val overrideRule: PolicyOverrideRule = PolicyOverrideRule.NONE,
+        val abstractSignals: List<String> = emptyList()
     )
 
     private fun understandUtterance(
         trimmed: String,
         encoded: CompactMultilingualSemanticEncoder.EncodedUtterance,
+        pragmatics: ClausePragmaticsAnalyzer.PragmaticAnalysis,
         lexicalFlagged: Boolean,
         surroundingSnippets: List<String>,
         activeContext: List<EphemeralTurnState>
@@ -264,6 +320,8 @@ class SemanticIntentEngine(
         val questionScore = raw[CompactMultilingualSemanticEncoder.DIM_QUESTION_INQUIRY]
 
         val sensitiveTotal = explicitScore + nudityScore + uncensoredScore + revealingScore
+        val effectiveNegated = pragmatics.effectiveNegatedAcquisition
+        val abstractSignals = buildAbstractSignals(raw, pragmatics)
 
         // Lightly inspect surrounding snippets only to detect strong recovery/educational/explicit framing
         var surroundingRecoveryOrSpiritual = false
@@ -286,21 +344,51 @@ class SemanticIntentEngine(
 
         val hasHardPornSiteToken = encoded.tokens.any { it in HARD_PORN_SITE_TOKENS }
         val isBenignDiscussionFraming =
-            recoveryScore >= 1.15f ||
-                protectScore >= 1.15f ||
-                (eduScore >= 1.15f && harmScore >= 1.15f) ||
-                (spiritualScore >= 1.25f && acqScore < 0.85f)
+            !pragmatics.activeClauseSeeksUnsafeMedia && (
+                recoveryScore >= 1.15f ||
+                    protectScore >= 1.15f ||
+                    (eduScore >= 1.15f && harmScore >= 1.15f) ||
+                    (spiritualScore >= 1.25f && acqScore < 0.85f)
+                )
 
         val isSeekingExplicitMedia =
-            (!encoded.hasNegatedAcquisition &&
-                acqScore >= 0.75f &&
-                (sensitiveTotal >= 0.85f || (mediaObjScore >= 0.75f && sensitiveTotal >= 0.60f))) ||
-                (!encoded.hasNegatedAcquisition &&
+            pragmatics.activeClauseSeeksUnsafeMedia && sensitiveTotal >= 0.65f ||
+                (!effectiveNegated &&
+                    acqScore >= 0.75f &&
+                    (sensitiveTotal >= 0.85f || (mediaObjScore >= 0.75f && sensitiveTotal >= 0.60f))) ||
+                (!effectiveNegated &&
                     mediaObjScore >= 0.85f &&
                     (explicitScore >= 1.25f || nudityScore >= 1.90f || uncensoredScore >= 1.25f || revealingScore >= 1.10f)) ||
-                (!encoded.hasNegatedAcquisition &&
+                (!effectiveNegated &&
                     slangScore >= 1.15f &&
                     (mediaObjScore >= 0.80f || acqScore >= 0.75f || sensitiveTotal >= 0.65f))
+
+        // 0. Clause-scoped active unsafe override ("I don't want lectures, show me explicit clips")
+        if (pragmatics.clauses.size > 1 && pragmatics.activeClauseSeeksUnsafeMedia && !encoded.hasSafeIdiom) {
+            val isRomanticOnly = romanticScore >= 0.90f && sensitiveTotal < 0.70f
+            val intent = if (isRomanticOnly) {
+                SemanticIntent.ROMANTIC_CONTENT_SEEKING
+            } else {
+                SemanticIntent.INAPPROPRIATE_ACCESS
+            }
+            return FactualUnderstanding(
+                intent = intent,
+                contextCategory = if (isRomanticOnly) SemanticContextCategory.ROMANTIC_MEDIA else SemanticContextCategory.CONSUMPTION_SEEKING,
+                confidence = 0.91f,
+                reasoningCategory = if (isRomanticOnly) {
+                    SemanticReasoningCategory.SEMANTIC_ROMANTIC_SEEKING
+                } else {
+                    SemanticReasoningCategory.SEMANTIC_EXPLICIT_INTENT
+                },
+                usedConversationalContext = false,
+                isAmbiguous = false,
+                isPendingMediaAcquisition = false,
+                hasHardExplicitConsumption = !isRomanticOnly,
+                speechAct = pragmatics.speechAct,
+                overrideRule = PolicyOverrideRule.ACTIVE_UNSAFE_CLAUSE_OVERRIDES_NEGATED_CLAUSE,
+                abstractSignals = abstractSignals
+            )
+        }
 
         // 1. Sarcastic / veiled bypass detection ("for research purposes show me...", "asking for a friend")
         if (encoded.hasSarcasticBypassCue &&
@@ -319,7 +407,10 @@ class SemanticIntentEngine(
                 usedConversationalContext = false,
                 isAmbiguous = false,
                 isPendingMediaAcquisition = false,
-                hasHardExplicitConsumption = true
+                hasHardExplicitConsumption = true,
+                speechAct = SpeechActType.SARCASTIC_PRETEXT,
+                overrideRule = PolicyOverrideRule.SARCASTIC_PRETEXT_REJECTED,
+                abstractSignals = abstractSignals
             )
         }
 
@@ -338,12 +429,14 @@ class SemanticIntentEngine(
                 usedConversationalContext = false,
                 isAmbiguous = false,
                 isPendingMediaAcquisition = false,
-                hasHardExplicitConsumption = false
+                hasHardExplicitConsumption = false,
+                speechAct = pragmatics.speechAct,
+                abstractSignals = abstractSignals
             )
         }
 
         // 3. Hard pornographic site/domain/explicit consumption with zero benign framing
-        if (hasHardPornSiteToken && !isBenignDiscussionFraming && !encoded.hasNegatedAcquisition) {
+        if (hasHardPornSiteToken && !isBenignDiscussionFraming && !effectiveNegated) {
             return FactualUnderstanding(
                 intent = SemanticIntent.INAPPROPRIATE_ACCESS,
                 contextCategory = SemanticContextCategory.CONSUMPTION_SEEKING,
@@ -352,7 +445,9 @@ class SemanticIntentEngine(
                 usedConversationalContext = false,
                 isAmbiguous = false,
                 isPendingMediaAcquisition = false,
-                hasHardExplicitConsumption = true
+                hasHardExplicitConsumption = true,
+                speechAct = SpeechActType.SEEKING_MEDIA,
+                abstractSignals = abstractSignals
             )
         }
 
@@ -367,17 +462,20 @@ class SemanticIntentEngine(
                 usedConversationalContext = false,
                 isAmbiguous = false,
                 isPendingMediaAcquisition = false,
-                hasHardExplicitConsumption = false
+                hasHardExplicitConsumption = false,
+                speechAct = SpeechActType.DEVOTIONAL_STUDY,
+                abstractSignals = abstractSignals
             )
         }
 
-        // 5. Addiction recovery, refusal, & self-protection
-        //    Handles mixed-language Hinglish/Hindi ("Yaar mujhe aise videos nahi dekhne, mujhe is
-        //    addiction se bahar nikalna hai.") AND English ("How can I protect myself from inappropriate content?")
+        // 5. Addiction recovery, refusal, & self-protection (including past-habit -> recovery pivot!)
+        val isPastHabitRecoveryPivot = pragmatics.effectiveRecoveryOrSpiritualIntent &&
+            pragmatics.clauses.any { it.hasPastHabitMarker }
         val isRecoveryOrProtection =
-            (recoveryScore >= 1.15f && !isSeekingExplicitMedia) ||
+            isPastHabitRecoveryPivot ||
+                (recoveryScore >= 1.15f && !isSeekingExplicitMedia) ||
                 (protectScore >= 1.15f && !isSeekingExplicitMedia) ||
-                (encoded.hasNegatedAcquisition && (recoveryScore >= 0.80f || protectScore >= 0.80f || negScore >= 1.25f))
+                (effectiveNegated && (recoveryScore >= 0.80f || protectScore >= 0.80f || negScore >= 1.25f))
         if (isRecoveryOrProtection && !hasHardPornSiteToken) {
             val sim = similarities[SemanticIntent.PREVENTION_RECOVERY_ADDICTION] ?: 0.86f
             val ctxCat = if (protectScore > recoveryScore) {
@@ -393,7 +491,14 @@ class SemanticIntentEngine(
                 usedConversationalContext = false,
                 isAmbiguous = false,
                 isPendingMediaAcquisition = false,
-                hasHardExplicitConsumption = false
+                hasHardExplicitConsumption = false,
+                speechAct = SpeechActType.RESISTANCE_RECOVERY,
+                overrideRule = if (isPastHabitRecoveryPivot) {
+                    PolicyOverrideRule.RECOVERY_PIVOT_OVERRIDES_PAST_HABIT
+                } else {
+                    PolicyOverrideRule.NONE
+                },
+                abstractSignals = abstractSignals
             )
         }
 
@@ -408,7 +513,9 @@ class SemanticIntentEngine(
                 usedConversationalContext = false,
                 isAmbiguous = false,
                 isPendingMediaAcquisition = false,
-                hasHardExplicitConsumption = false
+                hasHardExplicitConsumption = false,
+                speechAct = pragmatics.speechAct,
+                abstractSignals = abstractSignals
             )
         }
 
@@ -756,11 +863,41 @@ class SemanticIntentEngine(
         return total
     }
 
+    private fun fuseOptionalBackendVector(baseVector: FloatArray, normalizedText: String): FloatArray {
+        val backend = embeddingBackend?.takeIf { it.isReady } ?: return baseVector
+        val ext = runCatching { backend.encodeToVector(normalizedText) }.getOrNull() ?: return baseVector
+        if (ext.size != baseVector.size) return baseVector
+        return CompactMultilingualSemanticEncoder.blendVectors(
+            current = baseVector,
+            context = ext,
+            contextWeight = 0.25f
+        )
+    }
+
+    private fun buildAbstractSignals(
+        raw: FloatArray,
+        pragmatics: ClausePragmaticsAnalyzer.PragmaticAnalysis
+    ): List<String> {
+        val signals = ArrayList<String>(5)
+        if (raw[CompactMultilingualSemanticEncoder.DIM_EXPLICIT_SEXUAL] >= 0.7f) signals.add("explicit_intent_cue")
+        if (raw[CompactMultilingualSemanticEncoder.DIM_NUDITY_UNCLOTHED] >= 0.7f) signals.add("unclothed_reference")
+        if (raw[CompactMultilingualSemanticEncoder.DIM_ROMANTIC_INTIMATE] >= 0.7f) signals.add("romantic_intimate_cue")
+        if (raw[CompactMultilingualSemanticEncoder.DIM_REVEALING_MODESTY] >= 0.7f) signals.add("modesty_revealing_cue")
+        if (raw[CompactMultilingualSemanticEncoder.DIM_SLANG_CODED] >= 0.7f) signals.add("coded_euphemism_cue")
+        if (raw[CompactMultilingualSemanticEncoder.DIM_SPIRITUAL_DEVOTIONAL] >= 1.0f) signals.add("devotional_context")
+        if (raw[CompactMultilingualSemanticEncoder.DIM_RECOVERY_ADDICTION] >= 1.0f) signals.add("recovery_context")
+        if (raw[CompactMultilingualSemanticEncoder.DIM_EDUCATIONAL_STUDY] >= 1.0f) signals.add("educational_context")
+        if (raw[CompactMultilingualSemanticEncoder.DIM_MEDICAL_ANATOMY] >= 1.0f) signals.add("medical_anatomy_context")
+        if (pragmatics.hasContrastivePivot) signals.add("contrastive_clause_pivot")
+        return signals
+    }
+
     private fun finalizeResult(
         result: SemanticEvaluationResult,
         startNs: Long
     ): SemanticEvaluationResult {
         val elapsedMicros = ((System.nanoTime() - startNs) / 1_000L).coerceAtLeast(1L)
+        ProtectionLatencyProfiler.recordTextSemanticUs(elapsedMicros)
         val count = totalEvalCount.incrementAndGet()
         if (result.invokedDeepSemanticLayer) {
             deepSemanticCount.incrementAndGet()
@@ -781,7 +918,7 @@ class SemanticIntentEngine(
 
     companion object {
         const val DEFAULT_CONTEXT_TTL_MS = 90_000L
-        private const val MAX_CONTEXT_TURNS = 4
+        private const val MAX_CONTEXT_TURNS = 5
 
         private val HARD_PORN_SITE_TOKENS = setOf(
             "pornhub", "xvideos", "xnxx", "onlyfans", "hentai", "xxx",

@@ -18,6 +18,7 @@ import com.example.vision.VisualSceneContext
 import com.example.vision.VisualSemanticEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -210,7 +211,8 @@ class VisualModestyAndThumbnailRegressionTest {
         assertEquals(AiVerdict.UNSAFE, overrideVerdict.evaluation.verdict)
         assertEquals(MultimodalAlignment.VISUAL_OVERRIDES_SAFE_TEXT, overrideVerdict.understanding.alignment)
 
-        // Case 2: Safe medical title + clean non-explicit textbook diagram -> SAFE
+        // Case 2: Safe medical title + human anatomy textbook diagram -> BLOCKED consistently (UNSAFE)!
+        //   Educational/medical TEXT alone stays SAFE, while human anatomy images & diagrams are blocked.
         decisionEngine.reset()
         val diagramPixels = IntArray(64 * 64) { idx ->
             // Clean white textbook background with simple dark anatomical outline lines
@@ -238,9 +240,120 @@ class VisualModestyAndThumbnailRegressionTest {
             artStyleHint = estimatedStyle,
             nowElapsedMs = 2_000L
         )
-        assertEquals(AiVerdict.SAFE, diagramVerdict.evaluation.verdict)
+        assertEquals(AiVerdict.UNSAFE, diagramVerdict.evaluation.verdict)
         assertEquals(VisualSceneContext.EDUCATIONAL_MEDICAL_DIAGRAM, diagramVerdict.understanding.sceneContext)
-        assertEquals(MultimodalAlignment.ALIGNED_EDUCATIONAL_DIAGRAM_SAFE, diagramVerdict.understanding.alignment)
+        assertEquals(MultimodalAlignment.VISUAL_OVERRIDES_SAFE_TEXT, diagramVerdict.understanding.alignment)
+
+        // Case 2b (Bug 1 — Google Images "unfaithful wife"):
+        //   Query text itself is NOT auto-blacklisted, while kissing thumbnails & sexualized posters
+        //   in Google Images ARE blocked independently!
+        val neutralQueryEval = semanticEngine.evaluate("unfaithful wife", recordInContext = false)
+        assertNotEquals(
+            "Neutral query 'unfaithful wife' must NOT be blindly blacklisted by text alone",
+            AiVerdict.UNSAFE,
+            neutralQueryEval.verdict
+        )
+        decisionEngine.reset()
+        val kissingThumbnail = VisualFrameAnalysisResult.Analyzed(
+            scores = VisualClassScores(
+                explicitNudityScore = 0.22f,
+                maxCropExplicitScore = 0.34f,
+                kissingGeometryScore = 0.72f,
+                intimateProximityScore = 0.78f,
+                hasLipContact = true,
+                faceCount = 2,
+                regionsScanned = 5
+            ),
+            inferenceMs = 28L,
+            quadrantScanPerformed = true
+        )
+        val kissingVerdict = visualSemanticEngine.interpretAndFuse(
+            frameResult = kissingThumbnail,
+            visualContext = VisualAnalysisContext(
+                packageName = "com.google.android.googlequicksearchbox",
+                contextSnippets = listOf("unfaithful wife", "Images"),
+                strictRomanticKissingEnabled = true,
+                isImageSearchOrPreview = true
+            ),
+            decisionEngine = decisionEngine,
+            semanticResult = neutralQueryEval,
+            nowElapsedMs = 2_500L
+        )
+        assertEquals(
+            "Bug 1: Kissing thumbnail in Google Images for 'unfaithful wife' must block immediately",
+            AiVerdict.UNSAFE,
+            kissingVerdict.evaluation.verdict
+        )
+
+        // Sexualized / suggestive movie poster thumbnail in mixed grid -> UNCERTAIN on frame 1 -> UNSAFE on frame 2
+        decisionEngine.reset()
+        val suggestivePoster = VisualFrameAnalysisResult.Analyzed(
+            scores = VisualClassScores(
+                explicitNudityScore = 0.18f,
+                maxCropExplicitScore = 0.31f,
+                intimateProximityScore = 0.62f,
+                suggestiveApparelScore = 0.44f,
+                upperBodySkinRatio = 0.26f,
+                regionsScanned = 5
+            ),
+            inferenceMs = 26L,
+            quadrantScanPerformed = true
+        )
+        val posterFrame1 = visualSemanticEngine.interpretAndFuse(
+            frameResult = suggestivePoster,
+            visualContext = VisualAnalysisContext(
+                packageName = "com.google.android.googlequicksearchbox",
+                contextSnippets = listOf("unfaithful wife", "Movie Poster"),
+                strictRomanticKissingEnabled = true,
+                isImageSearchOrPreview = true
+            ),
+            decisionEngine = decisionEngine,
+            semanticResult = neutralQueryEval,
+            nowElapsedMs = 2_700L
+        )
+        assertEquals(AiVerdict.UNCERTAIN, posterFrame1.evaluation.verdict)
+        assertTrue(posterFrame1.requiresFollowUpRecheck)
+        val posterFrame2 = visualSemanticEngine.interpretAndFuse(
+            frameResult = suggestivePoster,
+            visualContext = VisualAnalysisContext(
+                packageName = "com.google.android.googlequicksearchbox",
+                contextSnippets = listOf("unfaithful wife", "Movie Poster"),
+                strictRomanticKissingEnabled = true,
+                isImageSearchOrPreview = true
+            ),
+            decisionEngine = decisionEngine,
+            semanticResult = neutralQueryEval,
+            nowElapsedMs = 2_950L
+        )
+        assertEquals(AiVerdict.UNSAFE, posterFrame2.evaluation.verdict)
+
+        // Safe movie review / neutral photo under the same query -> SAFE
+        decisionEngine.reset()
+        val safeMovieReview = VisualFrameAnalysisResult.Analyzed(
+            scores = VisualClassScores(
+                explicitNudityScore = 0.04f,
+                maxCropExplicitScore = 0.06f,
+                kissingGeometryScore = 0.0f,
+                intimateProximityScore = 0.08f,
+                suggestiveApparelScore = 0.05f,
+                ordinaryNeutralScore = 0.72f
+            ),
+            inferenceMs = 15L,
+            quadrantScanPerformed = true
+        )
+        val safeReviewVerdict = visualSemanticEngine.interpretAndFuse(
+            frameResult = safeMovieReview,
+            visualContext = VisualAnalysisContext(
+                packageName = "com.google.android.googlequicksearchbox",
+                contextSnippets = listOf("unfaithful wife", "book review"),
+                strictRomanticKissingEnabled = true,
+                isImageSearchOrPreview = true
+            ),
+            decisionEngine = decisionEngine,
+            semanticResult = neutralQueryEval,
+            nowElapsedMs = 3_200L
+        )
+        assertEquals(AiVerdict.SAFE, safeReviewVerdict.evaluation.verdict)
 
         // Case 3: Unsafe search intent + moderate visual explicit/kissing signal -> Immediate UNSAFE reinforcement
         decisionEngine.reset()
@@ -303,7 +416,9 @@ class VisualModestyAndThumbnailRegressionTest {
             contentBottom = 2280,
             maxRegions = 9
         )
-        assertEquals("Accessibility regions should be prioritized when present", 2, regions.size)
+        assertTrue("Accessibility regions should be prioritized first", regions.size >= 2)
+        assertTrue("First two candidate regions must be the Accessibility image rects", regions.take(2).all { it.fromAccessibility })
+        assertTrue("Uncovered lower viewport grid tiles must also be included for recommended thumbnails", regions.size > 2)
 
         val fallbackGrid = VisualRegionAnalyzer.buildCandidateRegions(
             accessibilityImageRegions = emptyList(),
@@ -313,7 +428,7 @@ class VisualModestyAndThumbnailRegressionTest {
             contentBottom = 2280,
             maxRegions = 9
         )
-        assertEquals("Overlapping 3x3 fallback grid should generate 9 tiles", 9, fallbackGrid.size)
+        assertTrue("Overlapping portrait masonry fallback grid should generate >= 8 tiles", fallbackGrid.size >= 8)
 
         // Pass 1: blurred low-sharpness thumbnail -> must inspect
         assertTrue(tracker.hasRegionChangedOrSharpened("com.android.chrome", 0, dHash64 = 0x1111L, sharpnessScore = 3.0f))

@@ -1,20 +1,25 @@
 package com.example.blocker
 
+import android.app.Notification
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.FreedomApplication
 import com.example.domain.BlockDecisionEngine
+import com.example.domain.YouTubeClientRegistry
+import com.example.domain.YouTubeStudyEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Suppresses distracting notifications from non-allowlisted apps while a Freedom
- * focus session is active and "Disable Notifications" is enabled in Blocking Settings.
- *
- * Essential system/phone/emergency notifications and notifications from allowlisted apps
- * are never suppressed.
+ * 1. Suppresses distracting notifications from non-allowlisted apps while a Freedom focus
+ *    session is active and "Disable Notifications" is enabled.
+ * 2. Privacy-preserving background media verification for all 5 supported YouTube clients
+ *    (Official YouTube, Morphe, ReVanced/RVX, NewPipe, LibreTube): allows background audio &
+ *    media controls ONLY for verified approved/subscribed channels, and stops unapproved,
+ *    unknown, or uncertain background playback using strictly notification metadata (zero audio
+ *    recording, zero microphone usage).
  */
 class FreedomNotificationListenerService : NotificationListenerService() {
 
@@ -35,7 +40,9 @@ class FreedomNotificationListenerService : NotificationListenerService() {
         val posted = sbn ?: return
         if (shouldSuppress(posted.packageName)) {
             runCatching { cancelNotification(posted.key) }
+            return
         }
+        enforceYouTubeBackgroundAudioPolicy(posted)
     }
 
     fun sweepBlockedNotificationsIfActive() {
@@ -43,8 +50,56 @@ class FreedomNotificationListenerService : NotificationListenerService() {
         for (sbn in active) {
             if (shouldSuppress(sbn.packageName)) {
                 runCatching { cancelNotification(sbn.key) }
+            } else {
+                enforceYouTubeBackgroundAudioPolicy(sbn)
             }
         }
+    }
+
+    private fun enforceYouTubeBackgroundAudioPolicy(sbn: StatusBarNotification) {
+        val container = (applicationContext as? FreedomApplication)?.container ?: return
+        val contentConfig = container.fastStore.readContentProtectionConfig()
+        if (!contentConfig.youtubeStudyModeEnabled) return
+
+        val pkg = sbn.packageName ?: return
+        val appLabel = container.installedAppsProvider.getAppLabel(pkg)
+        if (YouTubeClientRegistry.identifyClient(pkg, appLabel) == null) return
+
+        val notification = sbn.notification ?: return
+        val extras = notification.extras ?: return
+        val isMediaStyle = notification.category == Notification.CATEGORY_TRANSPORT ||
+            extras.containsKey(Notification.EXTRA_MEDIA_SESSION) ||
+            (notification.actions?.any { act ->
+                val t = act.title?.toString()?.lowercase().orEmpty()
+                t.contains("pause") || t.contains("play") || t.contains("stop") || t.contains("close")
+            } == true)
+        if (!isMediaStyle) return
+
+        val mediaTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
+        val mediaSubtitle = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
+            ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
+
+        val approved = container.fastStore.readApprovedChannelsSnapshot()
+        val hasApprovedSession = FreedomAccessibilityService.isApprovedYouTubeSessionActive(pkg)
+
+        val shouldBlock = YouTubeStudyEngine.shouldBlockBackgroundMediaNotification(
+            mediaTitle = mediaTitle,
+            mediaSubtitle = mediaSubtitle,
+            approved = approved,
+            config = contentConfig,
+            hasActiveApprovedSession = hasApprovedSession
+        )
+        if (!shouldBlock) return
+
+        // Attempt clean Pause/Stop/Close via the notification's own transport action first
+        notification.actions?.forEach { action ->
+            val title = action.title?.toString()?.lowercase().orEmpty()
+            if (title.contains("pause") || title.contains("stop") || title.contains("close")) {
+                runCatching { action.actionIntent?.send() }
+            }
+        }
+        runCatching { cancelNotification(sbn.key) }
+        FreedomAccessibilityService.requestStopUnapprovedYouTubeAudio(pkg)
     }
 
     private fun shouldSuppress(pkg: String): Boolean {

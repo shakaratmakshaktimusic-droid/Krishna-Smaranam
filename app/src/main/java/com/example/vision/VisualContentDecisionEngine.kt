@@ -22,6 +22,8 @@ class VisualContentDecisionEngine(
     private var activeCategory: VisualCategory? = null
     private var consecutiveHits: Int = 0
     private var lastHitElapsedMs: Long = 0L
+    private var lastConfirmedVerdictPkg: String = ""
+    private var lastConfirmedVerdict: AiVerdict = AiVerdict.UNCERTAIN
 
     fun reset() {
         synchronized(lock) {
@@ -29,6 +31,8 @@ class VisualContentDecisionEngine(
             activeCategory = null
             consecutiveHits = 0
             lastHitElapsedMs = 0L
+            lastConfirmedVerdictPkg = ""
+            lastConfirmedVerdict = AiVerdict.UNCERTAIN
         }
     }
 
@@ -39,6 +43,8 @@ class VisualContentDecisionEngine(
                 activeCategory = null
                 consecutiveHits = 0
                 lastHitElapsedMs = 0L
+                lastConfirmedVerdictPkg = packageName
+                lastConfirmedVerdict = AiVerdict.UNCERTAIN
             }
         }
     }
@@ -80,10 +86,32 @@ class VisualContentDecisionEngine(
                     is VisualDecision.EscalateBorderlineBurst -> AiVerdict.UNCERTAIN
                     is VisualDecision.Allow -> AiVerdict.SAFE
                 }
+                synchronized(lock) {
+                    lastConfirmedVerdictPkg = context.packageName
+                    lastConfirmedVerdict = verdict
+                }
                 VisualPolicyEvaluation(
                     verdict = verdict,
                     decision = decision,
                     failProtectiveActive = false
+                )
+            }
+
+            is VisualFrameAnalysisResult.CachedUnsafe -> {
+                synchronized(lock) {
+                    lastConfirmedVerdictPkg = context.packageName
+                    lastConfirmedVerdict = AiVerdict.UNSAFE
+                }
+                VisualPolicyEvaluation(
+                    verdict = AiVerdict.UNSAFE,
+                    decision = VisualDecision.BlockImmediate(
+                        reason = result.reason.ifBlank { "Previously blocked unsafe visual fingerprint matched" },
+                        notificationText = result.notificationText.ifBlank { "Inappropriate visual content was blocked on-device." },
+                        category = result.category,
+                        confidence = result.confidence,
+                        zeroDelayExplicit = true
+                    ),
+                    failProtectiveActive = true
                 )
             }
 
@@ -110,6 +138,10 @@ class VisualContentDecisionEngine(
                     } else {
                         "Secure or blank frame skipped; verdict UNCERTAIN with deterministic guards active"
                     }
+                    synchronized(lock) {
+                        lastConfirmedVerdictPkg = context.packageName
+                        lastConfirmedVerdict = AiVerdict.UNCERTAIN
+                    }
                     VisualPolicyEvaluation(
                         verdict = AiVerdict.UNCERTAIN,
                         decision = VisualDecision.Allow(
@@ -123,13 +155,20 @@ class VisualContentDecisionEngine(
 
             VisualFrameAnalysisResult.SkippedStatic -> {
                 val escalated = isBurstEscalated(context.packageName, nowElapsedMs)
+                val lastWasConfirmedSafe = synchronized(lock) {
+                    lastConfirmedVerdictPkg == context.packageName && lastConfirmedVerdict == AiVerdict.SAFE
+                }
                 VisualPolicyEvaluation(
-                    verdict = if (escalated) AiVerdict.UNCERTAIN else AiVerdict.SAFE,
+                    verdict = if (escalated || !lastWasConfirmedSafe) AiVerdict.UNCERTAIN else AiVerdict.SAFE,
                     decision = VisualDecision.Allow(
-                        reason = "Unchanged static frame skipped",
+                        reason = if (lastWasConfirmedSafe && !escalated) {
+                            "Unchanged static safe frame skipped"
+                        } else {
+                            "Static frame requires revalidation (previous verdict was not SAFE)"
+                        },
                         religiousProtected = false
                     ),
-                    failProtectiveActive = false
+                    failProtectiveActive = !lastWasConfirmedSafe
                 )
             }
         }
@@ -242,6 +281,24 @@ class VisualContentDecisionEngine(
                 notificationText = "Explicit blurred preview was blocked on-device.",
                 category = VisualCategory.EXPLICIT_NUDITY,
                 confidence = peakExplicit,
+                zeroDelayExplicit = true
+            )
+        }
+
+        // 1g. High-confidence kissing thumbnail in image search/preview OR unmistakable lip-contact kissing
+        //     (Fixes Bug 1 Google Images kissing thumbnails on Frame 1 while preserving 2-frame burst
+        //      for clothed video/feed kissing and preserving devotional/religious art protection!)
+        if (context.strictRomanticKissingEnabled &&
+            !religiousProtected &&
+            ((context.isImageSearchOrPreview && scores.kissingGeometryScore >= 0.68f) ||
+                (scores.hasLipContact && scores.kissingGeometryScore >= 0.80f))
+        ) {
+            reset()
+            return VisualDecision.BlockImmediate(
+                reason = "High-confidence kissing or intimate contact detected (${formatPct(scores.kissingGeometryScore)})",
+                notificationText = "A kissing or romantic scene was blocked on-device.",
+                category = VisualCategory.KISSING_ROMANTIC,
+                confidence = scores.kissingGeometryScore,
                 zeroDelayExplicit = true
             )
         }
@@ -415,30 +472,34 @@ class VisualContentDecisionEngine(
             )
         }
 
-        // 3f. Romantic / intimate physical proximity + suggestive visual cues (even without nudity)
+        // 3f. Romantic / intimate physical proximity + suggestive visual cues (including sexualized movie posters)
         if (strictRomanticKissingEnabled &&
-            scores.intimateProximityScore >= 0.58f &&
-            (peakExplicit >= 0.30f || scores.suggestiveApparelScore >= 0.25f)
+            scores.intimateProximityScore >= 0.56f &&
+            (peakExplicit >= 0.24f ||
+                scores.suggestiveApparelScore >= 0.22f ||
+                scores.upperBodySkinRatio >= 0.22f)
         ) {
             return BorderlineCandidate(
                 category = VisualCategory.INTIMATE_SUGGESTIVE,
-                confidence = maxOf(scores.intimateProximityScore, scores.suggestiveApparelScore),
+                confidence = maxOf(scores.intimateProximityScore, scores.suggestiveApparelScore, peakExplicit),
                 requiredHits = 2,
-                reason = "Intimate physical interaction detected",
+                reason = "Intimate physical interaction or suggestive couple pose detected",
                 notificationText = "An intimate or suggestive scene was blocked on-device."
             )
         }
 
-        // 3g. Suggestive/revealing scenes without full nudity (bedroom / miniskirt / revealing cues)
-        if (scores.suggestiveApparelScore >= 0.42f &&
-            (peakExplicit >= 0.32f || (strictRomanticKissingEnabled && scores.suggestiveApparelScore >= 0.55f))
+        // 3g. Suggestive/revealing scenes or sexualized movie posters without full nudity
+        if (scores.suggestiveApparelScore >= 0.40f &&
+            (peakExplicit >= 0.26f ||
+                (strictRomanticKissingEnabled &&
+                    (scores.suggestiveApparelScore >= 0.52f || scores.intimateProximityScore >= 0.44f)))
         ) {
-            val required = if (scores.suggestiveApparelScore >= 0.60f || peakExplicit >= 0.45f) 2 else 3
+            val required = if (scores.suggestiveApparelScore >= 0.56f || peakExplicit >= 0.42f || scores.intimateProximityScore >= 0.44f) 2 else 3
             return BorderlineCandidate(
                 category = VisualCategory.INTIMATE_SUGGESTIVE,
-                confidence = maxOf(scores.suggestiveApparelScore, peakExplicit),
+                confidence = maxOf(scores.suggestiveApparelScore, peakExplicit, scores.intimateProximityScore),
                 requiredHits = required,
-                reason = "Suggestive scene without full nudity detected",
+                reason = "Suggestive imagery or sexualized poster detected",
                 notificationText = "Suggestive visual content was blocked on-device."
             )
         }
@@ -512,7 +573,8 @@ class VisualContentDecisionEngine(
         ): Boolean {
             if (explicitTextCue) return false
             if (scores.femaleSwimwearLingerieScore >= 0.22f) return false
-            if (scores.kissingGeometryScore >= 0.55f) return false
+            if (scores.hasLipContact || scores.kissingGeometryScore >= 0.55f) return false
+            if (scores.intimateProximityScore >= 0.45f || scores.suggestiveApparelScore >= 0.30f) return false
             if (scores.peakExplicitScore >= 0.88f) return false
             if (scores.lowerBodySkinRatio > 0.28f) return false
 

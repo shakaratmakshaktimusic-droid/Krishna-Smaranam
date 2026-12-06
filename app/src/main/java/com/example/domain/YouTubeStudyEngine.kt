@@ -336,7 +336,8 @@ object YouTubeStudyEngine {
         strictMode: Boolean,
         lastApprovedWatchActive: Boolean = false,
         attribution: ChannelAttribution? = null,
-        requireVerifiedChannelId: Boolean = false
+        requireVerifiedChannelId: Boolean = false,
+        failClosedOnUnknownWatch: Boolean = false
     ): StudyDecision {
         if (!config.youtubeStudyModeEnabled) return StudyDecision.Allow
 
@@ -429,7 +430,9 @@ object YouTubeStudyEngine {
             )
         }
 
-        // Standard Watch Player screen
+        // Standard Watch Player screen: allows verified approved channels (including when fullscreen
+        // hides the channel header on an already-verified session), and fails closed once the brief
+        // UI-hydration window expires with UNKNOWN attribution so unverified channels cannot play.
         if (screenMode == ScreenMode.WATCH_PLAYER) {
             if (approved.isEmpty) {
                 return StudyDecision.BlockPlayback(
@@ -446,12 +449,54 @@ object YouTubeStudyEngine {
                 cutAction = PlaybackCutAction.CLOSE_WATCH_AND_MINIPLAYER,
                 isShort = false,
                 isLive = false,
-                allowFallbackToRecentApprovedWatch = false,
-                blockReasonLabel = "Video"
+                allowFallbackToRecentApprovedWatch = lastApprovedWatchActive,
+                blockReasonLabel = "Video",
+                failClosedOnEmptyUnknown = failClosedOnUnknownWatch
             )
         }
 
         return StudyDecision.Allow
+    }
+
+    /**
+     * Evaluates a YouTube client's active background media playback notification (Official YouTube,
+     * Morphe, ReVanced/RVX, NewPipe, LibreTube) using strictly notification metadata (zero audio
+     * recording). Returns true when playback MUST be blocked (unapproved, unknown, or uncertain
+     * channel) and false when the channel is verified approved/subscribed.
+     */
+    fun shouldBlockBackgroundMediaNotification(
+        mediaTitle: String?,
+        mediaSubtitle: String?,
+        approved: ApprovedChannelSnapshot,
+        config: ContentProtectionConfig,
+        hasActiveApprovedSession: Boolean
+    ): Boolean {
+        if (!config.youtubeStudyModeEnabled) return false
+        if (approved.isEmpty) return true
+
+        val candidateTitles = buildList {
+            mediaSubtitle?.trim()?.takeIf { it.length >= 2 }?.let { raw ->
+                add(raw)
+                // Handle "Channel Name • Album/Live" or "Channel Name - Video" formats
+                raw.substringBefore(" • ").trim().takeIf { it.length >= 2 }?.let(::add)
+                raw.substringBefore(" · ").trim().takeIf { it.length >= 2 }?.let(::add)
+            }
+        }
+        val candidateHandles = candidateTitles.mapNotNull { normalizeHandle(it).ifEmpty { null } }
+
+        if (candidateTitles.isNotEmpty() || candidateHandles.isNotEmpty()) {
+            val matched = approved.matchesAnyAttribution(
+                channelId = null,
+                handles = candidateHandles,
+                titles = candidateTitles
+            )
+            // Explicit metadata always takes precedence: approved -> allow, unapproved -> block!
+            return !matched
+        }
+
+        // No channel metadata in notification: allow ONLY if tied to an active verified session;
+        // unknown/uncertain background playback fails closed.
+        return !hasActiveApprovedSession
     }
 
     private fun buildLegacyAttribution(

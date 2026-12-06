@@ -55,7 +55,18 @@ sealed class VisualFrameAnalysisResult {
         val inferenceMs: Long,
         val quadrantScanPerformed: Boolean,
         val preprocessMs: Long = 0L,
-        val regionsScanned: Int = scores.regionsScanned
+        val regionsScanned: Int = scores.regionsScanned,
+        val fullFrameHash: Long = 0L,
+        val peakTileHash: Long = 0L,
+        val tileHashes: List<Long> = emptyList()
+    ) : VisualFrameAnalysisResult()
+
+    data class CachedUnsafe(
+        val category: VisualCategory,
+        val confidence: Float,
+        val reason: String,
+        val notificationText: String,
+        val matchedHash: Long
     ) : VisualFrameAnalysisResult()
 
     data object SkippedStatic : VisualFrameAnalysisResult()

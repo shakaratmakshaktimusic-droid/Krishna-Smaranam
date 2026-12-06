@@ -192,6 +192,8 @@ class MediaProjectionBurstService : Service() {
         _isActive.value = true
     }
 
+    private var reusablePaddedBitmap: Bitmap? = null
+
     /**
      * Pulls the single latest frame from the low-res ImageReader strictly on demand.
      * Caller owns the returned ARGB_8888 Bitmap and MUST recycle it immediately after inference.
@@ -212,18 +214,19 @@ class MediaProjectionBurstService : Service() {
 
                 val rowPadding = rowStride - pixelStride * width
                 val paddedWidth = width + rowPadding / pixelStride
-                val paddedBitmap = Bitmap.createBitmap(
-                    paddedWidth,
-                    height,
-                    Bitmap.Config.ARGB_8888
-                )
-                paddedBitmap.copyPixelsFromBuffer(buffer)
                 if (paddedWidth == width) {
-                    paddedBitmap
+                    val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    out.copyPixelsFromBuffer(buffer)
+                    out
                 } else {
-                    val cropped = Bitmap.createBitmap(paddedBitmap, 0, 0, width, height)
-                    paddedBitmap.recycle()
-                    cropped
+                    var scratch = reusablePaddedBitmap
+                    if (scratch == null || scratch.isRecycled || scratch.width != paddedWidth || scratch.height != height) {
+                        runCatching { scratch?.recycle() }
+                        scratch = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
+                        reusablePaddedBitmap = scratch
+                    }
+                    scratch.copyPixelsFromBuffer(buffer)
+                    Bitmap.createBitmap(scratch, 0, 0, width, height)
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "Frame acquire failed: ${t.message}")
@@ -281,6 +284,12 @@ class MediaProjectionBurstService : Service() {
             } catch (_: Throwable) {
             }
             imageReader = null
+
+            try {
+                reusablePaddedBitmap?.takeIf { !it.isRecycled }?.recycle()
+            } catch (_: Throwable) {
+            }
+            reusablePaddedBitmap = null
         }
 
         try {

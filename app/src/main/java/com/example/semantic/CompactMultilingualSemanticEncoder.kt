@@ -608,6 +608,8 @@ object CompactMultilingualSemanticEncoder {
 
     private val SPLIT_REGEX = Regex("[^\\p{L}\\p{M}\\p{N}+]+")
     private val ZERO_WIDTH_REGEX = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060\\uFEFF]")
+    private val SEP_CLEAN_REGEX = Regex("[._*\\-]+")
+    private val WHITESPACE_REGEX = Regex("\\s+")
     private val LEET_MAP = mapOf('0' to 'o', '1' to 'i', '3' to 'e', '4' to 'a', '5' to 's', '7' to 't', '8' to 'b')
     private val HOMOGLYPH_MAP = mapOf(
         'а' to 'a', 'е' to 'e', 'о' to 'o', 'р' to 'p', 'с' to 'c', 'у' to 'y', 'х' to 'x',
@@ -615,6 +617,102 @@ object CompactMultilingualSemanticEncoder {
         '@' to 'a', '!' to 'i', '|' to 'i', '$' to 's'
     )
     private val REPEATED_RUN_REGEX = Regex("([a-z])\\1{2,}")
+
+    // Reusable 1D Damerau-Levenshtein scratch rows per thread (eliminates Array(m+1){IntArray(n+1)} heap churn)
+    private class DpScratch {
+        var prev2 = IntArray(32)
+        var prev1 = IntArray(32)
+        var curr = IntArray(32)
+        fun ensure(size: Int) {
+            if (curr.size < size) {
+                prev2 = IntArray(size)
+                prev1 = IntArray(size)
+                curr = IntArray(size)
+            }
+        }
+    }
+
+    private val dpScratchLocal = ThreadLocal.withInitial { DpScratch() }
+
+    /**
+     * Sub-50µs Layer-1 fast lexical pre-screen for plain ASCII/Latin everyday text.
+     * Returns `true` if the utterance might contain ANY semantic concept, obfuscation,
+     * non-Latin script, spaced letters, or fuzzy-matchable sensitive stem and therefore
+     * requires full [encode]; returns `false` ONLY when guaranteed benign with zero concepts.
+     */
+    fun mightContainSemanticSignal(rawText: String): Boolean {
+        if (rawText.isEmpty()) return false
+        var singleLetterRun = 0
+        var wordStart = -1
+        var hasDigitInWord = false
+        var hasLetterInWord = false
+        var prevChar = '\u0000'
+        var repeatRun = 1
+
+        for (i in 0..rawText.length) {
+            val ch = if (i < rawText.length) rawText[i] else ' '
+            val code = ch.code
+            // Non-ASCII (Devanagari, Indic, Cyrillic homoglyphs, zero-width, accented) -> full encode
+            if (code > 127) return true
+            if (ch == '@' || ch == '$' || ch == '!' || ch == '|' || ch == '*') return true
+
+            val lower = if (ch in 'A'..'Z') (code + 32).toChar() else ch
+            val isAlphaNum = lower in 'a'..'z' || lower in '0'..'9'
+            if (isAlphaNum) {
+                if (wordStart < 0) {
+                    wordStart = i
+                    hasDigitInWord = false
+                    hasLetterInWord = false
+                }
+                if (lower in 'a'..'z') {
+                    hasLetterInWord = true
+                    if (lower == prevChar) {
+                        repeatRun++
+                        if (repeatRun >= 3) return true // elongated obfuscation like "pooornnn"
+                    } else {
+                        repeatRun = 1
+                    }
+                } else {
+                    hasDigitInWord = true
+                    repeatRun = 1
+                }
+                prevChar = lower
+            } else {
+                prevChar = '\u0000'
+                repeatRun = 1
+                if (wordStart >= 0) {
+                    val len = i - wordStart
+                    if (hasDigitInWord && hasLetterInWord) return true // leetspeak like "p0rn", "18+"
+                    if (len == 1 && hasLetterInWord) {
+                        singleLetterRun++
+                        if (singleLetterRun >= 3) return true // spaced letters "p o r n"
+                    } else {
+                        singleLetterRun = 0
+                        if (len >= 2) {
+                            val token = rawText.substring(wordStart, i).lowercase()
+                            if (TOKEN_CONCEPTS.containsKey(token)) return true
+                            if (FAST_PHRASE_HEAD_TOKENS.contains(token)) return true
+                            // Check if token could fuzzy-match any sensitive stem
+                            if (len in 4..15 && !hasDigitInWord && matchFuzzyStem(token) != null) return true
+                        }
+                    }
+                    wordStart = -1
+                }
+            }
+        }
+        return false
+    }
+
+    private val FAST_PHRASE_HEAD_TOKENS: Set<String> by lazy {
+        val out = HashSet<String>(PHRASE_CONCEPTS.size * 2)
+        for (pc in PHRASE_CONCEPTS) {
+            val parts = pc.phrase.split(' ')
+            for (p in parts) {
+                if (p.length >= 2) out.add(p)
+            }
+        }
+        out
+    }
 
     /**
      * Encodes an arbitrary multilingual utterance into a normalized 24-dim semantic vector plus
@@ -773,8 +871,8 @@ object CompactMultilingualSemanticEncoder {
             }
         }
         // Collapse spaced single letters like "p o r n" or "n.u.d.e"
-        val sepCleaned = mapped.replace(Regex("[._*\\-]+"), " ")
-        val tokens = sepCleaned.split(Regex("\\s+")).map { tok ->
+        val sepCleaned = SEP_CLEAN_REGEX.replace(mapped, " ")
+        val tokens = WHITESPACE_REGEX.split(sepCleaned).map { tok ->
             val unleet = if (tok.any { it in 'a'..'z' } && tok.any { it in '0'..'9' }) {
                 tok.map { LEET_MAP[it] ?: it }.joinToString("")
             } else {
@@ -828,23 +926,34 @@ object CompactMultilingualSemanticEncoder {
         val m = a.length
         val n = b.length
         if (abs(m - n) > maxDist) return maxDist + 1
-        val dp = Array(m + 1) { IntArray(n + 1) }
-        for (i in 0..m) dp[i][0] = i
-        for (j in 0..n) dp[0][j] = j
+        val scratch = dpScratchLocal.get() ?: DpScratch()
+        scratch.ensure(n + 1)
+        var prev2 = scratch.prev2
+        var prev1 = scratch.prev1
+        var curr = scratch.curr
+        for (j in 0..n) prev1[j] = j
         for (i in 1..m) {
-            var rowMin = Int.MAX_VALUE
+            curr[0] = i
+            var rowMin = i
+            val ai = a[i - 1]
+            val aiPrev = if (i > 1) a[i - 2] else '\u0000'
             for (j in 1..n) {
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                var v = min(min(dp[i - 1][j] + 1, dp[i][j - 1] + 1), dp[i - 1][j - 1] + cost)
-                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
-                    v = min(v, dp[i - 2][j - 2] + 1)
+                val bj = b[j - 1]
+                val cost = if (ai == bj) 0 else 1
+                var v = min(min(prev1[j] + 1, curr[j - 1] + 1), prev1[j - 1] + cost)
+                if (i > 1 && j > 1 && ai == b[j - 2] && aiPrev == bj) {
+                    v = min(v, prev2[j - 2] + 1)
                 }
-                dp[i][j] = v
+                curr[j] = v
                 if (v < rowMin) rowMin = v
             }
             if (rowMin > maxDist) return maxDist + 1
+            val tmp = prev2
+            prev2 = prev1
+            prev1 = curr
+            curr = tmp
         }
-        return dp[m][n]
+        return prev1[n]
     }
 
     private fun hasLocalNegationNearAcquisition(tokens: List<String>): Boolean {

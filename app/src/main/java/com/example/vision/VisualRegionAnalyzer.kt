@@ -96,20 +96,50 @@ object VisualRegionAnalyzer {
      *    tiles covering small Google Images thumbnails without slicing across tile seams)
      *    so dense grids are scanned far more reliably than a coarse 2x2 split.
      */
+    /**
+     * Scales physical screen Accessibility bounds into the coordinate space of a downsampled
+     * capture bitmap (e.g. 420–512 px short edge from MediaProjection or downsampled takeScreenshot).
+     */
+    fun scaleRegionsToBitmap(
+        regions: List<PixelRect>,
+        screenWidth: Int,
+        screenHeight: Int,
+        bitmapWidth: Int,
+        bitmapHeight: Int
+    ): List<PixelRect> {
+        if (regions.isEmpty() || screenWidth <= 0 || screenHeight <= 0 || bitmapWidth <= 0 || bitmapHeight <= 0) {
+            return regions
+        }
+        if (screenWidth == bitmapWidth && screenHeight == bitmapHeight) {
+            return regions
+        }
+        val sx = bitmapWidth.toFloat() / screenWidth.toFloat()
+        val sy = bitmapHeight.toFloat() / screenHeight.toFloat()
+        return regions.map { r ->
+            PixelRect(
+                left = (r.left * sx).toInt().coerceIn(0, bitmapWidth),
+                top = (r.top * sy).toInt().coerceIn(0, bitmapHeight),
+                right = (r.right * sx).toInt().coerceIn(0, bitmapWidth),
+                bottom = (r.bottom * sy).toInt().coerceIn(0, bitmapHeight),
+                fromAccessibility = r.fromAccessibility
+            )
+        }
+    }
+
     fun buildCandidateRegions(
         accessibilityImageRegions: List<PixelRect>,
         contentLeft: Int,
         contentTop: Int,
         contentRight: Int,
         contentBottom: Int,
-        maxRegions: Int = 9
+        maxRegions: Int = 10
     ): List<PixelRect> {
         val contentW = (contentRight - contentLeft).coerceAtLeast(0)
         val contentH = (contentBottom - contentTop).coerceAtLeast(0)
         if (contentW < 48 || contentH < 48 || maxRegions <= 0) return emptyList()
 
-        val minTileW = max(48, (contentW * 0.14f).toInt())
-        val minTileH = max(48, (contentH * 0.08f).toInt())
+        val minTileW = max(40, (contentW * 0.14f).toInt())
+        val minTileH = max(40, (contentH * 0.07f).toInt())
         val fullArea = contentW.toLong() * contentH.toLong()
 
         val validAccessibility = ArrayList<PixelRect>()
@@ -124,24 +154,23 @@ object VisualRegionAnalyzer {
             // Skip regions that essentially duplicate the entire viewport (already scanned in Stage 1)
             if (w.toLong() * h.toLong() >= (fullArea * 0.85).toLong()) continue
             val candidate = PixelRect(l, t, r, b, fromAccessibility = true)
-            if (validAccessibility.none { iou(it, candidate) >= 0.72f }) {
+            if (validAccessibility.none { iou(it, candidate) >= 0.70f }) {
                 validAccessibility.add(candidate)
             }
         }
 
-        if (validAccessibility.isNotEmpty()) {
-            return validAccessibility
-                .sortedByDescending { it.area }
-                .take(maxRegions)
-        }
-
-        // Overlapping 3x3 multi-scale grid fallback for Chrome/WebView dense thumbnail grids
-        // Each tile spans ~42% width x ~42% height with overlap so thumbnails straddling seams stay intact.
-        val cols = 3
-        val rows = 3
+        // Build overlapping masonry grid matching Google Images / Chrome / recommended-underneath grids:
+        //  - Portrait (phone): 2 columns x 4 overlapping rows (8 tiles) so each left/right card is
+        //    cropped intact without splitting down the center gutter, AND lower recommended thumbnails
+        //    underneath a safe opened image are ALWAYS covered even when Accessibility exposes only
+        //    the single top preview ImageView!
+        //  - Landscape (tablet/wide): 3 columns x 2 overlapping rows (6 tiles).
+        val isPortrait = contentH >= contentW
+        val cols = if (isPortrait) 2 else 3
+        val rows = if (isPortrait) 4 else 2
         val stepX = contentW / cols
         val stepY = contentH / rows
-        val padX = (stepX * 0.14f).toInt()
+        val padX = (stepX * 0.08f).toInt()
         val padY = (stepY * 0.14f).toInt()
 
         val grid = ArrayList<PixelRect>(cols * rows)
@@ -160,7 +189,28 @@ object VisualRegionAnalyzer {
                 }
             }
         }
-        return grid.take(maxRegions)
+
+        if (validAccessibility.isEmpty()) {
+            return grid.take(maxRegions)
+        }
+
+        // Merge exact Accessibility image regions WITH uncovered masonry grid tiles so that
+        // opening a safe image at the top (which exposes 1 Accessibility ImageView) NEVER blinds
+        // the scanner to explicit recommended thumbnails sitting underneath it!
+        val merged = ArrayList<PixelRect>(maxRegions)
+        // Sort Accessibility regions top-to-bottom / area-balanced (not huge-only first)
+        for (acc in validAccessibility.sortedByDescending { it.area }) {
+            if (merged.size >= maxRegions) break
+            merged.add(acc)
+        }
+        for (tile in grid) {
+            if (merged.size >= maxRegions) break
+            val alreadyCovered = merged.any { existing -> iou(existing, tile) >= 0.62f }
+            if (!alreadyCovered) {
+                merged.add(tile)
+            }
+        }
+        return merged.take(maxRegions)
     }
 
     /**

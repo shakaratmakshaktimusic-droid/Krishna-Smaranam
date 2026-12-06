@@ -93,21 +93,38 @@ object YouTubeAccessibilityInspector {
     )
     private val WATCH_PLAYER_ID_TOKENS = listOf(
         "watch_player", "player_view", "next_gen_watch", "watch_while_time_bar",
-        "watch_panel", "player_fragment_container", "video_player", "detail_root"
+        "watch_panel", "player_fragment_container", "video_player", "detail_root",
+        "detail_title_root_layout", "detail_controls_background", "detail_controls_popup",
+        "player_fragment", "exo_content_frame", "player_gesture_controller"
     )
     private val MINIPLAYER_ID_TOKENS = listOf(
         "miniplayer", "mini_player", "floaty_bar", "floaty_close", "watch_while_miniplayer",
-        "modern_miniplayer"
+        "modern_miniplayer", "mini_player_layout", "audio_player_mini"
     )
     private val MINIPLAYER_CLOSE_ID_TOKENS = listOf(
-        "miniplayer_close", "floaty_close", "modern_miniplayer_close", "close_miniplayer"
+        "miniplayer_close", "floaty_close", "modern_miniplayer_close", "close_miniplayer",
+        "close_image_view", "close_button"
     )
     private val CHANNEL_HEADER_ID_TOKENS = listOf(
         "channel_name", "owner_text", "channel_title", "detail_uploader_text_view",
-        "uploader_name", "author_name", "reel_channel_bar", "channel_handle"
+        "uploader_name", "author_name", "reel_channel_bar", "channel_handle",
+        "channel_container", "detail_uploader_root_layout", "uploader_text"
     )
     private val VIDEO_TITLE_ID_TOKENS = listOf(
-        "video_title", "title_text", "detail_video_title_view", "player_video_title"
+        "video_title", "title_text", "detail_video_title_view", "player_video_title",
+        "detail_title_view", "player_title"
+    )
+    private val CHANNEL_PREFIX_STRIP_REGEX = Regex(
+        "^(?:go to channel|unsubscribe from|subscribe to|subscribed to)\\s+",
+        RegexOption.IGNORE_CASE
+    )
+    private val SUBSCRIBER_SUFFIX_STRIP_REGEX = Regex(
+        "(?:\\s+|\\b)\\d+(?:[.,]\\d+)?\\s*(?:[kmb]|lakh|lakhs|crore|crores|thousand|million|billion)?\\s*(?:subscribers?|subs?)\\.?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val TRAILING_METRIC_STRIP_REGEX = Regex(
+        "\\s+\\d+(?:[.,]\\d+)?\\s*(?:[kmb]|lakh|lakhs|crore|crores)\\.?$",
+        RegexOption.IGNORE_CASE
     )
     private val SEARCH_BAR_ID_TOKENS = listOf(
         "search_edit_text", "search_query", "search_bar_text", "search_box", "toolbar_search"
@@ -583,25 +600,29 @@ object YouTubeAccessibilityInspector {
             }
         }
 
-        // Secondary watch-page detection for YouTube / Morphe YT / ReVanced when video player uses
-        // SurfaceView. CRITICAL: Never run this when `hasMiniPlayer` is already true, and never match
-        // "Pause video" alone (which also appears on the bottom miniplayer bar and would misclassify
-        // Home/History + miniplayer as WATCH_PLAYER, causing Back to exit Morphe YT!).
-        if (!hasWatchPlayer && !hasShortsContainer && !hasMiniPlayer && client.family != YouTubeClientFamily.THIRD_PARTY) {
+        // Secondary watch-page detection for Official YouTube, Morphe YT, ReVanced, NewPipe & LibreTube
+        // when video player uses SurfaceView. CRITICAL: Never run this when `hasMiniPlayer` is already
+        // true, and never match "Pause video" alone (which also appears on the bottom miniplayer bar
+        // and would misclassify Home/History + miniplayer as WATCH_PLAYER, causing Back to exit Morphe YT!).
+        if (!hasWatchPlayer && !hasShortsContainer && !hasMiniPlayer) {
             val hasExclusiveWatchControl = hasLivePlayerControl || snippets.any { s ->
                 s.startsWith("Comments", ignoreCase = true) ||
                     s.contains("Enter fullscreen", ignoreCase = true) ||
                     s.contains("Exit fullscreen", ignoreCase = true) ||
                     s.equals("Minimize", ignoreCase = true) ||
+                    (client.family == YouTubeClientFamily.THIRD_PARTY &&
+                        (s.equals("Background", ignoreCase = true) || s.equals("Popup", ignoreCase = true))) ||
                     isLivePlayerIndicator("", s, s)
             }
             val hasSubscribeAndActionRow = snippets.any { s ->
                 s.equals("Subscribe", ignoreCase = true) ||
                     s.equals("Subscribed", ignoreCase = true) ||
+                    s.equals("Unsubscribe", ignoreCase = true) ||
                     s.equals("Join", ignoreCase = true)
             } && snippets.any { s ->
                 s.equals("Share", ignoreCase = true) ||
                     s.equals("Remix", ignoreCase = true) ||
+                    s.equals("Download", ignoreCase = true) ||
                     s.equals("Live chat", ignoreCase = true) ||
                     s.contains("like this video", ignoreCase = true) ||
                     s.contains("Dislike this video", ignoreCase = true)
@@ -1135,18 +1156,12 @@ object YouTubeAccessibilityInspector {
             return null
         }
         var candidate = firstLine
-            .replace(Regex("^(?:go to channel|unsubscribe from|subscribe to|subscribed to)\\s+", RegexOption.IGNORE_CASE), "")
+            .replace(CHANNEL_PREFIX_STRIP_REGEX, "")
             .substringBefore(" • ")
             .substringBefore(" · ")
             .substringBefore(", ")
-            .replace(
-                Regex("(?:\\s+|\\b)\\d+(?:[.,]\\d+)?\\s*(?:[kmb]|lakh|lakhs|crore|crores|thousand|million|billion)?\\s*(?:subscribers?|subs?)\\.?$", RegexOption.IGNORE_CASE),
-                ""
-            )
-            .replace(
-                Regex("\\s+\\d+(?:[.,]\\d+)?\\s*(?:[kmb]|lakh|lakhs|crore|crores)\\.?$", RegexOption.IGNORE_CASE),
-                ""
-            )
+            .replace(SUBSCRIBER_SUFFIX_STRIP_REGEX, "")
+            .replace(TRAILING_METRIC_STRIP_REGEX, "")
             .trim()
             .trimEnd('.', ',', '·', '•', '-', '–', '—', ':')
             .trim()

@@ -231,9 +231,9 @@ class FreedomOverlayManager(
      *  - Dismissed immediately via [dismissTransientInspectionVeil] the millisecond `SAFE` returns.
      *  - Non-focusable & non-touchable so it never hijacks Back gestures or keyboard focus.
      */
-    fun showTransientInspectionVeil(maxDurationMs: Long = 550L) {
+    fun showTransientInspectionVeil(maxDurationMs: Long = 850L) {
         if (!useAccessibilityOverlay && !Settings.canDrawOverlays(context)) return
-        val boundedMs = maxDurationMs.coerceIn(180L, 900L)
+        val boundedMs = maxDurationMs.coerceIn(180L, 1_500L)
         mainHandler.post {
             if (activeView != null) return@post
             val existing = inspectionVeilView

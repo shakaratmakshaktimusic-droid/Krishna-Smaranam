@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.os.SystemClock
 import android.util.Log
+import com.example.diagnostics.ProtectionLatencyProfiler
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
@@ -49,8 +50,15 @@ import kotlin.math.min
  * - Unloads models cleanly when idle or screen sleeps via [releaseIdleModels].
  */
 class OnDeviceVisualClassifier(
-    private val context: Context
+    private val context: Context,
+    val resourceProfile: DeviceResourceProfile = DeviceResourceProfile.detect(context)
 ) {
+    init {
+        ProtectionLatencyProfiler.setLowRamTierActive(
+            resourceProfile.budget.tier == DeviceMemoryTier.LOW_RAM_3GB
+        )
+    }
+
     private val mlExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "SmaranamVisionML").apply {
             priority = Thread.NORM_PRIORITY - 1
@@ -71,11 +79,20 @@ class OnDeviceVisualClassifier(
     private var hasLastFrameHash: Boolean = false
     private var lastFramePackage: String = ""
     private val regionChangeTracker = VisualRegionAnalyzer.PerRegionChangeTracker()
+    val verdictCache = VisualVerdictCache()
+    private val cacheGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private var observedCacheGeneration: Long = 0L
     private var lastInferenceElapsedMs: Long = 0L
     private var totalInferenceMs: Long = 0L
     private var analyzedCount: Long = 0L
 
     // Reusable scratch buffers on mlDispatcher thread (zero per-frame heap churn)
+    private val bitmap64: Bitmap by lazy {
+        Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+    }
+    private val canvas64: Canvas by lazy { Canvas(bitmap64) }
+    private val pixels64 = IntArray(64 * 64)
+
     private val bitmap224: Bitmap by lazy {
         Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888)
     }
@@ -94,6 +111,7 @@ class OnDeviceVisualClassifier(
     private val bilinearPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private val srcRect = Rect()
+    private val dstRect64 = Rect(0, 0, 64, 64)
     private val dstRect224 = Rect(0, 0, 224, 224)
     private val dstRect128 = Rect(0, 0, 128, 128)
 
@@ -106,6 +124,61 @@ class OnDeviceVisualClassifier(
             mlExecutor.execute {
                 ensureNsfwRunner()
             }
+        }
+    }
+
+    /**
+     * Lock-free cache invalidation invoked on tab switches, post-block evictions, and screen wake.
+     * Guarantees the very next [analyzeBitmap] call resets static-frame dHash & per-region caches
+     * so returning to a previously blocked or switched tab NEVER maps to SkippedStatic -> SAFE.
+     */
+    fun invalidateFrameCache(packageName: String = "") {
+        cacheGeneration.incrementAndGet()
+        verdictCache.invalidateSafeEntriesForPackage(packageName)
+    }
+
+    fun recordVerdictFingerprint(
+        packageName: String,
+        fullFrameHash: Long,
+        peakTileHash: Long,
+        verdict: AiVerdict,
+        category: VisualCategory?,
+        confidence: Float,
+        reason: String,
+        notificationText: String,
+        sharpnessScore: Float,
+        isBlurredPreview: Boolean,
+        nowElapsedMs: Long = SystemClock.elapsedRealtime()
+    ) {
+        if (fullFrameHash != 0L) {
+            verdictCache.record(
+                packageName = packageName,
+                dHash64 = fullFrameHash,
+                verdict = verdict,
+                category = category,
+                confidence = confidence,
+                reason = reason,
+                notificationText = notificationText,
+                sharpnessScore = sharpnessScore,
+                isBlurredPreview = isBlurredPreview,
+                nowElapsedMs = nowElapsedMs
+            )
+        }
+        // For UNSAFE tiles inside a mixed grid, also cache the specific offending tile hash
+        // so retrying or scrolling back to that tile blocks immediately without blocking safe tiles!
+        if (verdict == AiVerdict.UNSAFE && peakTileHash != 0L && peakTileHash != fullFrameHash) {
+            verdictCache.record(
+                packageName = packageName,
+                dHash64 = peakTileHash,
+                verdict = AiVerdict.UNSAFE,
+                category = category,
+                confidence = confidence,
+                reason = reason,
+                notificationText = notificationText,
+                sharpnessScore = sharpnessScore,
+                isBlurredPreview = false,
+                nowElapsedMs = nowElapsedMs
+            )
         }
     }
 
@@ -130,9 +203,9 @@ class OnDeviceVisualClassifier(
 
         val startMs = SystemClock.elapsedRealtime()
         try {
-            // Crop out top 7% status bar & bottom 8% navigation bar to avoid system chrome bias
+            // Crop out top 7% status bar & bottom 6% navigation bar so bottom-row thumbnails stay intact
             val cropTop = (sourceBitmap.height * 0.07f).toInt().coerceIn(0, sourceBitmap.height / 4)
-            val cropBottom = (sourceBitmap.height * 0.92f).toInt().coerceIn(cropTop + 16, sourceBitmap.height)
+            val cropBottom = (sourceBitmap.height * 0.94f).toInt().coerceIn(cropTop + 16, sourceBitmap.height)
             val cropLeft = 0
             val cropRight = sourceBitmap.width
 
@@ -147,6 +220,16 @@ class OnDeviceVisualClassifier(
                 return@withContext VisualFrameAnalysisResult.SkippedSecureOrBlank
             }
 
+            // Honor any lock-free cache invalidation from tab switches, evictions, or screen wake
+            val currentCacheGen = cacheGeneration.get()
+            if (currentCacheGen != observedCacheGeneration) {
+                observedCacheGeneration = currentCacheGen
+                lastFrameHash = 0L
+                hasLastFrameHash = false
+                lastFramePackage = ""
+                regionChangeTracker.reset()
+            }
+
             // 2. Full-frame body-coverage & blur/sharpness analysis + perceptual dHash (sub-ms)
             val fullCoverage = VisualRegionAnalyzer.analyzeBodyCoverage(pixels224, 224, 224)
             val currentHash = AdaptiveVisualScheduler.computeDHash64(pixels224, 224, 224)
@@ -156,7 +239,7 @@ class OnDeviceVisualClassifier(
                 AdaptiveVisualScheduler.isStaticFrame(lastFrameHash, currentHash, hasLastFrameHash)
 
             // Build candidate thumbnail/grid regions BEFORE deciding static skip so a single
-            // lazily loaded or blur->clear sharpening thumbnail in Google Images is NEVER skipped!
+            // lazily loaded or recommended-underneath thumbnail in Google Images is NEVER skipped!
             val candidateRegions = if (includeQuadrants) {
                 VisualRegionAnalyzer.buildCandidateRegions(
                     accessibilityImageRegions = accessibilityImageRegions,
@@ -164,18 +247,20 @@ class OnDeviceVisualClassifier(
                     contentTop = cropTop,
                     contentRight = cropRight,
                     contentBottom = cropBottom,
-                    maxRegions = 9
+                    maxRegions = 10
                 )
             } else {
                 emptyList()
             }
 
-            // Fast pre-screening of candidate tiles: compute per-region dHash + coverage/sharpness
+            // Fast 64x64 pre-screening of candidate tiles (12.25x fewer pixels than 224x224,
+            // leaving bitmap224/pixels224 untouched so zero full-viewport restore draw is needed!)
             data class ScreenedRegion(
                 val index: Int,
                 val rect: VisualRegionAnalyzer.PixelRect,
                 val coverage: VisualRegionAnalyzer.BodyCoverageMetrics,
-                val changedOrSharpened: Boolean
+                val changedOrSharpened: Boolean,
+                val dHash64: Long
             )
 
             val screenedRegions = if (candidateRegions.isNotEmpty()) {
@@ -183,29 +268,47 @@ class OnDeviceVisualClassifier(
                     for ((idx, rect) in candidateRegions.withIndex()) {
                         if (rect.width < 24 || rect.height < 24) continue
                         srcRect.set(rect.left, rect.top, rect.right, rect.bottom)
-                        canvas224.drawBitmap(sourceBitmap, srcRect, dstRect224, bilinearPaint)
-                        bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
-                        val rCoverage = VisualRegionAnalyzer.analyzeBodyCoverage(pixels224, 224, 224)
-                        val rHash = AdaptiveVisualScheduler.computeDHash64(pixels224, 224, 224)
+                        canvas64.drawBitmap(sourceBitmap, srcRect, dstRect64, bilinearPaint)
+                        bitmap64.getPixels(pixels64, 0, 64, 0, 0, 64, 64)
+                        val rCoverage = VisualRegionAnalyzer.analyzeBodyCoverage(pixels64, 64, 64)
+                        val rHash = AdaptiveVisualScheduler.computeDHash64(pixels64, 64, 64)
                         val rChanged = regionChangeTracker.hasRegionChangedOrSharpened(
                             packageName = packageName,
                             regionKey = idx,
                             dHash64 = rHash,
                             sharpnessScore = rCoverage.sharpnessScore
                         )
-                        add(ScreenedRegion(idx, rect, rCoverage, rChanged))
+                        add(ScreenedRegion(idx, rect, rCoverage, rChanged, rHash))
                     }
-                    // Restore full viewport into pixels224 for Stage 1 full-frame inference
-                    srcRect.set(cropLeft, cropTop, cropRight, cropBottom)
-                    canvas224.drawBitmap(sourceBitmap, srcRect, dstRect224, bilinearPaint)
-                    bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
                 }
             } else {
                 emptyList()
             }
 
+            val tileHashes = screenedRegions.map { it.dHash64 }
+            // Check cached UNSAFE fingerprints BEFORE static-skip so retries NEVER convert UNSAFE -> SAFE!
+            val cachedMatch = verdictCache.lookup(
+                packageName = packageName,
+                fullFrameHash = currentHash,
+                tileHashes = tileHashes,
+                currentSharpness = fullCoverage.sharpnessScore,
+                nowElapsedMs = startMs,
+                allowSafeReuse = false
+            )
+            if (cachedMatch != null && cachedMatch.verdict == AiVerdict.UNSAFE) {
+                ProtectionLatencyProfiler.recordUnsafeCacheHit()
+                return@withContext VisualFrameAnalysisResult.CachedUnsafe(
+                    category = cachedMatch.category ?: VisualCategory.EXPLICIT_NUDITY,
+                    confidence = cachedMatch.confidence.coerceAtLeast(0.85f),
+                    reason = cachedMatch.reason,
+                    notificationText = cachedMatch.notificationText,
+                    matchedHash = cachedMatch.dHash64
+                )
+            }
+
             val anyRegionChangedOrSharpened = screenedRegions.any { it.changedOrSharpened }
             if (globalStatic && !anyRegionChangedOrSharpened) {
+                ProtectionLatencyProfiler.recordStaticSkip()
                 _stats.update { it.copy(framesSkippedStatic = it.framesSkippedStatic + 1) }
                 return@withContext VisualFrameAnalysisResult.SkippedStatic
             }
@@ -213,7 +316,12 @@ class OnDeviceVisualClassifier(
             hasLastFrameHash = true
             lastFramePackage = packageName
 
-            // 3. Stage 1 — Primary INT8 explicit/nudity classifier on full content viewport
+            // Respect brief critical-memory cooldown ONLY for cold-reloading models when unloaded
+            if (nsfwRunner == null && resourceProfile.isInLowMemoryCooldown(startMs)) {
+                return@withContext VisualFrameAnalysisResult.Unavailable("Low-memory ML cooldown active")
+            }
+
+            // 3. Stage 1 — Primary INT8 explicit/nudity classifier on full content viewport FIRST
             val nsfw = ensureNsfwRunner()
                 ?: return@withContext VisualFrameAnalysisResult.Unavailable("Explicit model unavailable")
 
@@ -228,28 +336,36 @@ class OnDeviceVisualClassifier(
                 0f
             }
 
-            // 4. Stage 1b — Prioritized Thumbnail / Overlapping 3x3 Multi-Scale Region Scan
-            // Prioritizes changed/sharpened tiles and skin-bearing tiles; caps at 6 regions per
-            // frame to keep Vivo T4x inference fast and thermally safe; short-circuits immediately >= 0.80.
+            val budget = resourceProfile.budget
             var maxCropExplicit = 0f
             var quadrantScanned = false
             var regionsScanned = 1 // full viewport
             var peakCoverage = fullCoverage
             var peakCropRect: VisualRegionAnalyzer.PixelRect? = null
+            var peakTileHash = 0L
+            var earlyExited = explicitFull >= 0.80f
+            val tileExplicitScores = HashMap<Int, Float>(screenedRegions.size)
 
-            if (includeQuadrants && screenedRegions.isNotEmpty() && explicitFull < 0.80f) {
+            // 4. Stage 1b — Prioritized Thumbnail / Overlapping 3x3 Multi-Scale Region Scan
+            // Short-circuits immediately when full viewport already >= 0.80f or any tile >= 0.80f.
+            // Dynamically caps scanned tiles for 3 GB RAM (4 tiles) vs 8 GB Vivo T4x (6 tiles).
+            if (includeQuadrants && screenedRegions.isNotEmpty() && !earlyExited) {
                 quadrantScanned = true
                 val prioritized = screenedRegions
                     .sortedWith(
-                        compareByDescending<ScreenedRegion> { it.changedOrSharpened }
+                        compareByDescending<ScreenedRegion> { it.coverage.overallSkinRatio >= 0.045f }
+                            .thenByDescending { it.changedOrSharpened }
                             .thenByDescending { it.coverage.overallSkinRatio }
                             .thenByDescending { it.rect.fromAccessibility }
                     )
-                    .take(6)
+                    .take(budget.maxTilesPerFrame)
 
                 for (tile in prioritized) {
-                    // On a globally static screen, only inspect tiles that actually changed or sharpened
                     if (globalStatic && !tile.changedOrSharpened) continue
+                    // Skip near-empty/flat white tiles with zero skin unless explicitly changed
+                    if (!tile.changedOrSharpened && tile.coverage.overallSkinRatio < 0.015f && tile.coverage.sharpnessScore < 4f) {
+                        continue
+                    }
                     srcRect.set(tile.rect.left, tile.rect.top, tile.rect.right, tile.rect.bottom)
                     canvas224.drawBitmap(sourceBitmap, srcRect, dstRect224, bilinearPaint)
                     bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
@@ -257,81 +373,169 @@ class OnDeviceVisualClassifier(
                     val qOut = nsfw.infer(rgbBytes224)
                     regionsScanned++
                     val qProb = if (qOut.size >= 2) (qOut[1].toInt() and 0xFF) / 255f else 0f
+                    tileExplicitScores[tile.index] = qProb
                     if (qProb > maxCropExplicit) {
                         maxCropExplicit = qProb
                         if (qProb >= explicitFull) {
                             peakCoverage = tile.coverage
                             peakCropRect = tile.rect
+                            peakTileHash = tile.dHash64
                         }
                     }
-                    // Short-circuit immediately on unmistakable explicit thumbnail!
-                    if (maxCropExplicit >= 0.80f) break
+                    if (maxCropExplicit >= 0.80f) {
+                        earlyExited = true
+                        break
+                    }
                 }
-
-                // Keep peak suspicious crop loaded for Stage 3 scene context if crop dominated,
-                // otherwise restore full content viewport for Stage 3
-                val stage3Rect = if (peakCropRect != null && maxCropExplicit >= explicitFull + 0.12f) {
-                    peakCropRect
-                } else {
-                    VisualRegionAnalyzer.PixelRect(cropLeft, cropTop, cropRight, cropBottom)
-                }
-                srcRect.set(stage3Rect.left, stage3Rect.top, stage3Rect.right, stage3Rect.bottom)
-                canvas224.drawBitmap(sourceBitmap, srcRect, dstRect224, bilinearPaint)
-                bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
-                packRgbBytes224(pixels224, rgbBytes224)
             }
 
             val peakExplicit = max(explicitFull, maxCropExplicit)
 
-            // 5. Stage 2 — Smart-Gated BlazeFace 128x128 face & lip-kissing geometry
-            // Runs only when strict romantic recognition is enabled, frame isn't already hard-block,
-            // AND either video is playing or skin/explicit cues indicate human subjects (skips text pages!).
+            // 5. Stage 2 — Multi-Tile & Full-Viewport BlazeFace 128x128 Face / Kissing Geometry
+            // Fixes Google Images thumbnail blindness (Bug 1): running BlazeFace ONLY on a squished
+            // 128x128 full viewport reduces 300x350 thumbnails to ~35x20 px where kissing faces are
+            // undetectable. When scanning grids/thumbnails, also inspect top human/skin-bearing tiles!
             var faceInteractions = BlazeFaceDecoder.FaceInteractionScores()
+            var peakIntimateTileRect: VisualRegionAnalyzer.PixelRect? = null
+            var peakIntimateTileHash = 0L
             val shouldRunFaceStage = strictRomanticKissingEnabled &&
                 peakExplicit < 0.90f &&
-                (isVideoPlayback || peakCoverage.overallSkinRatio >= 0.05f || fullCoverage.overallSkinRatio >= 0.05f || peakExplicit >= 0.14f)
+                !resourceProfile.isInLowMemoryCooldown(startMs) &&
+                (isVideoPlayback ||
+                    peakCoverage.overallSkinRatio >= 0.04f ||
+                    fullCoverage.overallSkinRatio >= 0.04f ||
+                    peakExplicit >= 0.12f ||
+                    screenedRegions.any { it.coverage.overallSkinRatio >= 0.045f })
 
             if (shouldRunFaceStage) {
                 val face = ensureFaceRunner()
                 if (face != null) {
+                    // 5a. Full-viewport BlazeFace check (best for video playback & large previews)
                     srcRect.set(cropLeft, cropTop, cropRight, cropBottom)
                     canvas128.drawBitmap(sourceBitmap, srcRect, dstRect128, bilinearPaint)
                     bitmap128.getPixels(pixels128, 0, 128, 0, 0, 128, 128)
                     packNormalizedRgbFloats128(pixels128, rgbFloats128)
-                    val (regressors, classificators) = face.infer(rgbFloats128)
-                    val faces = BlazeFaceDecoder.decodeFaces(regressors, classificators)
-                    faceInteractions = BlazeFaceDecoder.analyzeFaceInteractions(faces)
+                    val (fullReg, fullCls) = face.infer(rgbFloats128)
+                    val fullFaces = BlazeFaceDecoder.decodeFaces(fullReg, fullCls)
+                    faceInteractions = BlazeFaceDecoder.analyzeFaceInteractions(fullFaces)
+
+                    // 5b. Tile-level BlazeFace for Google Images / thumbnail grids where kissing pairs
+                    // occupy a single tile (capped at 2 tiles on 3 GB RAM, 3 tiles on 8 GB Vivo T4x).
+                    if (includeQuadrants &&
+                        screenedRegions.isNotEmpty() &&
+                        faceInteractions.kissingGeometryScore < 0.72f
+                    ) {
+                        val faceCandidateTiles = screenedRegions
+                            .filter {
+                                it.coverage.overallSkinRatio >= 0.035f ||
+                                    (tileExplicitScores[it.index] ?: 0f) >= 0.14f
+                            }
+                            .sortedWith(
+                                compareByDescending<ScreenedRegion> { tileExplicitScores[it.index] ?: 0f }
+                                    .thenByDescending { it.coverage.overallSkinRatio }
+                                    .thenByDescending { it.changedOrSharpened }
+                            )
+                            .take(budget.maxBlazeFaceTilesPerFrame)
+
+                        for (tile in faceCandidateTiles) {
+                            srcRect.set(tile.rect.left, tile.rect.top, tile.rect.right, tile.rect.bottom)
+                            canvas128.drawBitmap(sourceBitmap, srcRect, dstRect128, bilinearPaint)
+                            bitmap128.getPixels(pixels128, 0, 128, 0, 0, 128, 128)
+                            packNormalizedRgbFloats128(pixels128, rgbFloats128)
+                            val (tReg, tCls) = face.infer(rgbFloats128)
+                            val tFaces = BlazeFaceDecoder.decodeFaces(tReg, tCls)
+                            val tInteract = BlazeFaceDecoder.analyzeFaceInteractions(tFaces)
+
+                            val tileBetter =
+                                tInteract.kissingGeometryScore > faceInteractions.kissingGeometryScore ||
+                                    (tInteract.kissingGeometryScore == faceInteractions.kissingGeometryScore &&
+                                        tInteract.intimateProximityScore > faceInteractions.intimateProximityScore)
+                            if (tileBetter) {
+                                faceInteractions = tInteract
+                                peakIntimateTileRect = tile.rect
+                                peakIntimateTileHash = tile.dHash64
+                                if (tile.coverage.overallSkinRatio > peakCoverage.overallSkinRatio) {
+                                    peakCoverage = tile.coverage
+                                }
+                            }
+                            if (faceInteractions.kissingGeometryScore >= 0.72f) break
+                        }
+                    }
                 }
             }
 
-            // 6. Stage 3 — Smart-Gated Scene Context EfficientNet-Lite0 INT8
-            // Runs when visual explicit/skin/face cues warrant apparel, modesty, anime, or religious verification
-            // (eliminates wasteful 1000-class runs on plain text articles & neutral home feeds!).
+            if (peakTileHash == 0L && peakIntimateTileHash != 0L) {
+                peakTileHash = peakIntimateTileHash
+            }
+
+            // 6. Stage 3 — Smart-Gated Multi-Tile Scene Context EfficientNet-Lite0 INT8
+            // Inspects up to `maxSceneContextTilesPerFrame` (1 on 3 GB, 2 on 4 GB/8 GB) most
+            // suspicious/intimate/skin-bearing tiles so small-window & recommended-underneath
+            // lingerie/bedroom/suggestive posters are caught BEFORE the user taps to open them!
             var religiousScore = 0f
             var femaleSwimwearLingerieScore = 0f
             var suggestiveApparelScore = 0f
             var animeDomainScore = 0f
             var ordinaryNeutralScore = 0f
 
-            val shouldRunSceneContext = peakExplicit >= 0.16f ||
-                peakCoverage.overallSkinRatio >= 0.09f ||
-                fullCoverage.overallSkinRatio >= 0.10f ||
-                faceInteractions.kissingGeometryScore >= 0.30f ||
-                faceInteractions.intimateProximityScore >= 0.40f
+            val maxTileSkin = screenedRegions.maxOfOrNull { it.coverage.overallSkinRatio } ?: 0f
+            val shouldRunSceneContext = !resourceProfile.isInLowMemoryCooldown(startMs) && (
+                peakExplicit >= 0.16f ||
+                    peakCoverage.overallSkinRatio >= 0.08f ||
+                    fullCoverage.overallSkinRatio >= 0.09f ||
+                    maxTileSkin >= 0.08f ||
+                    faceInteractions.kissingGeometryScore >= 0.30f ||
+                    faceInteractions.intimateProximityScore >= 0.40f
+                )
 
             if (shouldRunSceneContext) {
                 val scene = ensureSceneRunner()
                 if (scene != null) {
-                    val probs = scene.infer(rgbBytes224)
-                    if (probs.size >= 1000) {
-                        religiousScore = sumAndPeakClassGroup(probs, RELIGIOUS_DEVOTIONAL_INDICES)
-                        femaleSwimwearLingerieScore = sumAndPeakClassGroup(probs, FEMALE_SWIMWEAR_LINGERIE_INDICES)
-                        val bedroomRevealing = sumAndPeakClassGroup(probs, REVEALING_BEDROOM_INDICES)
-                        suggestiveApparelScore = max(femaleSwimwearLingerieScore, bedroomRevealing)
-                        animeDomainScore = sumAndPeakClassGroup(probs, ANIME_COMIC_INDICES)
-                        ordinaryNeutralScore = sumAndPeakClassGroup(probs, ORDINARY_NEUTRAL_INDICES)
+                    val stage3Targets = LinkedHashSet<VisualRegionAnalyzer.PixelRect>(3)
+                    if (peakCropRect != null && maxCropExplicit >= explicitFull + 0.06f) {
+                        stage3Targets.add(peakCropRect)
+                    }
+                    if (peakIntimateTileRect != null &&
+                        (faceInteractions.kissingGeometryScore >= 0.35f || faceInteractions.intimateProximityScore >= 0.42f)
+                    ) {
+                        stage3Targets.add(peakIntimateTileRect)
+                    }
+                    if (includeQuadrants && stage3Targets.size < budget.maxSceneContextTilesPerFrame) {
+                        val topSkinTile = screenedRegions
+                            .filter { it.coverage.overallSkinRatio >= 0.07f }
+                            .maxByOrNull { it.coverage.overallSkinRatio + (tileExplicitScores[it.index] ?: 0f) }
+                        if (topSkinTile != null) {
+                            stage3Targets.add(topSkinTile.rect)
+                        }
+                    }
+                    if (stage3Targets.isEmpty()) {
+                        stage3Targets.add(VisualRegionAnalyzer.PixelRect(cropLeft, cropTop, cropRight, cropBottom))
+                    }
+
+                    for (stage3Rect in stage3Targets.take(budget.maxSceneContextTilesPerFrame)) {
+                        srcRect.set(stage3Rect.left, stage3Rect.top, stage3Rect.right, stage3Rect.bottom)
+                        canvas224.drawBitmap(sourceBitmap, srcRect, dstRect224, bilinearPaint)
+                        bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
+                        packRgbBytes224(pixels224, rgbBytes224)
+
+                        val probs = scene.infer(rgbBytes224)
+                        if (probs.size >= 1000) {
+                            religiousScore = max(religiousScore, sumAndPeakClassGroup(probs, RELIGIOUS_DEVOTIONAL_INDICES))
+                            val tileFemaleSw = sumAndPeakClassGroup(probs, FEMALE_SWIMWEAR_LINGERIE_INDICES)
+                            femaleSwimwearLingerieScore = max(femaleSwimwearLingerieScore, tileFemaleSw)
+                            val bedroomRevealing = sumAndPeakClassGroup(probs, REVEALING_BEDROOM_INDICES)
+                            suggestiveApparelScore = max(suggestiveApparelScore, max(tileFemaleSw, bedroomRevealing))
+                            animeDomainScore = max(animeDomainScore, sumAndPeakClassGroup(probs, ANIME_COMIC_INDICES))
+                            ordinaryNeutralScore = max(ordinaryNeutralScore, sumAndPeakClassGroup(probs, ORDINARY_NEUTRAL_INDICES))
+                        }
                     }
                 }
+            }
+
+            // On 3 GB low-RAM devices, immediately release secondary Stage 2 & Stage 3 models after
+            // an escalated frame so steady-state native heap holds only Stage 1 (or zero when idle).
+            if (budget.unloadSecondaryModelsAfterFrame) {
+                closeSecondaryRunnersLocked()
             }
 
             val totalElapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
@@ -339,6 +543,14 @@ class OnDeviceVisualClassifier(
             lastInferenceElapsedMs = SystemClock.elapsedRealtime()
             analyzedCount++
             totalInferenceMs += totalElapsed
+
+            ProtectionLatencyProfiler.recordVisualFrame(
+                captureMs = captureElapsedMs.coerceAtLeast(0L),
+                preprocessMs = preprocessMs,
+                inferenceMs = inferenceOnlyMs,
+                endToEndMs = captureElapsedMs.coerceAtLeast(0L) + totalElapsed,
+                earlyExited = earlyExited
+            )
 
             _stats.update {
                 it.copy(
@@ -379,7 +591,10 @@ class OnDeviceVisualClassifier(
                 inferenceMs = totalElapsed,
                 preprocessMs = preprocessMs,
                 quadrantScanPerformed = quadrantScanned,
-                regionsScanned = regionsScanned
+                regionsScanned = regionsScanned,
+                fullFrameHash = currentHash,
+                peakTileHash = peakTileHash,
+                tileHashes = tileHashes
             )
         } catch (t: Throwable) {
             Log.w(TAG, "Visual frame inference error: ${t.message}")
@@ -417,9 +632,10 @@ class OnDeviceVisualClassifier(
      */
     suspend fun releaseIdleModels(force: Boolean = false) = withContext(mlDispatcher) {
         val now = SystemClock.elapsedRealtime()
+        val idleLimitMs = resourceProfile.budget.idleUnloadMs
         if (!force &&
             lastInferenceElapsedMs > 0L &&
-            (now - lastInferenceElapsedMs) < AdaptiveVisualScheduler.IDLE_UNLOAD_MS
+            (now - lastInferenceElapsedMs) < idleLimitMs
         ) {
             return@withContext
         }
@@ -436,13 +652,7 @@ class OnDeviceVisualClassifier(
         mlExecutor.shutdown()
     }
 
-    private fun closeAllRunnersLocked() {
-        try {
-            nsfwRunner?.close()
-        } catch (_: Throwable) {
-        }
-        nsfwRunner = null
-
+    private fun closeSecondaryRunnersLocked() {
         try {
             faceRunner?.close()
         } catch (_: Throwable) {
@@ -456,11 +666,20 @@ class OnDeviceVisualClassifier(
         sceneRunner = null
     }
 
+    private fun closeAllRunnersLocked() {
+        try {
+            nsfwRunner?.close()
+        } catch (_: Throwable) {
+        }
+        nsfwRunner = null
+        closeSecondaryRunnersLocked()
+    }
+
     private fun ensureNsfwRunner(): Uint8ModelRunner? {
         nsfwRunner?.let { return it }
         return try {
             val file = stageModelAsset(context, ASSET_NSFW_EXPLICIT, MODEL_VERSION)
-            val runner = Uint8ModelRunner(file.absolutePath, 224 * 224 * 3)
+            val runner = Uint8ModelRunner(file.absolutePath, 224 * 224 * 3, resourceProfile.budget)
             nsfwRunner = runner
             _stats.update {
                 it.copy(
@@ -487,7 +706,7 @@ class OnDeviceVisualClassifier(
         faceRunner?.let { return it }
         return try {
             val file = stageModelAsset(context, ASSET_BLAZE_FACE, MODEL_VERSION)
-            val runner = BlazeFaceModelRunner(file.absolutePath)
+            val runner = BlazeFaceModelRunner(file.absolutePath, resourceProfile.budget)
             faceRunner = runner
             _stats.update { current ->
                 if (current.degradedReason?.contains("face", ignoreCase = true) == true) {
@@ -508,7 +727,7 @@ class OnDeviceVisualClassifier(
         sceneRunner?.let { return it }
         return try {
             val file = stageModelAsset(context, ASSET_SCENE_CONTEXT, MODEL_VERSION)
-            val runner = Uint8ModelRunner(file.absolutePath, 224 * 224 * 3)
+            val runner = Uint8ModelRunner(file.absolutePath, 224 * 224 * 3, resourceProfile.budget)
             sceneRunner = runner
             _stats.update { current ->
                 if (current.degradedReason?.contains("scene", ignoreCase = true) == true) {
@@ -561,7 +780,8 @@ class OnDeviceVisualClassifier(
 
     private class Uint8ModelRunner(
         modelPath: String,
-        inputByteCount: Int
+        inputByteCount: Int,
+        budget: ResourceBudgetConfig
     ) : AutoCloseable {
         val acceleratorLabel: String
         private val model: CompiledModel
@@ -569,7 +789,7 @@ class OnDeviceVisualClassifier(
         private val outputs: List<TensorBuffer>
 
         init {
-            val (createdModel, label) = createAcceleratedModel(modelPath)
+            val (createdModel, label) = createAcceleratedModel(modelPath, budget)
             model = createdModel
             acceleratorLabel = label
             inputs = model.createInputBuffers()
@@ -606,7 +826,8 @@ class OnDeviceVisualClassifier(
     }
 
     private class BlazeFaceModelRunner(
-        modelPath: String
+        modelPath: String,
+        budget: ResourceBudgetConfig
     ) : AutoCloseable {
         private val model: CompiledModel
         private val inputs: List<TensorBuffer>
@@ -615,7 +836,7 @@ class OnDeviceVisualClassifier(
         private var classificatorIndex: Int = 1
 
         init {
-            val (createdModel, _) = createAcceleratedModel(modelPath)
+            val (createdModel, _) = createAcceleratedModel(modelPath, budget)
             model = createdModel
             inputs = model.createInputBuffers()
             outputs = model.createOutputBuffers()
@@ -668,26 +889,30 @@ class OnDeviceVisualClassifier(
 
         private val sharedEnvironment: Environment by lazy { Environment.create() }
 
-        private fun optimalCpuThreads(): Int {
-            return Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-        }
-
         /**
-         * Tries LiteRT GPU acceleration first (for sub-15ms mobile inference) and falls back
-         * cleanly to multi-threaded INT8 CPU (2–4 threads) on devices/ops where GPU is unsupported.
+         * Hardware-tiered model compilation:
+         *  - On 3 GB RAM devices (`preferGpuDelegate == false`), skips GPU delegate directly to
+         *    avoid 30–60 MB native GPU shader/arena overhead and uses 2-thread INT8 CPU.
+         *  - On mid/high-RAM devices (e.g. Vivo T4x 8 GB), tries GPU first with clean multi-thread
+         *    INT8 CPU fallback.
          */
-        private fun createAcceleratedModel(modelPath: String): Pair<CompiledModel, String> {
-            val gpuModel = runCatching {
-                CompiledModel.create(
-                    modelPath,
-                    CompiledModel.Options(Accelerator.GPU),
-                    sharedEnvironment
-                )
-            }.getOrNull()
-            if (gpuModel != null) {
-                return gpuModel to "LiteRT GPU"
+        private fun createAcceleratedModel(
+            modelPath: String,
+            budget: ResourceBudgetConfig
+        ): Pair<CompiledModel, String> {
+            if (budget.preferGpuDelegate) {
+                val gpuModel = runCatching {
+                    CompiledModel.create(
+                        modelPath,
+                        CompiledModel.Options(Accelerator.GPU),
+                        sharedEnvironment
+                    )
+                }.getOrNull()
+                if (gpuModel != null) {
+                    return gpuModel to "LiteRT GPU"
+                }
             }
-            val threads = optimalCpuThreads()
+            val threads = budget.cpuThreads.coerceIn(2, 4)
             val cpuModel = CompiledModel.create(
                 modelPath,
                 CompiledModel.Options(Accelerator.CPU).apply {
@@ -695,7 +920,7 @@ class OnDeviceVisualClassifier(
                 },
                 sharedEnvironment
             )
-            return cpuModel to "LiteRT INT8 ${threads}-thread CPU"
+            return cpuModel to "LiteRT INT8 ${threads}-thread CPU (${budget.tier.name})"
         }
 
         // Verified ImageNet-1000 class indices from embedded labels_without_background.txt
@@ -782,8 +1007,10 @@ class OnDeviceVisualClassifier(
                 runCatching { targetFile.delete() }
             }
             targetDir.listFiles()?.forEach { existing ->
-                if (existing.name.endsWith("-$safeFileName") && existing != targetFile) {
-                    existing.delete()
+                val isStaleVersion = existing.name.endsWith("-$safeFileName") && existing != targetFile
+                val isOrphanTmp = existing.name.endsWith(".tmp")
+                if (isStaleVersion || isOrphanTmp) {
+                    runCatching { existing.delete() }
                 }
             }
             val tmpFile = File("${targetFile.path}.tmp")

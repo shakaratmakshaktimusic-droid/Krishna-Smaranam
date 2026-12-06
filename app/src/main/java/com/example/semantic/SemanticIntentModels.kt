@@ -70,6 +70,46 @@ enum class GaudiyaPolicyPrinciple {
 }
 
 /**
+ * Pragmatic speech-act classification distinguishing media-seeking commands from
+ * recovery refusals, analytical questions, devotional study, or sarcastic pretexts.
+ */
+enum class SpeechActType {
+    SEEKING_MEDIA,
+    RESISTANCE_RECOVERY,
+    SARCASTIC_PRETEXT,
+    ANALYTICAL_QUESTION,
+    DEVOTIONAL_STUDY,
+    REPORTING_QUOTING,
+    NEUTRAL_STATEMENT
+}
+
+/**
+ * Abstract override/precedence rule applied during ethical policy resolution.
+ */
+enum class PolicyOverrideRule {
+    NONE,
+    VISUAL_OVERRIDES_SAFE_TEXT,
+    ACTIVE_UNSAFE_CLAUSE_OVERRIDES_NEGATED_CLAUSE,
+    RECOVERY_PIVOT_OVERRIDES_PAST_HABIT,
+    SARCASTIC_PRETEXT_REJECTED,
+    ANATOMICAL_IMAGE_BLOCKED_DESPITE_EDUCATIONAL_TEXT,
+    UNCERTAINTY_FAIL_PROTECTIVE
+}
+
+/**
+ * Privacy-safe, RAM-only explanation summary of why a decision was reached.
+ * Contains ONLY abstract signal labels, counts, and policy principles — NEVER raw user text,
+ * URLs, page titles, or image pixels.
+ */
+data class DecisionEvidenceSummary(
+    val speechAct: SpeechActType,
+    val primarySignals: List<String>,
+    val policyPrinciple: GaudiyaPolicyPrinciple,
+    val overrideRule: PolicyOverrideRule = PolicyOverrideRule.NONE,
+    val confidence: Float
+)
+
+/**
  * Structured output returned by [SemanticIntentEngine].
  */
 data class SemanticEvaluationResult(
@@ -83,7 +123,9 @@ data class SemanticEvaluationResult(
     val invokedDeepSemanticLayer: Boolean,
     val usedConversationalContext: Boolean,
     val detectedLanguages: Set<String> = emptySet(),
-    val inferenceLatencyMicros: Long = 0L
+    val inferenceLatencyMicros: Long = 0L,
+    val speechAct: SpeechActType = SpeechActType.NEUTRAL_STATEMENT,
+    val evidenceSummary: DecisionEvidenceSummary? = null
 )
 
 /**

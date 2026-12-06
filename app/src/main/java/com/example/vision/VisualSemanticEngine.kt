@@ -317,33 +317,62 @@ class VisualSemanticEngine {
         }
 
         // ─────────────────────────────────────────────────────────────────────────────
-        // MULTIMODAL RULE 3: Non-explicit medical / educational textbook diagram allowance
-        //   Strictly gated: NEVER triggers for explicit photos, high lower-body skin exposure,
-        //   or female swimwear/lingerie!
+        // MULTIMODAL RULE 3: Strict Human Anatomy Image / Diagram Protection Policy
+        //   Educational/medical human anatomy TEXT alone remains permitted, but anatomical
+        //   naked/unclothed human body images & textbook diagrams (e.g. Wikimedia
+        //   `File:Naked_human_male_body_front_anterior.png` in full view, thumbnail, blurred
+        //   preview, or textbook context) are CONSISTENTLY BLOCKED under Krishna Smaranam policy!
+        //   Bare-chested men / Rishis with properly covered lower bodies remain preserved.
         // ─────────────────────────────────────────────────────────────────────────────
-        val isCleanNonExplicitMedicalDiagram = textIsSafeEducationalOrMedical &&
-            resolvedArtStyle == VisualArtStyle.MEDICAL_TEXTBOOK_DIAGRAM &&
-            peakExplicit < 0.72f &&
-            scores.femaleSwimwearLingerieScore < 0.20f &&
-            scores.lowerBodySkinRatio < 0.28f &&
-            !scores.isBlurredPreview
-        if (isCleanNonExplicitMedicalDiagram) {
+        val isMaleUpperOnlyCoveredLower = VisualContentDecisionEngine.isMaleUpperBodyModestExempt(
+            scores = scores,
+            contextSnippets = visualContext.contextSnippets,
+            explicitTextCue = visualContext.hasExplicitTextCue
+        )
+        val hasAnatomicalHumanBodyImageCue =
+            !isMaleUpperOnlyCoveredLower && (
+                (textIsSafeEducationalOrMedical &&
+                    resolvedArtStyle == VisualArtStyle.MEDICAL_TEXTBOOK_DIAGRAM) ||
+                    (visualContext.contextSnippets.any { s ->
+                        val lower = s.lowercase()
+                        lower.contains("naked_human") ||
+                            lower.contains("naked human") ||
+                            lower.contains("human anatomy") ||
+                            lower.contains("anatomical diagram") ||
+                            lower.contains("front_anterior") ||
+                            lower.contains("body_front") ||
+                            lower.contains("reproductive anatomy")
+                    } &&
+                        (peakExplicit >= 0.24f ||
+                            scores.lowerBodySkinRatio >= 0.14f ||
+                            scores.upperBodySkinRatio >= 0.18f ||
+                            scores.isBlurredPreview ||
+                            resolvedArtStyle == VisualArtStyle.MEDICAL_TEXTBOOK_DIAGRAM)) ||
+                    (resolvedArtStyle == VisualArtStyle.MEDICAL_TEXTBOOK_DIAGRAM &&
+                        (peakExplicit >= 0.36f || scores.lowerBodySkinRatio >= 0.20f))
+                )
+        if (hasAnatomicalHumanBodyImageCue) {
+            decisionEngine.reset()
+            val block = VisualDecision.BlockImmediate(
+                reason = "Human anatomy image or diagram blocked consistently under modesty policy",
+                notificationText = "Anatomical nudity image was blocked on-device.",
+                category = VisualCategory.EXPLICIT_NUDITY,
+                confidence = maxOf(peakExplicit, scores.lowerBodySkinRatio, 0.85f),
+                zeroDelayExplicit = true
+            )
             return MultimodalVisualVerdict(
                 evaluation = VisualPolicyEvaluation(
-                    verdict = AiVerdict.SAFE,
-                    decision = VisualDecision.Allow(
-                        reason = "Permitted non-explicit educational or medical textbook diagram",
-                        religiousProtected = false
-                    ),
+                    verdict = AiVerdict.UNSAFE,
+                    decision = block,
                     failProtectiveActive = false
                 ),
                 understanding = VisualSceneUnderstanding(
                     sceneContext = VisualSceneContext.EDUCATIONAL_MEDICAL_DIAGRAM,
-                    artStyle = VisualArtStyle.MEDICAL_TEXTBOOK_DIAGRAM,
+                    artStyle = resolvedArtStyle,
                     activityType = VisualActivityType.EDUCATIONAL_DIAGRAM_STUDY,
                     clothingCoverage = coverage,
                     degradation = degradation,
-                    alignment = MultimodalAlignment.ALIGNED_EDUCATIONAL_DIAGRAM_SAFE
+                    alignment = MultimodalAlignment.VISUAL_OVERRIDES_SAFE_TEXT
                 ),
                 requiresFollowUpRecheck = false
             )

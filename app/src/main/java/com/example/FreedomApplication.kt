@@ -69,11 +69,9 @@ class FreedomApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (!::container.isInitialized) return
-        @Suppress("DEPRECATION")
-        val shouldUnloadModels = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        val shouldUnloadModels = container.visualClassifier.resourceProfile.onTrimMemory(level)
         if (shouldUnloadModels) {
+            com.example.diagnostics.ProtectionLatencyProfiler.recordMemoryPressureEvent()
             container.semanticIntentEngine.clearContext()
             appScope.launch {
                 container.visualClassifier.releaseIdleModels(force = true)
