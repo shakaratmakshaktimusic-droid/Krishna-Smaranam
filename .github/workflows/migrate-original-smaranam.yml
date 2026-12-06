@@ -1,0 +1,141 @@
+name: Migrate Original Smaranam into Main
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/migrate-original-smaranam.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  migrate:
+    if: "!contains(github.event.head_commit.message || '', '[smaranam-migration]')"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Krishna-Smaranam
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch original Smaranam source
+        run: |
+          git clone --depth 1 https://github.com/shakaratmakshaktimusic-droid/Smaranam.git /tmp/original-smaranam
+
+      - name: Replace the separate AI Guard app with original Smaranam
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/krishna-smaranam-preserve
+          cp .github/workflows/android-ci.yml /tmp/krishna-smaranam-preserve/android-ci.yml
+          cp .github/workflows/migrate-original-smaranam.yml /tmp/krishna-smaranam-preserve/migrate-original-smaranam.yml
+          cp gradlew /tmp/krishna-smaranam-preserve/gradlew
+          cp gradle/wrapper/gradle-wrapper.jar /tmp/krishna-smaranam-preserve/gradle-wrapper.jar
+          cp metadata.json /tmp/krishna-smaranam-preserve/metadata.json
+
+          rsync -a --delete \
+            --exclude='/.git/' \
+            --exclude='/public/' \
+            --exclude='/metadata.json' \
+            --exclude='/gradlew' \
+            --exclude='/gradle/wrapper/gradle-wrapper.jar' \
+            --exclude='/.github/workflows/android-ci.yml' \
+            --exclude='/.github/workflows/migrate-original-smaranam.yml' \
+            /tmp/original-smaranam/ ./
+
+          mkdir -p .github/workflows gradle/wrapper
+          cp /tmp/krishna-smaranam-preserve/android-ci.yml .github/workflows/android-ci.yml
+          cp /tmp/krishna-smaranam-preserve/migrate-original-smaranam.yml .github/workflows/migrate-original-smaranam.yml
+          cp /tmp/krishna-smaranam-preserve/gradlew ./gradlew
+          cp /tmp/krishna-smaranam-preserve/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.jar
+          cp /tmp/krishna-smaranam-preserve/metadata.json ./metadata.json
+          chmod +x ./gradlew
+
+          sed -i 's/applicationId = "com\.aistudio\.freedom\.kxrmvq"/applicationId = "com.aistudio.aicontentguard.qvzmxr"/' app/build.gradle.kts
+          grep -F 'applicationId = "com.aistudio.aicontentguard.qvzmxr"' app/build.gradle.kts
+
+      - name: Record AI integration requirements for Gemini
+        shell: bash
+        run: |
+          cat > AI_INTEGRATION_REQUIREMENTS.md <<'EOF'
+          # Smaranam AI Integration — Non-Negotiable Requirements
+
+          This repository must remain the original Smaranam application. The goal is
+          the original app plus a correctly integrated AI layer, not a replacement app.
+
+          ## Preserve the original application
+          - Keep the original Smaranam UI, navigation, themes, scripture cards, devotional
+            identity, settings, protection engine, blocklists, services, YouTube integration,
+            subscription synchronization, schedules, and existing working behavior.
+          - Do not introduce a separate AI dashboard, new top-level AI tab, or a replacement
+            app shell.
+          - If AI controls are needed, place a small optional section inside the existing
+            Settings screen.
+          - Keep applicationId exactly "com.aistudio.aicontentguard.qvzmxr".
+
+          ## AI privacy and architecture
+          - AI inference must run locally on the device and work offline.
+          - Never upload screenshots, video frames, OCR text, accessibility-node content,
+            browsing activity, or personal content to Gemini, Firebase, or another cloud AI.
+          - Gemini is the development assistant, not a remote content-inspection service.
+          - The AI module must not request, own, or independently control Android
+            Accessibility permissions. Keep Android permission and capture ownership in the
+            existing Smaranam services.
+          - Analyze ephemeral in-memory data only; do not save screenshots or frames.
+          - Do not add Firebase AI Logic or cloud dependencies unless the owner explicitly
+            confirms the Firebase project configuration and changes the privacy requirement.
+          - Never embed API keys, credentials, or private tokens in the APK.
+
+          ## AI verdict contract
+          - The classifier's external result must be exactly one of: "safe", "unsafe",
+            or "uncertain".
+          - The existing Smaranam protection engine remains the authority for enforcement.
+          - "unsafe" must invoke the existing protection/blocking path.
+          - "uncertain" must follow the existing strict protection policy; missing or failed
+            models must never be falsely reported as "safe".
+          - Keep text/domain protection working independently if visual AI is unavailable.
+
+          ## Detection policy
+          - Detect explicit nudity, pornography, sexual activity, sexualized animation,
+            kissing, romantic/intimate scenes, suggestive poses, thumbnails, and video frames.
+          - Detect obfuscated words, Unicode lookalikes, spacing/punctuation tricks, and
+            supported multilingual variants.
+          - Real photographic human-anatomy/nudity imagery is not exempt merely because a
+            search is described as educational or medical. Only drawn educational diagrams
+            are eligible for the requested educational exception.
+          - Preserve the devotional exception for genuine sacred/devotional artwork, deities,
+            temples, scriptures, and devotional videos. A devotional keyword must never
+            override unmistakably explicit pornography or explicit sexual content.
+          - Keep approved devotional/educational YouTube access and existing channel controls
+            working.
+
+          ## Performance and implementation discipline
+          - Prefer the existing bundled, quantized on-device models and inference pipeline.
+          - Keep total bundled ML model assets under 15 MB unless the owner approves otherwise.
+          - Lazy-load expensive stages, reuse buffers, skip unchanged frames, release idle
+            models, and avoid unnecessary background capture or inference.
+          - Do not duplicate the existing protection engine or add a second competing
+            enforcement architecture.
+          - Add focused tests for explicit content, kissing/intimacy, obfuscation, multilingual
+            text, devotional exceptions, real-vs-drawn anatomy, uncertain results, model
+            failure, and preservation of existing Smaranam behavior.
+          - Before changing architecture or UI, inspect the original implementation and explain
+            the exact files and behavior that would change.
+          EOF
+
+      - name: Commit original Smaranam migration to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No migration changes detected."
+            exit 0
+          fi
+          git commit -m "[smaranam-migration] Restore original Smaranam with requested application ID"
+          git push origin HEAD:main
