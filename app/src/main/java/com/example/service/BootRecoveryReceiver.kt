@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Restores local blocklist cache, checks protection health after device reboot or app update,
- * and posts a recovery alert if Android requires user re-consent (e.g., MediaProjection or VPN).
+ * and posts a recovery alert if Android requires user re-consent (MediaProjection).
  */
 class BootRecoveryReceiver : BroadcastReceiver() {
 
@@ -34,9 +34,6 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 val settings = app?.preferencesRepository?.settingsFlow?.first()
                 if (settings?.protectionEnabled == true) {
                     val status = SystemPermissionInspector.inspect(context)
-                    if (settings.localDnsVpnEnabled && status.vpnConsentPrepared) {
-                        LocalDnsVpnService.start(context)
-                    }
                     if (!status.accessibilityEnabled || !status.deviceAdminActive || settings.visualFrameInspectionEnabled) {
                         postPostBootRecoveryAlert(context, status, settings.visualFrameInspectionEnabled)
                     }
