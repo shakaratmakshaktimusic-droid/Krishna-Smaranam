@@ -40,7 +40,9 @@ import com.example.domain.YouTubeChannelVerificationTracker
 import com.example.domain.YouTubeClientRegistry
 import com.example.domain.YouTubeStudyEngine
 import com.example.domain.YouTubeSubscriptionSyncEngine
+import com.example.vision.AiVerdict
 import com.example.vision.AdaptiveVisualScheduler
+import com.example.vision.toAiVerdict
 import com.example.vision.MediaProjectionBurstService
 import com.example.vision.VisualAnalysisContext
 import com.example.vision.VisualDecision
@@ -2362,15 +2364,16 @@ class FreedomAccessibilityService : AccessibilityService() {
             nowElapsedMs = SystemClock.elapsedRealtime()
         )
 
-        when (decision) {
-            is VisualDecision.BlockImmediate -> {
-                container.visualClassifier.recordBlockCategory(decision.category)
+        when (decision.toAiVerdict()) {
+            AiVerdict.UNSAFE -> {
+                val blockDecision = decision as? VisualDecision.BlockImmediate ?: return
+                container.visualClassifier.recordBlockCategory(blockDecision.category)
                 mainHandler.removeCallbacks(visualRecheckRunnable)
                 mainHandler.post {
                     if (activeVisualForegroundPkg != pkg) return@post
                     enforceVisualBlockDecision(
                         pkg = pkg,
-                        decision = decision,
+                        decision = blockDecision,
                         isYouTubeClient = isYouTubeClient,
                         ytScreenMode = ytScreenMode,
                         ytMiniBounds = ytMiniBounds,
@@ -2382,7 +2385,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                 }
             }
 
-            is VisualDecision.EscalateBorderlineBurst -> {
+            AiVerdict.UNCERTAIN -> {
+                if (decision !is VisualDecision.EscalateBorderlineBurst) return
                 val delayMs = AdaptiveVisualScheduler.requiredIntervalMs(
                     isBurstEscalated = true,
                     isMediaProjectionActive = burstServiceActive,
@@ -2392,7 +2396,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                 mainHandler.postDelayed(visualRecheckRunnable, delayMs)
             }
 
-            is VisualDecision.Allow -> {
+            AiVerdict.SAFE -> {
                 if (isVideoLikely && activeVisualForegroundPkg == pkg) {
                     mainHandler.removeCallbacks(visualRecheckRunnable)
                     mainHandler.postDelayed(
