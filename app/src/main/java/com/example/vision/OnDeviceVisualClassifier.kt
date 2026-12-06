@@ -135,9 +135,8 @@ class OnDeviceVisualClassifier(
                 _stats.update { it.copy(framesSkippedStatic = it.framesSkippedStatic + 1) }
                 return@withContext VisualFrameAnalysisResult.SkippedStatic
             }
-            lastFrameHash = currentHash
-            hasLastFrameHash = true
-            lastFramePackage = packageName
+            // Do not commit the static-frame fingerprint until every required model stage succeeds.
+            // Otherwise a failed first inference could make the next identical frame look "safe".
 
             // 3. Stage 1 — Primary INT8 explicit/nudity classifier on full content viewport
             val nsfw = ensureNsfwRunner()
@@ -145,11 +144,11 @@ class OnDeviceVisualClassifier(
 
             packRgbBytes224(pixels224, rgbBytes224)
             val fullNsfwOut = nsfw.infer(rgbBytes224)
-            val explicitFull = if (fullNsfwOut.size >= 2) {
-                (fullNsfwOut[1].toInt() and 0xFF) / 255f
-            } else {
-                0f
+            if (fullNsfwOut.size < 2) {
+                return@withContext VisualFrameAnalysisResult.Unavailable("Explicit model returned an invalid output tensor")
             }
+            // Upstream model dict order is: index 0 = nonnude, index 1 = nude.
+            val explicitFull = (fullNsfwOut[1].toInt() and 0xFF) / 255f
 
             // 4. Optional Stage 1b — 2x2 quadrant scan on thumbnail-grid apps (Google App Images, browsers)
             var maxCropExplicit = 0f
@@ -171,7 +170,10 @@ class OnDeviceVisualClassifier(
                     bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
                     packRgbBytes224(pixels224, rgbBytes224)
                     val qOut = nsfw.infer(rgbBytes224)
-                    val qProb = if (qOut.size >= 2) (qOut[1].toInt() and 0xFF) / 255f else 0f
+                    if (qOut.size < 2) {
+                        return@withContext VisualFrameAnalysisResult.Unavailable("Explicit model returned an invalid thumbnail output tensor")
+                    }
+                    val qProb = (qOut[1].toInt() and 0xFF) / 255f
                     if (qProb > maxCropExplicit) {
                         maxCropExplicit = qProb
                     }
@@ -192,15 +194,17 @@ class OnDeviceVisualClassifier(
             var faceInteractions = BlazeFaceDecoder.FaceInteractionScores()
             if (strictRomanticKissingEnabled && peakExplicit < 0.93f) {
                 val face = ensureFaceRunner()
-                if (face != null) {
-                    srcRect.set(cropLeft, cropTop, cropRight, cropBottom)
-                    canvas128.drawBitmap(sourceBitmap, srcRect, dstRect128, null)
-                    bitmap128.getPixels(pixels128, 0, 128, 0, 0, 128, 128)
-                    packNormalizedRgbFloats128(pixels128, rgbFloats128)
-                    val (regressors, classificators) = face.infer(rgbFloats128)
-                    val faces = BlazeFaceDecoder.decodeFaces(regressors, classificators)
-                    faceInteractions = BlazeFaceDecoder.analyzeFaceInteractions(faces)
+                    ?: return@withContext VisualFrameAnalysisResult.Unavailable("Kissing/intimacy model unavailable")
+                srcRect.set(cropLeft, cropTop, cropRight, cropBottom)
+                canvas128.drawBitmap(sourceBitmap, srcRect, dstRect128, null)
+                bitmap128.getPixels(pixels128, 0, 128, 0, 0, 128, 128)
+                packNormalizedRgbFloats128(pixels128, rgbFloats128)
+                val (regressors, classificators) = face.infer(rgbFloats128)
+                if (regressors.isEmpty() || classificators.isEmpty()) {
+                    return@withContext VisualFrameAnalysisResult.Unavailable("Kissing/intimacy model returned invalid tensors")
                 }
+                val faces = BlazeFaceDecoder.decodeFaces(regressors, classificators)
+                faceInteractions = BlazeFaceDecoder.analyzeFaceInteractions(faces)
             }
 
             // 6. Stage 3 — Scene Context EfficientNet-Lite0 INT8
@@ -217,16 +221,21 @@ class OnDeviceVisualClassifier(
 
             if (shouldRunSceneContext) {
                 val scene = ensureSceneRunner()
-                if (scene != null) {
-                    val probs = scene.infer(rgbBytes224)
-                    if (probs.size >= 1000) {
-                        religiousScore = sumAndPeakClassGroup(probs, RELIGIOUS_DEVOTIONAL_INDICES)
-                        suggestiveApparelScore = sumAndPeakClassGroup(probs, SUGGESTIVE_APPAREL_BEDROOM_INDICES)
-                        animeDomainScore = sumAndPeakClassGroup(probs, ANIME_COMIC_INDICES)
-                        ordinaryNeutralScore = sumAndPeakClassGroup(probs, ORDINARY_NEUTRAL_INDICES)
-                    }
+                    ?: return@withContext VisualFrameAnalysisResult.Unavailable("Scene-context model unavailable")
+                val probs = scene.infer(rgbBytes224)
+                if (probs.size < 1000) {
+                    return@withContext VisualFrameAnalysisResult.Unavailable("Scene-context model returned an invalid output tensor")
                 }
+                religiousScore = sumAndPeakClassGroup(probs, RELIGIOUS_DEVOTIONAL_INDICES)
+                suggestiveApparelScore = sumAndPeakClassGroup(probs, SUGGESTIVE_APPAREL_BEDROOM_INDICES)
+                animeDomainScore = sumAndPeakClassGroup(probs, ANIME_COMIC_INDICES)
+                ordinaryNeutralScore = sumAndPeakClassGroup(probs, ORDINARY_NEUTRAL_INDICES)
             }
+
+            // Cache only a frame that passed all required model stages.
+            lastFrameHash = currentHash
+            hasLastFrameHash = true
+            lastFramePackage = packageName
 
             val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
             lastInferenceElapsedMs = SystemClock.elapsedRealtime()
