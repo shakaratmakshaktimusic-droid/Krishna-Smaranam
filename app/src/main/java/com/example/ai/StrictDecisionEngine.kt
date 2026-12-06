@@ -109,7 +109,7 @@ class StrictDecisionEngine {
         // Priority 1: Any EXPLICIT signal -> full 4-step sequence including device lock
         if (ClassificationVerdict.EXPLICIT in verdicts) {
             val detail = when {
-                usableVisualResult?.verdict == ClassificationVerdict.EXPLICIT -> visualResult.detail
+                usableVisualResult?.verdict == ClassificationVerdict.EXPLICIT -> usableVisualResult?.detail.orEmpty()
                 temporalDecision?.verdict == ClassificationVerdict.EXPLICIT -> temporalDecision.detail
                 else -> "Explicit contextual/text signal (${textResult?.matchedSignals?.joinToString().orEmpty()})"
             }
