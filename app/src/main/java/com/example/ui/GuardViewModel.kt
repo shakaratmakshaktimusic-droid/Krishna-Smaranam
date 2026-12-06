@@ -49,7 +49,6 @@ data class GuardUiState(
         accessibilityEnabled = false,
         deviceAdminActive = false,
         deviceOwnerActive = false,
-        vpnConsentPrepared = false,
         mediaListenerEnabled = false,
         notificationsGranted = false,
         totalRamMb = 0L,
