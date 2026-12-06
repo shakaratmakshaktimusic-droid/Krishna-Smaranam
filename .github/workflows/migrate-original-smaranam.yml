@@ -38,6 +38,7 @@ jobs:
 
           rsync -a --delete \
             --exclude='/.git/' \
+            --exclude='/.github/' \
             --exclude='/public/' \
             --exclude='/metadata.json' \
             --exclude='/gradlew' \
