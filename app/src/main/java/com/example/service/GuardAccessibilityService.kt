@@ -80,27 +80,35 @@ class GuardAccessibilityService : AccessibilityService() {
 
         val trigger = when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                browserTracker.onWindowTransition(pkg)
-                app.enforcementOrchestrator.resetDebounceForNewUserInteraction()
+                if (app.repository.isMonitoredBrowser(pkg)) {
+                    browserTracker.onWindowTransition(pkg)
+                    app.enforcementOrchestrator.resetDebounceForNewUserInteraction()
+                }
                 InspectionTrigger.WINDOW_STATE_CHANGED
             }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                browserTracker.onScrollDetected(pkg)
+                if (app.repository.isMonitoredBrowser(pkg)) {
+                    browserTracker.onScrollDetected(pkg)
+                }
                 InspectionTrigger.VIEW_SCROLLED
             }
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> InspectionTrigger.TEXT_CHANGED
             else -> InspectionTrigger.CONTENT_CHANGED
         }
 
-        // Capture visible text + URL synchronously before recycling node info
-        val extracted = extractVisibleWindowData(pkg)
-
         scope.launch {
             val settings = app.preferencesRepository.settingsFlow.first()
             if (!settings.protectionEnabled) return@launch
 
+            val isBlockedOtt = settings.blockOttPlatforms && app.repository.isBlockedOttPackage(pkg)
+            val isBrowser = settings.monitorBrowsersAndSearch && app.repository.isMonitoredBrowser(pkg)
+            val isVideoClient = settings.monitorYoutubeClients && app.repository.isMonitoredVideoClient(pkg)
+
+            // Unknown apps are not inspected and never receive enforcement actions.
+            if (!isBlockedOtt && !isBrowser && !isVideoClient) return@launch
+
             // 1. Immediate OTT / Streaming app block (no AI cycles wasted)
-            if (settings.blockOttPlatforms && app.repository.isBlockedOttPackage(pkg)) {
+            if (isBlockedOtt) {
                 val decision = app.decisionEngine.decideForBlockedPackage(pkg, settings)
                 val outcome = app.enforcementOrchestrator.enforce(pkg, decision)
                 if (outcome != null) {
@@ -115,11 +123,11 @@ class GuardAccessibilityService : AccessibilityService() {
                 return@launch
             }
 
-            // 2. Browser, Google Search & Google Images inspection
-            val isBrowser = app.repository.isMonitoredBrowser(pkg)
-            val isVideoClient = app.repository.isMonitoredVideoClient(pkg)
+            // Capture visible UI only after confirming this is a supported browser/video client.
+            val extracted = extractVisibleWindowData(pkg)
 
-            if (isBrowser && settings.monitorBrowsersAndSearch) {
+            // 2. Browser, Google Search & Google Images inspection
+            if (isBrowser) {
                 val snapshot = BrowserInspectionSnapshot(
                     packageName = pkg,
                     urlOrDomain = extracted.urlOrDomain,
@@ -191,7 +199,7 @@ class GuardAccessibilityService : AccessibilityService() {
             }
 
             // 3. YouTube & Compatible Video Clients (normal, mini-player, Picture-in-Picture)
-            if (isVideoClient && settings.monitorYoutubeClients) {
+            if (isVideoClient) {
                 GuardRuntimeState.update {
                     it.copy(activeVideoWindowMode = extracted.windowModeLabel)
                 }
