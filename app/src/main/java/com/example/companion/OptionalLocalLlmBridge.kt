@@ -333,10 +333,7 @@ class OptionalLocalLlmBridge(
         }
 
         val modelSizeMb = (file.length() / BYTES_PER_MB).toInt().coerceAtLeast(1)
-        val requiredAvailableRamMb = maxOf(
-            MIN_AVAILABLE_RAM_MB,
-            modelSizeMb * MODEL_MEMORY_MULTIPLIER + MODEL_RUNTIME_HEADROOM_MB
-        )
+        val requiredAvailableRamMb = requiredAvailableRamMb(modelSizeMb)
         if (snapshot.availableRamMb < requiredAvailableRamMb) {
             return "Not loaded: this model needs about $requiredAvailableRamMb MB free RAM."
         }
@@ -381,6 +378,12 @@ class OptionalLocalLlmBridge(
         private const val GENERATION_TIMEOUT_MS = 60_000L
         private const val MAX_PROMPT_CHARS = 4_000
         private const val MAX_RESPONSE_CHARS = 2_000
+
+        internal fun requiredAvailableRamMb(modelSizeMb: Int): Int =
+            maxOf(
+                MIN_AVAILABLE_RAM_MB,
+                modelSizeMb.coerceAtLeast(1) * MODEL_MEMORY_MULTIPLIER + MODEL_RUNTIME_HEADROOM_MB
+            )
 
         private const val LOCAL_MODEL_SYSTEM_INSTRUCTION = """
             You are only the local phrasing layer for Krishna-Smaranam.
