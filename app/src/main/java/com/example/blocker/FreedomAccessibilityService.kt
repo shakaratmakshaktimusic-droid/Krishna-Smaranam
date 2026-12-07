@@ -1778,7 +1778,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                                 maxRegions = 1
                             ),
                             semanticEvaluation = pipSemanticEval,
-                            videoPlayerBounds = pipSnapshot.videoPlayerBounds,
+                            videoPlayerBounds = pipSnapshot.videoPlayerBounds ?: win.bounds,
                             activeMediaTitle = pipSnapshot.activeVideoTitle,
                             isPictureInPictureWindow = win.isPip
                         )
