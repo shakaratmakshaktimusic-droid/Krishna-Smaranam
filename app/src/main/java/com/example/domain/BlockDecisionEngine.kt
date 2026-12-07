@@ -285,8 +285,17 @@ object BlockDecisionEngine {
         val pkg = window.packageName
         if (pkg.isBlank()) return Decision.Allow
 
-        // 1. Always permit Freedom itself + core survival OS/Emergency/Dialer/Launcher/IME packages
+        // The global encyclopedia exclusion precedes every package, app, and website exemption.
         if (pkg == ownPackageName) return Decision.Allow
+        if (DomainBlockMatcher.isBannedReferenceHost(window.extractedHost)) {
+            return Decision.BlockWebsite(
+                packageName = pkg,
+                categoryTitle = "Restricted Reference Source",
+                isMultiWindowOrPip = window.isMultiWindowOrPip
+            )
+        }
+
+        // 1. Always permit core survival OS/Emergency/Dialer/Launcher/IME packages.
         if (pkg in CORE_EXEMPT_PACKAGES || pkg in dynamicExemptPackages) return Decision.Allow
 
         // 2. Locked Mode: Hard-block tamper-capable & non-essential system packages (NO wait door)
@@ -317,17 +326,8 @@ object BlockDecisionEngine {
             }
         }
 
-        // Global encyclopedia exclusion is evaluated BEFORE user allowlists and all other exemptions.
-        val hasExtractedHost = !window.extractedHost.isNullOrBlank()
-        if (hasExtractedHost && DomainBlockMatcher.isBannedReferenceHost(window.extractedHost)) {
-            return Decision.BlockWebsite(
-                packageName = pkg,
-                categoryTitle = "Restricted Reference Source",
-                isMultiWindowOrPip = window.isMultiWindowOrPip
-            )
-        }
-
         // 4. Highest-Precedence Website Allowlist check (before Full Browsing Block & Categories!)
+        val hasExtractedHost = !window.extractedHost.isNullOrBlank()
         val isExplicitlyAllowedWebsite = hasExtractedHost &&
             DomainBlockMatcher.isAllowedByWebsiteAllowlist(
                 candidateHost = window.extractedHost,
