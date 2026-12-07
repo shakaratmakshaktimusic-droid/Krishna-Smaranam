@@ -514,6 +514,20 @@ class FreedomAccessibilityService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
 
         val container = (applicationContext as? FreedomApplication)?.container
+
+        // Feed only foreground-package transitions to the companion coordinator. No view text,
+        // URLs, accessibility nodes, screenshots, or image data are shared with this layer.
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            if (!eventPkg.isNullOrBlank()) {
+                container?.companionCore?.onForegroundAppChanged(
+                    packageName = eventPkg,
+                    elapsedRealtimeMs = now
+                )
+            }
+        }
+
         val dynamicBrowsers = container
             ?.installedAppsProvider
             ?.getInstalledBrowserPackages()
