@@ -359,16 +359,33 @@ class FreedomAccessibilityService : AccessibilityService() {
         recheckActiveWindowsNow()
     }
 
+    private val trailingContentRecheckGate = ProtectionRecheckGate()
     private val trailingContentRecheckRunnable = Runnable {
+        trailingContentRecheckGate.beginRun()
         recheckActiveWindowsNow()
+    }
+
+    private fun scheduleTrailingContentRecheck(delayMs: Long) {
+        // Schedule on the leading edge: rapid clicks/content events must not starve the scan.
+        if (trailingContentRecheckGate.request()) {
+            mainHandler.postDelayed(trailingContentRecheckRunnable, delayMs.coerceIn(100L, 700L))
+        }
     }
 
     private val screenshotRetryRunnable = Runnable {
         recheckActiveWindowsNow()
     }
 
+    private val evictionRecheckGate = ProtectionRecheckGate()
     private val evictionFollowUpRecheckRunnable = Runnable {
+        evictionRecheckGate.beginRun()
         recheckActiveWindowsNow()
+    }
+
+    private fun scheduleEvictionFollowUpRecheck(delayMs: Long) {
+        if (evictionRecheckGate.request()) {
+            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, delayMs.coerceIn(220L, 650L))
+        }
     }
 
     private val visualIdleUnloadRunnable = Runnable {
@@ -582,8 +599,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             delayedImageRecheckPendingKey = ""
             container?.visualClassifier?.invalidateFrameCache(eventPkg.orEmpty())
             // Schedule a brief follow-up scan after click/tab selection finishes rendering
-            mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-            mainHandler.postDelayed(trailingContentRecheckRunnable, 160L)
+            scheduleTrailingContentRecheck(160L)
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
@@ -606,8 +622,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             val minInterval = if (isPriorityEvent) 110L else 220L
             if (!tabRevalidationState.shouldAllowContentEvent(eventPkg, now, minInterval)) {
                 if (isPriorityEvent) {
-                    mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-                    mainHandler.postDelayed(trailingContentRecheckRunnable, 115L)
+                    scheduleTrailingContentRecheck(115L)
                 }
                 return
             }
@@ -1791,8 +1806,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                         if (firstUnknownYouTubeWatchPkg != pkg || firstUnknownYouTubeWatchSinceMs == 0L) {
                             firstUnknownYouTubeWatchPkg = pkg
                             firstUnknownYouTubeWatchSinceMs = nowElapsedMs
-                            mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-                            mainHandler.postDelayed(trailingContentRecheckRunnable, 600L)
+                            scheduleTrailingContentRecheck(600L)
                             false
                         } else {
                             (nowElapsedMs - firstUnknownYouTubeWatchSinceMs) >= 1_600L
@@ -3758,8 +3772,7 @@ class FreedomAccessibilityService : AccessibilityService() {
         val throttleMs = 320L
         if (shouldThrottle(key, throttleMs)) {
             // Even when debouncing duplicate Back presses within 320ms, NEVER drop verification!
-            mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
-            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 360L)
+            scheduleEvictionFollowUpRecheck(360L)
             return
         }
 
@@ -3782,8 +3795,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             // Always schedule ONE bounded follow-up recheck after eviction (both browsers AND
             // Google App, regardless of retry count) so repeated attempts 10x/20x/50x can never
             // land back on the unsafe tab/thumbnail without immediate re-verification.
-            mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
-            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 420L)
+            scheduleEvictionFollowUpRecheck(420L)
         }
 
         showThrottledBlockedAlert(blockedPackage, notificationText)
@@ -3853,6 +3865,8 @@ class FreedomAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacks(floatingWatchdogRunnable)
         mainHandler.removeCallbacks(throttledEnforcementRecheckRunnable)
         throttledRecheckGate.cancel()
+        trailingContentRecheckGate.cancel()
+        evictionRecheckGate.cancel()
         mainHandler.removeCallbacks(visualRecheckRunnable)
         mainHandler.removeCallbacks(delayedImageRecheckRunnable)
         mainHandler.removeCallbacks(visualIdleUnloadRunnable)
@@ -3866,6 +3880,8 @@ class FreedomAccessibilityService : AccessibilityService() {
         unregisterTimeAndScreenReceiver()
         mainHandler.removeCallbacksAndMessages(null)
         throttledRecheckGate.cancel()
+        trailingContentRecheckGate.cancel()
+        evictionRecheckGate.cancel()
         ytVerificationTracker.clearAllCache()
         (applicationContext as? FreedomApplication)?.container?.let { container ->
             container.visualDecisionEngine.reset()
