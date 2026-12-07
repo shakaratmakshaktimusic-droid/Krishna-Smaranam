@@ -427,8 +427,10 @@ class FreedomAccessibilityService : AccessibilityService() {
                     mainHandler.removeCallbacks(visualRecheckRunnable)
                     mainHandler.removeCallbacks(delayedImageRecheckRunnable)
                     mainHandler.removeCallbacks(trailingContentRecheckRunnable)
+                    trailingContentRecheckGate.cancel()
                     mainHandler.removeCallbacks(screenshotRetryRunnable)
                     mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
+                    evictionRecheckGate.cancel()
                     mainHandler.removeCallbacks(visualIdleUnloadRunnable)
                     if (::overlayManager.isInitialized) {
                         overlayManager.dismissTransientInspectionVeil()
@@ -3864,6 +3866,8 @@ class FreedomAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         mainHandler.removeCallbacks(floatingWatchdogRunnable)
         mainHandler.removeCallbacks(throttledEnforcementRecheckRunnable)
+        mainHandler.removeCallbacks(trailingContentRecheckRunnable)
+        mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
         throttledRecheckGate.cancel()
         trailingContentRecheckGate.cancel()
         evictionRecheckGate.cancel()
