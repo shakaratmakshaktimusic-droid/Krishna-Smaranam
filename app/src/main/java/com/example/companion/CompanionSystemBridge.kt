@@ -385,7 +385,10 @@ class CompanionVoiceReplyActivity : ComponentActivity() {
 
         container.intelligenceCoordinator.setConversationActive(true)
         container.companionNotificationController.cancelActiveCompanionNotification()
-        val autoListen = intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, true) == true ||
+        // Only start microphone capture for an explicit in-app entry-point request or the
+        // system assistant action. An arbitrary external launch of this exported activity
+        // must never silently start listening.
+        val autoListen = intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true ||
             intent?.action == Intent.ACTION_ASSIST
         val entryPoint = intent?.getStringExtra(EXTRA_ENTRY_POINT)
             ?: if (intent?.action == Intent.ACTION_ASSIST) "SYSTEM_ASSIST" else "VOICE_GATEWAY"
