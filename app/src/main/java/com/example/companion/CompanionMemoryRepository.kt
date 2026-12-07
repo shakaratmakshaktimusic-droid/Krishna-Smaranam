@@ -25,29 +25,91 @@ import java.util.Locale
 class CompanionMemoryRepository(
     private val dao: FreedomDao
 ) {
-    val memoriesFlow: Flow<List<CompanionMemoryEntity>> = dao.observeCompanionMemories()
+    val memoriesFlow: Flow<List<CompanionMemoryEntity>> =
+        dao.observeCompanionMemories().map { rows ->
+            rows.filterNot { containsSensitivePersonalSecrets("${it.title} ${it.content}") }
+        }
     val dailySummariesFlow: Flow<List<DailyBehavioralSummaryEntity>> = dao.observeDailyBehavioralSummaries()
-    val conversationTurnsFlow: Flow<List<CompanionConversationTurnEntity>> = dao.observeConversationTurns()
-    val agentTasksFlow: Flow<List<AgentTaskExecutionEntity>> = dao.observeAgentTaskExecutions()
-    val learnedPreferencesFlow: Flow<List<CompanionLearnedPreferenceEntity>> = dao.observeLearnedPreferences()
+    val conversationTurnsFlow: Flow<List<CompanionConversationTurnEntity>> =
+        dao.observeConversationTurns().map { rows ->
+            rows.map { turn ->
+                if (containsSensitivePersonalSecrets(turn.text)) {
+                    turn.copy(text = SENSITIVE_HISTORY_PLACEHOLDER)
+                } else turn
+            }
+        }
+    val agentTasksFlow: Flow<List<AgentTaskExecutionEntity>> =
+        dao.observeAgentTaskExecutions().map { rows -> rows.map(::sanitizeAgentTask) }
+    val learnedPreferencesFlow: Flow<List<CompanionLearnedPreferenceEntity>> =
+        dao.observeLearnedPreferences().map { rows ->
+            rows.filterNot { containsSensitivePersonalSecrets("${it.prefKey} ${it.label} ${it.valueText}") }
+        }
     val hourlyBehaviorFlow: Flow<List<HourlyBehaviorProfileEntity>> =
         dao.observeHourlyBehaviorProfiles().map { profiles ->
             profiles.map { it.copy(triggerChainCountsCsv = sanitizeTriggerChainCsv(it.triggerChainCountsCsv)) }
         }
 
-    suspend fun getAllMemories(): List<CompanionMemoryEntity> = dao.getAllCompanionMemories()
+    suspend fun getAllMemories(): List<CompanionMemoryEntity> {
+        val rows = dao.getAllCompanionMemories()
+        val safe = ArrayList<CompanionMemoryEntity>(rows.size)
+        for (memory in rows) {
+            if (containsSensitivePersonalSecrets("${memory.title} ${memory.content}")) {
+                dao.deleteCompanionMemory(memory.id)
+            } else {
+                safe += memory
+            }
+        }
+        return safe
+    }
 
     suspend fun getRecentDailySummaries(): List<DailyBehavioralSummaryEntity> =
         dao.getRecentDailyBehavioralSummaries()
 
-    suspend fun getRecentConversationTurns(): List<CompanionConversationTurnEntity> =
-        dao.getRecentConversationTurns()
+    suspend fun getRecentConversationTurns(): List<CompanionConversationTurnEntity> {
+        val rows = dao.getRecentConversationTurns()
+        val safe = ArrayList<CompanionConversationTurnEntity>(rows.size)
+        for (turn in rows) {
+            if (containsSensitivePersonalSecrets(turn.text)) {
+                val redacted = turn.copy(text = SENSITIVE_HISTORY_PLACEHOLDER)
+                dao.insertConversationTurn(redacted)
+                safe += redacted
+            } else {
+                safe += turn
+            }
+        }
+        return safe
+    }
 
-    suspend fun getRecentAgentTasks(): List<AgentTaskExecutionEntity> =
-        dao.getRecentAgentTaskExecutions()
+    suspend fun getRecentAgentTasks(): List<AgentTaskExecutionEntity> {
+        val rows = dao.getRecentAgentTaskExecutions()
+        val safe = rows.map(::sanitizeAgentTask)
+        safe.forEachIndexed { index, task ->
+            if (task != rows[index]) dao.upsertAgentTaskExecution(task)
+        }
+        return safe
+    }
 
-    suspend fun getAllLearnedPreferences(): List<CompanionLearnedPreferenceEntity> =
-        dao.getAllLearnedPreferences()
+    suspend fun getAllLearnedPreferences(): List<CompanionLearnedPreferenceEntity> {
+        val rows = dao.getAllLearnedPreferences()
+        val safe = ArrayList<CompanionLearnedPreferenceEntity>(rows.size)
+        for (preference in rows) {
+            if (containsSensitivePersonalSecrets("${preference.prefKey} ${preference.label} ${preference.valueText}")) {
+                dao.deleteLearnedPreference(preference.prefKey)
+            } else {
+                safe += preference
+            }
+        }
+        return safe
+    }
+
+    /** One-time scrub of legacy rows written before the local privacy firewall was enforced. */
+    suspend fun purgeSensitiveStoredData() {
+        getAllMemories()
+        getRecentConversationTurns()
+        getRecentAgentTasks()
+        getAllLearnedPreferences()
+        getAllHourlyBehaviorProfiles()
+    }
 
     suspend fun getAllHourlyBehaviorProfiles(): List<HourlyBehaviorProfileEntity> {
         val profiles = dao.getAllHourlyBehaviorProfiles()
@@ -376,6 +438,13 @@ class CompanionMemoryRepository(
         }
         return map
     }
+
+    private fun sanitizeAgentTask(task: AgentTaskExecutionEntity): AgentTaskExecutionEntity =
+        task.copy(
+            commandText = sanitizeForLocalHistory(task.commandText, maxLen = 220),
+            intentSummary = sanitizeForLocalHistory(task.intentSummary, maxLen = 140),
+            verificationSummary = sanitizeForLocalHistory(task.verificationSummary, maxLen = 260)
+        )
 
     private fun sanitizeForLocalHistory(raw: String, maxLen: Int): String =
         if (containsSensitivePersonalSecrets(raw)) SENSITIVE_HISTORY_PLACEHOLDER else sanitizeText(raw, maxLen)
