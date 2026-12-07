@@ -60,6 +60,12 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun optionalLocalModelRamGate_scalesWithImportedModelSize() {
+        assertEquals(1_536, OptionalLocalLlmBridge.requiredAvailableRamMb(512))
+        assertEquals(2_560, OptionalLocalLlmBridge.requiredAvailableRamMb(1_024))
+    }
+
+    @Test
     fun firebaseAi_isUnavailableWithoutProjectConfiguration() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val specialist = FirebaseAiLogicSpecialist(context)
