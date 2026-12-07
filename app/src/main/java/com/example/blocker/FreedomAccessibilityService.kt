@@ -522,11 +522,13 @@ class FreedomAccessibilityService : AccessibilityService() {
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
             if (!eventPkg.isNullOrBlank()) {
-                container?.companionCore?.onForegroundAppChanged(
-                    packageName = eventPkg,
-                    elapsedRealtimeMs = now,
-                    category = container.companionActivityClassifier.classify(eventPkg)
-                )
+                container?.let { appContainer ->
+                    appContainer.companionCore.onForegroundAppChanged(
+                        packageName = eventPkg,
+                        elapsedRealtimeMs = now,
+                        category = appContainer.companionActivityClassifier.classify(eventPkg)
+                    )
+                }
             }
         }
 
