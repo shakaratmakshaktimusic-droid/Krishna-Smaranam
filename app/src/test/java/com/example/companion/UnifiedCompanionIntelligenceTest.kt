@@ -340,6 +340,13 @@ class UnifiedCompanionIntelligenceTest {
         assertTrue(ytReport.webAndVideoCitations.any { it.excerpt.contains("Unmotivated and uninterrupted bhakti") })
         assertTrue(ytReport.suggestedActions.any { it is CompanionActionProposal.OpenYouTubeStudyMode })
 
+        val wikiReport = agent.research(
+            "https://en.wikipedia.org/wiki/Bhagavad_Gita",
+            onlineResearchAllowed = true
+        )
+        assertTrue(wikiReport.isBlockedBySafetyPolicy)
+        assertEquals(0, wikipediaRequests.get())
+
         val webReport = agent.research("Bhagavad Gita dharma", onlineResearchAllowed = true)
         assertFalse(webReport.isBlockedBySafetyPolicy)
         assertEquals(1, webReport.webAndVideoCitations.size)
