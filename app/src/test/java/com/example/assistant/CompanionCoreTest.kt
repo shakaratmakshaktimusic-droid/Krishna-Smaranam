@@ -49,6 +49,19 @@ class CompanionCoreTest {
         assertEquals(CompanionIntervention.NONE, decision.intervention)
     }
 
+
+    @Test
+    fun protectionContextStoresOnlyAbstractSignal() {
+        val core = CompanionCore()
+        core.onProtectionEvaluated(CompanionProtectionSignal.BLOCK_CONFIRMED, 5_000L)
+
+        assertEquals(
+            CompanionProtectionSignal.BLOCK_CONFIRMED,
+            core.context.value.lastProtectionSignal
+        )
+        assertEquals(null, core.context.value.foregroundPackage)
+    }
+
     @Test
     fun foregroundEventsAreDeduplicatedForSamePackage() {
         val core = CompanionCore()
