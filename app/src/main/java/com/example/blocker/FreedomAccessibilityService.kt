@@ -524,7 +524,8 @@ class FreedomAccessibilityService : AccessibilityService() {
             if (!eventPkg.isNullOrBlank()) {
                 container?.companionCore?.onForegroundAppChanged(
                     packageName = eventPkg,
-                    elapsedRealtimeMs = now
+                    elapsedRealtimeMs = now,
+                    category = container.companionActivityClassifier.classify(eventPkg)
                 )
             }
         }
