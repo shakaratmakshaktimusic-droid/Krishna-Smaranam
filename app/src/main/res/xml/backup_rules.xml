@@ -12,4 +12,5 @@
     <exclude domain="database" path="freedom_blocker.db"/>
     <exclude domain="database" path="freedom_blocker.db-wal"/>
     <exclude domain="database" path="freedom_blocker.db-shm"/>
+    <exclude domain="file" path="local_models/"/>
 </full-backup-content>
