@@ -214,7 +214,7 @@ class FreedomApplication : Application() {
         com.example.companion.MonthlyThreatResearchSync.scheduleMonthlyJob(this)
         appScope.launch {
             // Scrub any sensitive legacy records before the Companion loads persistent history.
-            container.companionMemoryRepository.purgeSensitiveStoredData()
+            runCatching { container.companionMemoryRepository.purgeSensitiveStoredData() }
             container.intelligenceCoordinator.initializeAsync()
             container.repository.initialize()
         }
