@@ -538,6 +538,63 @@ class UnifiedCompanionIntelligenceTest {
     }
 
     @Test
+    fun startupPrivacyScrub_redactsLegacySensitiveRowsAndTriggerTags() = runBlocking {
+        val dao = InMemoryCompanionDao()
+        val repository = CompanionMemoryRepository(dao)
+        val sensitiveOtp = "My OTP is 123456"
+
+        dao.insertConversationTurn(
+            CompanionConversationTurnEntity(
+                turnUid = "legacy-sensitive",
+                isUser = true,
+                text = sensitiveOtp,
+                backendLabel = "You"
+            )
+        )
+        dao.upsertAgentTaskExecution(
+            AgentTaskExecutionEntity(
+                taskId = "legacy-sensitive-task",
+                commandText = sensitiveOtp,
+                intentSummary = "Use OTP 123456",
+                status = "COMPLETED",
+                verificationSummary = sensitiveOtp
+            )
+        )
+        dao.upsertCompanionMemory(
+            CompanionMemoryEntity(
+                category = MemoryCategory.GOAL.id,
+                title = "Private OTP",
+                content = sensitiveOtp
+            )
+        )
+        dao.upsertLearnedPreference(
+            CompanionLearnedPreferenceEntity(
+                prefKey = "upi_account",
+                label = "UPI account",
+                valueText = "UPI ID: ram@okaxis"
+            )
+        )
+        dao.upsertHourlyBehaviorProfile(
+            HourlyBehaviorProfileEntity(
+                hourSlotKey = "WD_08",
+                hourOfDay = 8,
+                triggerChainCountsCsv = "com.example.browser=4"
+            )
+        )
+
+        repository.purgeSensitiveStoredData()
+
+        assertEquals("[Sensitive content omitted]", dao.getRecentConversationTurns().single().text)
+        assertEquals("[Sensitive content omitted]", dao.getRecentAgentTaskExecutions().single().commandText)
+        assertTrue(dao.getCompanionMemoriesByCategory(MemoryCategory.GOAL.id).isEmpty())
+        assertTrue(dao.getAllLearnedPreferences().isEmpty())
+        assertEquals(
+            "OTHER_PROTECTION_EVENT=4",
+            dao.getAllHourlyBehaviorProfiles().single().triggerChainCountsCsv
+        )
+    }
+
+    @Test
     fun behavioralRhythmLearner_buildsBoundedLocalUsageFocusAndRiskSnapshot() {
         val profiles = listOf(
             HourlyBehaviorProfileEntity(
