@@ -56,6 +56,7 @@ class CompanionMemoryRepository(
         pinned: Boolean = true,
         source: String = "USER"
     ): Long {
+        if (containsSensitivePersonalSecrets("$title $content")) return -1L
         val cleanTitle = sanitizeText(title, maxLen = 72)
         val cleanContent = sanitizeText(content, maxLen = 280)
         if (cleanTitle.isBlank() || cleanContent.isBlank()) return -1L
@@ -91,6 +92,7 @@ class CompanionMemoryRepository(
         content: String,
         helpfulDelta: Int = 0
     ) {
+        if (containsSensitivePersonalSecrets("$title $content")) return
         val cleanTitle = sanitizeText(title, maxLen = 72)
         val cleanContent = sanitizeText(content, maxLen = 240)
         if (cleanTitle.isBlank() || cleanContent.isBlank()) return
@@ -143,7 +145,7 @@ class CompanionMemoryRepository(
         scriptureCitation: String = "",
         timestampMs: Long = System.currentTimeMillis()
     ) {
-        val clean = sanitizeText(text, maxLen = 900)
+        val clean = sanitizeForLocalHistory(text, maxLen = 900)
         if (clean.isBlank()) return
         dao.insertConversationTurn(
             CompanionConversationTurnEntity(
@@ -168,9 +170,9 @@ class CompanionMemoryRepository(
     suspend fun recordAgentTaskExecution(entity: AgentTaskExecutionEntity) {
         dao.upsertAgentTaskExecution(
             entity.copy(
-                commandText = sanitizeText(entity.commandText, maxLen = 220),
-                intentSummary = sanitizeText(entity.intentSummary, maxLen = 140),
-                verificationSummary = sanitizeText(entity.verificationSummary, maxLen = 260),
+                commandText = sanitizeForLocalHistory(entity.commandText, maxLen = 220),
+                intentSummary = sanitizeForLocalHistory(entity.intentSummary, maxLen = 140),
+                verificationSummary = sanitizeForLocalHistory(entity.verificationSummary, maxLen = 260),
                 updatedAtMs = System.currentTimeMillis()
             )
         )
@@ -190,6 +192,7 @@ class CompanionMemoryRepository(
         confidence: Float = 1.0f,
         source: String = "USER"
     ) {
+        if (containsSensitivePersonalSecrets("$prefKey $label $valueText")) return
         val key = sanitizeText(prefKey, maxLen = 48).lowercase(Locale.ROOT).replace(' ', '_')
         if (key.isBlank()) return
         dao.upsertLearnedPreference(
@@ -337,6 +340,12 @@ class CompanionMemoryRepository(
             .joinToString(",") { "${it.key}=${it.value}" }
     }
 
+    private fun sanitizeForLocalHistory(raw: String, maxLen: Int): String =
+        if (containsSensitivePersonalSecrets(raw)) SENSITIVE_HISTORY_PLACEHOLDER else sanitizeText(raw, maxLen)
+
+    private fun containsSensitivePersonalSecrets(raw: String): Boolean =
+        FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(raw)
+
     private fun sanitizeText(raw: String, maxLen: Int): String {
         return raw.replace(Regex("[\\r\\n]+"), " ")
             .replace(Regex("\\s+"), " ")
@@ -346,6 +355,7 @@ class CompanionMemoryRepository(
 
     companion object {
         const val MAX_MEMORIES = 120
+        private const val SENSITIVE_HISTORY_PLACEHOLDER = "[Sensitive content omitted]"
 
         fun todayIsoDateKey(cal: Calendar = Calendar.getInstance()): String {
             return String.format(
