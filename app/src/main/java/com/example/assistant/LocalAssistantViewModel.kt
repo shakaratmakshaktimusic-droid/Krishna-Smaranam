@@ -1,6 +1,7 @@
 package com.example.assistant
 
 import android.app.Application
+import com.example.FreedomApplication
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.litertlm.Backend
@@ -201,7 +202,15 @@ class LocalAssistantViewModel(application: Application) : AndroidViewModel(appli
                 val activeConversation = checkNotNull(conversation) {
                     "The local assistant is not ready."
                 }
-                activeConversation.sendMessageAsync(text).collect { chunk ->
+                val sharedContext = (getApplication<Application>() as? FreedomApplication)
+                    ?.container?.companionCore?.context?.value
+                val modelInput = buildString {
+                    appendLine("Trusted local context (coarse summaries only):")
+                    appendLine("Activity category: ${sharedContext?.activityCategory?.name ?: "UNKNOWN"}")
+                    appendLine("Latest protection signal: ${sharedContext?.lastProtectionSignal?.name ?: "UNKNOWN"}")
+                    appendLine("User message: $text")
+                }
+                activeConversation.sendMessageAsync(modelInput).collect { chunk ->
                     val piece = chunk.toString()
                     if (piece.isNotEmpty()) {
                         _state.update { current ->
