@@ -52,7 +52,8 @@ data class CompanionContext(
     val activityCategory: CompanionActivityCategory = CompanionActivityCategory.UNKNOWN,
     val activityStartedAtElapsedMs: Long = 0L,
     val lastInterventionAtElapsedMs: Long = 0L,
-    val recentEntertainmentTransitions: Int = 0
+    val recentEntertainmentTransitions: Int = 0,
+    val lastProtectionSignal: CompanionProtectionSignal? = null
 )
 
 data class CompanionDecision(
@@ -127,10 +128,12 @@ class CompanionCore(
         return evaluate(elapsedRealtimeMs)
     }
 
+    @Synchronized
     fun onProtectionEvaluated(
         signal: CompanionProtectionSignal,
         elapsedRealtimeMs: Long
     ) {
+        mutableContext.value = mutableContext.value.copy(lastProtectionSignal = signal)
         mutableEvents.tryEmit(
             CompanionEvent.ProtectionEvaluated(signal, elapsedRealtimeMs)
         )
