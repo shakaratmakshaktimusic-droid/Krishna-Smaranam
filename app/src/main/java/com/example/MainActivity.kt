@@ -37,10 +37,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -73,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.FreedomViewModel
 import com.example.ui.screens.BlocklistsScreen
+import com.example.ui.screens.LocalAssistantScreen
 import com.example.ui.screens.SessionsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TodayScreen
@@ -91,6 +94,7 @@ private enum class FreedomTab(
     val tag: String
 ) {
     TODAY("Today", Icons.Rounded.WbSunny, Icons.Outlined.WbSunny, "nav_today"),
+    ASSISTANT("Assistant", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_assistant"),
     SESSIONS("Sessions", Icons.Rounded.Flag, Icons.Outlined.Flag, "nav_sessions"),
     BLOCKLISTS("Blocklists", Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_blocklists"),
     SETTINGS("Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
@@ -234,6 +238,8 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
                             },
                             onOpenContentProtection = { showContentProtection = true }
                         )
+
+                        FreedomTab.ASSISTANT -> LocalAssistantScreen()
 
                         FreedomTab.SESSIONS -> SessionsScreen(
                             uiState = uiState,
