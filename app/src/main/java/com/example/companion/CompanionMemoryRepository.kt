@@ -322,8 +322,12 @@ class CompanionMemoryRepository(
     }
 
     private fun incrementTriggerChainCsv(existingCsv: String, chainKey: String): String {
-        val cleanKey = chainKey.replace(',', '_').replace('=', '_').trim().take(48)
-        if (cleanKey.isBlank()) return existingCsv
+        val normalized = chainKey.trim().uppercase(Locale.ROOT)
+        val cleanKey = if (normalized.matches(Regex("[A-Z][A-Z0-9_]{0,39}"))) {
+            normalized
+        } else {
+            "OTHER_PROTECTION_EVENT"
+        }
         val map = LinkedHashMap<String, Int>()
         existingCsv.split(',').forEach { token ->
             val eq = token.indexOf('=')
