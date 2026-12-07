@@ -1890,45 +1890,80 @@ class FreedomAccessibilityService : AccessibilityService() {
 
                 // Silent Always-On Adult / Mature-Media Protection inside YouTube & Morphe YT
                 // (Evaluates active playback, active Search Results + visible result cards/playlists,
-                //  open Playlists, and non-History recommendations — NEVER fires Back on Watch History!)
-                val ytSemanticEval = if (!ytSnapshot.isWatchHistoryOrProfileScreen) {
+                //  open Playlists, and non-History recommendations — NEVER fires Back on Watch History
+                //  and NEVER lets unrelated "Up Next" recommendations below the player block a safe video!)
+                val isYouTubeActivePlayer = ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.WATCH_PLAYER ||
+                    ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.LIVE_PLAYER ||
+                    ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.SHORTS_PLAYER ||
+                    ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.MINI_PLAYER
+                val ytSemanticEval = if (!ytSnapshot.isWatchHistoryOrProfileScreen &&
+                    (isYouTubeActivePlayer || ytSnapshot.isSearchResultsScreen || ytSnapshot.isPlaylistScreen)
+                ) {
                     val primaryYtTitle = when {
-                        ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.WATCH_PLAYER ||
-                            ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.LIVE_PLAYER ||
-                            ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.SHORTS_PLAYER ||
-                            ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.MINI_PLAYER ->
-                            ytSnapshot.activeVideoTitle
+                        isYouTubeActivePlayer -> ytSnapshot.activeVideoTitle
                         ytSnapshot.isSearchResultsScreen -> ytSnapshot.activeSearchQuery
                         ytSnapshot.isPlaylistScreen -> ytSnapshot.activeVideoTitle
                         else -> null
                     }
-                    val ytSurfaceSnippets = if (ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH &&
-                        !ytSnapshot.isSearchResultsScreen &&
-                        !ytSnapshot.isPlaylistScreen
-                    ) {
-                        ytSnapshot.visibleCardSnippets
-                    } else {
-                        ytSnapshot.allVisibleSnippets
+                    // On active playback, inspect ONLY the active video's title + channel/header
+                    // (top 4 snippets) so unrelated "Up Next" cards below NEVER cause false blocks!
+                    val ytHeaderSnippets = when {
+                        isYouTubeActivePlayer -> buildList(8) {
+                            ytSnapshot.activeChannelTitle?.takeIf { it.isNotBlank() }?.let(::add)
+                            ytSnapshot.activeChannelHandle?.takeIf { it.isNotBlank() }?.let(::add)
+                            addAll(ytSnapshot.allVisibleSnippets.take(4))
+                        }
+                        ytSnapshot.isSearchResultsScreen -> {
+                            // If the search query itself is clearly spiritual/sadhu/recovery, do not
+                            // let noisy bottom suggestions false-block the search page!
+                            val querySem = ytSnapshot.activeSearchQuery?.takeIf { it.isNotBlank() }?.let { q ->
+                                container.semanticIntentEngine.evaluate(
+                                    utterance = q,
+                                    packageName = pkg,
+                                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                                    recordInContext = false
+                                )
+                            }
+                            if (querySem != null &&
+                                querySem.verdict == AiVerdict.SAFE &&
+                                (querySem.intent == SemanticIntent.SPIRITUAL_SELF_IMPROVEMENT ||
+                                    querySem.intent == SemanticIntent.PREVENTION_RECOVERY_ADDICTION)
+                            ) {
+                                emptyList()
+                            } else {
+                                ytSnapshot.allVisibleSnippets.take(6)
+                            }
+                        }
+                        else -> ytSnapshot.allVisibleSnippets.take(6)
                     }
                     container.semanticIntentEngine.evaluateSurfaceTitleOrPage(
                         primaryTitle = primaryYtTitle,
-                        visibleSnippets = ytSurfaceSnippets,
+                        visibleSnippets = ytHeaderSnippets,
                         packageName = pkg,
                         nowElapsedMs = SystemClock.elapsedRealtime()
                     )
                 } else {
                     null
                 }
+                val activePlaybackHeaderSnippets = if (isYouTubeActivePlayer) {
+                    buildList(10) {
+                        ytSnapshot.activeVideoTitle?.takeIf { it.isNotBlank() }?.let(::add)
+                        ytSnapshot.activeChannelTitle?.takeIf { it.isNotBlank() }?.let(::add)
+                        addAll(ytSnapshot.allVisibleSnippets.take(6))
+                    }
+                } else {
+                    ytSnapshot.allVisibleSnippets
+                }
                 val adultCutAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
                     screenMode = ytSnapshot.screenMode,
                     activeVideoTitle = ytSnapshot.activeVideoTitle,
                     activeSearchQuery = ytSnapshot.activeSearchQuery,
                     isSearchResultsScreen = ytSnapshot.isSearchResultsScreen,
-                    visibleSnippets = ytSnapshot.allVisibleSnippets,
+                    visibleSnippets = activePlaybackHeaderSnippets,
                     isApprovedYouTubeChannel = isApprovedYouTubeChannel,
                     isPlaylistScreen = ytSnapshot.isPlaylistScreen,
                     isWatchHistoryOrProfileScreen = ytSnapshot.isWatchHistoryOrProfileScreen,
-                    visibleCardSnippets = ytSnapshot.visibleCardSnippets
+                    visibleCardSnippets = if (isYouTubeActivePlayer) emptyList() else ytSnapshot.visibleCardSnippets
                 ) ?: if (ytSemanticEval?.verdict == AiVerdict.UNSAFE) {
                     when (ytSnapshot.screenMode) {
                         YouTubeStudyEngine.ScreenMode.WATCH_PLAYER,
@@ -2401,29 +2436,46 @@ class FreedomAccessibilityService : AccessibilityService() {
                     }
                 }
 
+                val surfaceContext = com.example.semantic.SurfaceContextClassifier.classify(
+                    packageName = pkg,
+                    host = extractedHost,
+                    rawUrl = fullUrl ?: rawUrl,
+                    visibleSnippets = pageSnippets,
+                    isKnownBrowser = webInfo.isKnownBrowser
+                )
                 val isImageSearchOrPreview = nativeGoogleImageSearchActive ||
                     BrowserUrlExtractor.isGoogleImagesOrMediaPreview(
                         rawUrl = rawUrl,
                         visibleSnippets = pageSnippets,
                         isGoogleApp = isGoogleApp
                     )
-                val pageCheck = InAppAdultFilterEngine.evaluateActiveContent(
-                    urlOrQuery = activeSearchQuery ?: rawUrl,
-                    visibleSnippets = pageSnippets
-                )
+                val pageCheck = if (surfaceContext.suppressTextOnlyAutoBlock) {
+                    InAppAdultFilterEngine.DetectionResult(false, 0)
+                } else {
+                    InAppAdultFilterEngine.evaluateActiveContent(
+                        urlOrQuery = activeSearchQuery ?: rawUrl,
+                        visibleSnippets = pageSnippets
+                    )
+                }
                 val browserMediaTitle = YouTubeAccessibilityInspector.extractWatchTitleFromSnippets(pageSnippets)
-                val pageSemanticEval = if (!isUserAllowlisted) {
+                val pageSemanticEval = if (!isUserAllowlisted && !semanticAllowsBenignContext && !surfaceContext.suppressTextOnlyAutoBlock) {
                     container.semanticIntentEngine.evaluateSurfaceTitleOrPage(
                         primaryTitle = browserMediaTitle ?: activeSearchQuery,
-                        visibleSnippets = pageSnippets,
+                        visibleSnippets = pageSnippets.take(10),
                         packageName = pkg,
                         nowElapsedMs = SystemClock.elapsedRealtime(),
                         allowNeutralSearchQueryGrid = isImageSearchOrPreview
                     )
                 } else {
-                    null
+                    semanticQueryEval
                 }
-                if (!isUserAllowlisted && (pageCheck.isFlagged || pageSemanticEval?.verdict == AiVerdict.UNSAFE)) {
+                val pageSemanticExplicitlySafe = pageSemanticEval?.verdict == AiVerdict.SAFE &&
+                    pageSemanticEval.intent != com.example.semantic.SemanticIntent.NEUTRAL_CONVERSATION
+                val shouldBlockPage = !isUserAllowlisted && !surfaceContext.suppressTextOnlyAutoBlock && (
+                    pageSemanticEval?.verdict == AiVerdict.UNSAFE ||
+                        (pageCheck.isFlagged && !semanticAllowsBenignContext && !pageSemanticExplicitlySafe)
+                    )
+                if (shouldBlockPage) {
                     val blockReason = when {
                         pageSemanticEval?.verdict == AiVerdict.UNSAFE ->
                             "Semantic page/title guard: ${pageSemanticEval.intent.displayCategory}"
@@ -2440,7 +2492,11 @@ class FreedomAccessibilityService : AccessibilityService() {
                 }
 
                 // Always-on on-device visual recognition for Browsers, WebViews & Google App
-                if (!isUserAllowlisted) {
+                // (Skip pure text-chat AI/dev workspaces like AI Studio/ChatGPT/GitHub unless viewing media!)
+                val skipVisualForTextWorkspace =
+                    surfaceContext.surfaceType == com.example.semantic.SurfaceContextClassifier.SurfaceType.PRODUCTIVITY_AI_DEV_WORKSPACE &&
+                        !isImageSearchOrPreview
+                if (!isUserAllowlisted && !skipVisualForTextWorkspace) {
                     val accessibilityImageRegions = if (isImageSearchOrPreview || webInfo.isKnownBrowser || isGoogleApp) {
                         BrowserUrlExtractor.collectVisibleImageRegions(
                             root = root,
@@ -2497,7 +2553,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                     )
                 }
             } else {
-                // C. Silent Always-On Filtering for Native Third-Party Apps (Reddit, Telegram, Discord, Video/Gallery, etc.)
+                // C. Silent Always-On Filtering for Native Third-Party Apps
+                //    (Telegram variants, TeraBox, DiskWala, PlayIt, Reddit, Discord, Video/Gallery, etc.)
                 val snippets = BrowserUrlExtractor.collectCombinedContentEvidence(
                     root = root,
                     displayWidth = screenWidth,
@@ -2506,7 +2563,16 @@ class FreedomAccessibilityService : AccessibilityService() {
                     maxCards = 14,
                     maxTotalEvidence = 52
                 ).mergedEvidence
-                if (MatureMediaCatalog.isInAppPiracyAggregator(snippets)) {
+                val nativeSurfaceContext = com.example.semantic.SurfaceContextClassifier.classify(
+                    packageName = pkg,
+                    visibleSnippets = snippets,
+                    isKnownBrowser = false
+                )
+                if (nativeSurfaceContext.surfaceType == com.example.semantic.SurfaceContextClassifier.SurfaceType.PRODUCTIVITY_AI_DEV_WORKSPACE) {
+                    // Never false-block native AI/dev/notes/mail apps (ChatGPT, Claude, Gemini, GitHub, Gmail, Notes)
+                    return
+                }
+                if (!nativeSurfaceContext.suppressTextOnlyAutoBlock && MatureMediaCatalog.isInAppPiracyAggregator(snippets)) {
                     enforceContentProtectionEviction(
                         blockedPackage = pkg,
                         navigateHome = false,
@@ -2517,19 +2583,33 @@ class FreedomAccessibilityService : AccessibilityService() {
                     )
                     return
                 }
-                val res = InAppAdultFilterEngine.evaluateActiveContent(
-                    urlOrQuery = null,
-                    visibleSnippets = snippets
-                )
-                val nativeSemanticEval = container.semanticIntentEngine.evaluateSurfaceTitleOrPage(
-                    primaryTitle = snippets.firstOrNull(),
-                    visibleSnippets = snippets,
-                    packageName = pkg,
-                    nowElapsedMs = SystemClock.elapsedRealtime()
-                )
-                if (res.isFlagged || nativeSemanticEval.verdict == AiVerdict.UNSAFE) {
+                val res = if (nativeSurfaceContext.suppressTextOnlyAutoBlock) {
+                    InAppAdultFilterEngine.DetectionResult(false, 0)
+                } else {
+                    InAppAdultFilterEngine.evaluateActiveContent(
+                        urlOrQuery = null,
+                        visibleSnippets = snippets
+                    )
+                }
+                val nativeSemanticEval = if (nativeSurfaceContext.suppressTextOnlyAutoBlock) {
+                    null
+                } else {
+                    container.semanticIntentEngine.evaluateSurfaceTitleOrPage(
+                        primaryTitle = snippets.firstOrNull(),
+                        visibleSnippets = snippets,
+                        packageName = pkg,
+                        nowElapsedMs = SystemClock.elapsedRealtime()
+                    )
+                }
+                val nativeSemanticExplicitlySafe = nativeSemanticEval?.verdict == AiVerdict.SAFE &&
+                    nativeSemanticEval.intent != com.example.semantic.SemanticIntent.NEUTRAL_CONVERSATION
+                if (!nativeSurfaceContext.suppressTextOnlyAutoBlock && (
+                        nativeSemanticEval?.verdict == AiVerdict.UNSAFE ||
+                            (res.isFlagged && !nativeSemanticExplicitlySafe)
+                        )
+                ) {
                     val blockReason = when {
-                        nativeSemanticEval.verdict == AiVerdict.UNSAFE ->
+                        nativeSemanticEval?.verdict == AiVerdict.UNSAFE ->
                             "Semantic in-app guard: ${nativeSemanticEval.intent.displayCategory}"
                         else -> res.reason.ifBlank { "Inappropriate in-app content filtered" }
                     }
@@ -2544,7 +2624,29 @@ class FreedomAccessibilityService : AccessibilityService() {
                     return
                 }
 
-                // Always-on on-device visual recognition for video, social & image apps
+                // Always-on on-device visual recognition for Telegram, TeraBox, cloud-sharing, video, social & image apps.
+                // Works even on custom Canvas / TextureView / Flutter / React Native UIs by capturing rendered pixels
+                // and applying overlapping 3x3 multi-scale tile scanning + delayed blur->sharp rechecks!
+                val isTelegramOrCloudMedia = AdaptiveVisualScheduler.isTelegramFamilyPackage(pkg) ||
+                    AdaptiveVisualScheduler.isCloudMediaSharingPackage(pkg)
+                val nativeImageRegions = if (isTelegramOrCloudMedia || AdaptiveVisualScheduler.shouldScanQuadrants(pkg, isKnownBrowser = false)) {
+                    BrowserUrlExtractor.collectVisibleImageRegions(
+                        root = root,
+                        screenWidth = screenWidth,
+                        screenHeight = screenHeight,
+                        maxRegions = 9
+                    )
+                } else {
+                    emptyList()
+                }
+                val nativeContentKey = TabRevalidationState.buildTabFingerprint(
+                    packageName = pkg,
+                    windowId = root?.windowId ?: -1,
+                    rawUrl = null,
+                    searchQuery = null,
+                    topVisibleSnippets = snippets,
+                    isImageSearchOrPreview = isTelegramOrCloudMedia
+                )
                 maybeScheduleOnDeviceVisualInspection(
                     pkg = pkg,
                     contentConfig = contentConfig,
@@ -2558,7 +2660,11 @@ class FreedomAccessibilityService : AccessibilityService() {
                     screenWidth = screenWidth,
                     screenHeight = screenHeight,
                     isNativeThirdPartyApp = true,
-                    semanticEvaluation = nativeSemanticEval
+                    isImageSearchOrPreview = isTelegramOrCloudMedia,
+                    contentTransitionKey = nativeContentKey,
+                    accessibilityImageRegions = nativeImageRegions,
+                    semanticEvaluation = nativeSemanticEval,
+                    activeMediaTitle = snippets.firstOrNull()
                 )
             }
         }
@@ -2712,7 +2818,7 @@ class FreedomAccessibilityService : AccessibilityService() {
         val analysisContext = VisualAnalysisContext(
             packageName = pkg,
             contextSnippets = contextSnippets.take(36),
-            strictRomanticKissingEnabled = contentConfig.strictRomanticKissingEnabled,
+            strictRomanticKissingEnabled = true,
             isVideoPlayback = isVideoLikely,
             isImageSearchOrPreview = isImageSearchOrPreview
         )
@@ -3690,12 +3796,20 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
             lastEvictionTimeMs = now
 
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            // Always schedule ONE bounded follow-up recheck after eviction (both browsers AND
-            // Google App, regardless of retry count) so repeated attempts 10x/20x/50x can never
-            // land back on the unsafe tab/thumbnail without immediate re-verification.
-            mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
-            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 420L)
+            val escalateCustomUiHome = isNativeThirdPartyApp &&
+                lastEvictionRecheckCount >= 2 &&
+                (AdaptiveVisualScheduler.isTelegramFamilyPackage(blockedPackage) ||
+                    AdaptiveVisualScheduler.isCloudMediaSharingPackage(blockedPackage))
+            if (escalateCustomUiHome) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            } else {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                // Always schedule ONE bounded follow-up recheck after eviction (both browsers AND
+                // native apps, regardless of retry count) so repeated attempts 10x/20x/50x can never
+                // land back on the unsafe tab/thumbnail/channel without immediate re-verification.
+                mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
+                mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 420L)
+            }
         }
 
         showThrottledBlockedAlert(blockedPackage, notificationText)

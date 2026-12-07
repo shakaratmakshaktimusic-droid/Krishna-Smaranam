@@ -45,6 +45,37 @@ object AdaptiveVisualScheduler {
         "com.google.android.permissioncontroller"
     )
 
+    val TELEGRAM_FAMILY_PACKAGES = setOf(
+        "org.telegram.messenger",
+        "org.telegram.messenger.web",
+        "org.telegram.plus",
+        "org.thunderdog.challegram", // Telegram X
+        "tw.nekomimi.nekogram",
+        "com.radolyn.ayugram",
+        "uz.unnarsx.cherrygram",
+        "org.vidogram.messenger",
+        "ir.ilmili.telegraph",
+        "nekox.messenger"
+    )
+
+    val CLOUD_MEDIA_SHARING_PACKAGES = setOf(
+        "com.dubox.drive", // TeraBox official Play Store package ID
+        "com.terabox.app",
+        "com.terabox.lite",
+        "com.flextech.terabox",
+        "com.diskwala.app",
+        "com.diskwala.cloud",
+        "com.playit.videoplayer",
+        "com.playit.videoplayer.lite",
+        "mega.privacy.android.app",
+        "com.mediafire.android",
+        "com.pikpak.cloud",
+        "com.ucturbo",
+        "com.uc.disk",
+        "video.player.videoplayer", // XPlayer
+        "com.inshot.videoplayer"
+    )
+
     private val VIDEO_SOCIAL_IMAGE_PACKAGES = setOf(
         GOOGLE_APP_PACKAGE,
         "com.instagram.android",
@@ -56,8 +87,6 @@ object AdaptiveVisualScheduler {
         "com.facebook.lite",
         "com.snapchat.android",
         "com.pinterest",
-        "org.telegram.messenger",
-        "org.telegram.messenger.web",
         "com.discord",
         "com.mxtech.videoplayer.ad",
         "com.mxtech.videoplayer.pro",
@@ -72,7 +101,7 @@ object AdaptiveVisualScheduler {
         "com.sec.android.gallery3d",
         "com.miui.gallery",
         "com.oneplus.gallery"
-    )
+    ) + TELEGRAM_FAMILY_PACKAGES + CLOUD_MEDIA_SHARING_PACKAGES
 
     private val VIDEO_PLAYBACK_PACKAGES = setOf(
         "com.instagram.android",
@@ -83,8 +112,36 @@ object AdaptiveVisualScheduler {
         "org.videolan.vlc",
         "tv.twitch.android.app",
         "com.vimeo.android.videoapp",
-        "com.dailymotion.dailymotion"
+        "com.dailymotion.dailymotion",
+        "com.playit.videoplayer",
+        "com.playit.videoplayer.lite",
+        "video.player.videoplayer",
+        "com.inshot.videoplayer"
     )
+
+    fun isTelegramFamilyPackage(packageName: String): Boolean {
+        if (packageName in TELEGRAM_FAMILY_PACKAGES) return true
+        val lower = packageName.lowercase()
+        return lower.contains("telegram") ||
+            lower.contains("challegram") ||
+            lower.contains("nekogram") ||
+            lower.contains("ayugram") ||
+            lower.contains("cherrygram") ||
+            lower.contains("vidogram")
+    }
+
+    fun isCloudMediaSharingPackage(packageName: String): Boolean {
+        if (packageName in CLOUD_MEDIA_SHARING_PACKAGES) return true
+        val lower = packageName.lowercase()
+        return lower.contains("terabox") ||
+            lower.contains("dubox") ||
+            lower.contains("diskwala") ||
+            lower.contains("pikpak") ||
+            lower.contains("mdisk") ||
+            lower.contains("pdisk") ||
+            lower.contains("playit") ||
+            lower.contains("xplayer")
+    }
 
     fun isTargetPackage(
         packageName: String,
@@ -104,6 +161,7 @@ object AdaptiveVisualScheduler {
         if (isKnownBrowser || isYouTubeClient) return true
         if (packageName == GOOGLE_APP_PACKAGE) return true
         if (packageName in VIDEO_SOCIAL_IMAGE_PACKAGES) return true
+        if (isTelegramFamilyPackage(packageName) || isCloudMediaSharingPackage(packageName)) return true
 
         val lower = packageName.lowercase()
         return lower.contains("browser") ||
@@ -130,7 +188,24 @@ object AdaptiveVisualScheduler {
         "facebook.com/watch",
         "facebook.com/reel",
         "x.com/i/status",
-        "reddit.com/r/"
+        "reddit.com/r/",
+        "terabox.com",
+        "teraboxapp.com",
+        "1024tera.com",
+        "1024terabox.com",
+        "4funbox.com",
+        "mirrobox.com",
+        "nephobox.com",
+        "momerybox.com",
+        "tibibox.com",
+        "freeterabox.com",
+        "terasharelink.com",
+        "diskwala.com",
+        "mdisk.me",
+        "pdisk.me",
+        "playit.app",
+        "mypikpak.com",
+        "t.me/"
     )
 
     private val BROWSER_VIDEO_CONTROL_MARKERS = listOf(
@@ -144,8 +219,14 @@ object AdaptiveVisualScheduler {
         "mute audio",
         "unmute audio",
         "playback speed",
-        "captions"
+        "captions",
+        "picture in picture",
+        "save to terabox",
+        "watch video",
+        "save to gallery"
     )
+
+    private val DURATION_TIMESTAMP_REGEX = Regex("\\b\\d{1,2}:\\d{2}(?::\\d{2})?\\b")
 
     fun isVideoPlaybackLikely(
         packageName: String,
@@ -164,15 +245,29 @@ object AdaptiveVisualScheduler {
         if (lowerUrl.isNotEmpty() && BROWSER_VIDEO_URL_MARKERS.any { lowerUrl.contains(it) }) {
             return true
         }
+        val isTelegramOrCloud = isTelegramFamilyPackage(packageName) || isCloudMediaSharingPackage(packageName)
         if (visibleSnippets.isNotEmpty()) {
             var playerCueHits = 0
+            var hasTimestamp = false
+            var hasMediaControl = false
             for (s in visibleSnippets.take(24)) {
                 val ls = s.lowercase()
                 if (BROWSER_VIDEO_CONTROL_MARKERS.any { ls.contains(it) }) {
                     playerCueHits++
+                    hasMediaControl = true
                     if (playerCueHits >= 2 || ls == "pause video" || ls == "play video" || ls == "video player") {
                         return true
                     }
+                }
+                if (isTelegramOrCloud) {
+                    if (DURATION_TIMESTAMP_REGEX.containsMatchIn(ls)) hasTimestamp = true
+                    if (ls == "mute" || ls == "unmute" || ls == "pause" || ls == "play" ||
+                        ls == "hd" || ls == "1080p" || ls == "720p" || ls == "1.0x" ||
+                        ls.contains("speed") || ls.contains("fullscreen") || ls.contains("download")
+                    ) {
+                        hasMediaControl = true
+                    }
+                    if (hasTimestamp && hasMediaControl) return true
                 }
             }
         }
@@ -180,8 +275,10 @@ object AdaptiveVisualScheduler {
     }
 
     /**
-     * Enables 2x2 content quadrant scanning for dense thumbnail grids (Google App Images/Discover,
-     * browsers, Pinterest, Reddit) where explicit thumbnails may occupy only a quarter of the viewport.
+     * Enables overlapping multi-scale tile/quadrant scanning for dense thumbnail grids
+     * (Google App Images/Discover, browsers, Pinterest, Reddit, Telegram channels/albums,
+     * TeraBox folders, Discord) where explicit thumbnails may occupy only a small window
+     * or render on custom Canvas/TextureView UIs without Accessibility ImageView bounds.
      */
     fun shouldScanQuadrants(
         packageName: String,
@@ -189,11 +286,13 @@ object AdaptiveVisualScheduler {
     ): Boolean {
         if (packageName == GOOGLE_APP_PACKAGE) return true
         if (isKnownBrowser) return true
+        if (isTelegramFamilyPackage(packageName) || isCloudMediaSharingPackage(packageName)) return true
         return packageName == "com.pinterest" ||
             packageName == "com.reddit.frontpage" ||
             packageName == "com.tumblr" ||
             packageName == "com.twitter.android" ||
-            packageName == "com.instagram.android"
+            packageName == "com.instagram.android" ||
+            packageName == "com.discord"
     }
 
     fun requiredIntervalMs(

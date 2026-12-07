@@ -102,7 +102,7 @@ object MovieScenePolicyEngine {
         "movie", "movies", "film", "films", "bollywood", "hollywood",
         "tollywood", "kollywood", "cinema", "web series", "webseries",
         "netflix", "prime video", "hotstar", "jiohotstar", "sonyliv", "zee5",
-        "tvf", "panchayat", "chhaava", "chhava",
+        "tvf", "panchayat", "chhaava", "chhava", "chaava",
         "kota factory", "gullak", "aspirants", "mirzapur", "family man",
         "scam 1992", "sacred games", "farzi", "paatal lok", "stranger things",
         "breaking bad", "peaky blinders", "money heist", "squid game",
@@ -174,10 +174,18 @@ object MovieScenePolicyEngine {
         "bhavani", "har har mahadev", "historical", "2025", "dharma", "sanatan",
         "climax", "war", "battle", "trailer", "teaser", "scene", "movie", "film", "dialogue"
     )
-    // Disqualifiers so an unrelated "Chhava" (e.g. non-historical, unrelated word/slang/song) is NOT exempted
+    // Disqualifiers so an unrelated "Chhava" (e.g. non-historical Punjabi comedy/romance/Bhojpuri) is NOT exempted
     private val CHHAVA_UNRELATED_DISQUALIFIERS: List<String> = listOf(
-        "punjabi song", "romantic", "love story", "item", "comedy", "prank", "dj", "remix",
+        "punjabi", "punjabi song", "romantic", "love story", "item", "comedy", "prank", "dj", "remix",
         "bhojpuri", "pakistani", "korean", "hollywood", "web series"
+    )
+
+    // Spiritual / Sadhu / Pravachan / Katha talks are NEVER commercial movie scenes
+    private val SPIRITUAL_DISCOURSE_GUARD_TOKENS: List<String> = listOf(
+        "premanand", "premananda", "maharaj", "sadhu", "sant", "swami", "swamiji",
+        "pravachan", "satsang", "katha", "updesh", "bhagavad gita", "srimad bhagavatam",
+        "prabhupada", "iskcon", "brahmacharya", "kirtan", "bhajan", "vrindavan",
+        "प्रेमानंद", "महाराज", "साधु", "संत", "प्रवचन", "सत्संग"
     )
 
     private val DHARMIC_INDIAN_KINGS_EPIC_TITLES: List<String> = listOf(
@@ -190,24 +198,29 @@ object MovieScenePolicyEngine {
     )
 
     /**
-     * Evaluates a video title, search query, URL, or visible screen snippets under the
-     * Krishna Smaranam Movie Scene Blocking Policy.
+     * Evaluates a video title, search query, or primary headline under the Krishna Smaranam Movie
+     * Scene Blocking Policy.
+     *
+     * CRITICAL: When [primaryText] is present (active video title or search query), evaluates
+     * ONLY [primaryText] so unrelated "Up Next / Recommended" video cards or sidebar chips below
+     * the player NEVER cause false blocks on Premanand Maharaj, Chhaava, Panchayat, or study videos!
+     * Falls back to at most the top 2 headline snippets ONLY when [primaryText] is null/blank.
      */
     fun evaluate(
         primaryText: String?,
         visibleSnippets: List<String> = emptyList()
     ): MoviePolicyDecision {
-        val rawCombined = buildString {
-            if (!primaryText.isNullOrBlank()) append(primaryText).append(' ')
-            visibleSnippets.take(28).forEach { snippet ->
-                if (snippet.isNotBlank()) append(snippet).append(' ')
-            }
-        }.trim()
-        if (rawCombined.length < 4) {
+        val cleanPrimary = primaryText?.trim().orEmpty()
+        val rawTarget = if (cleanPrimary.length >= 4) {
+            cleanPrimary
+        } else {
+            visibleSnippets.take(2).filter { it.isNotBlank() }.joinToString(" ").trim()
+        }
+        if (rawTarget.length < 4) {
             return MoviePolicyDecision(shouldBlock = false, isMovieOrSeriesContent = false)
         }
 
-        val normalized = InAppAdultFilterEngine.normalizeUnicodeForMatching(rawCombined)
+        val normalized = InAppAdultFilterEngine.normalizeUnicodeForMatching(rawTarget)
 
         // 1. Check whether the content is movie/film/series scene/clip/trailer/episode content
         val isMovieContent = detectsMovieOrSeriesScene(normalized)
@@ -216,7 +229,8 @@ object MovieScenePolicyEngine {
         }
 
         // 2. Hard safety pre-check: explicit/kissing/romantic/item-song cues VOID ALL exceptions!
-        if (EXCEPTION_VOIDING_IMMODEST_CUES.any { containsWholePhrase(normalized, it) }) {
+        val hasImmodestCue = EXCEPTION_VOIDING_IMMODEST_CUES.any { containsWholePhrase(normalized, it) }
+        if (hasImmodestCue) {
             return MoviePolicyDecision(
                 shouldBlock = true,
                 isMovieOrSeriesContent = true,
@@ -225,7 +239,7 @@ object MovieScenePolicyEngine {
             )
         }
 
-        // 3. Check strictly defined, non-generalizable exceptions
+        // 3. Check strictly defined, non-generalizable exceptions (Panchayat, Gaudiya Vaishnava films, Chhaava)
         val exception = resolveAllowedException(normalized)
         if (exception != ExceptionType.NONE) {
             return MoviePolicyDecision(
@@ -239,6 +253,12 @@ object MovieScenePolicyEngine {
                     ExceptionType.NONE -> ""
                 }
             )
+        }
+
+        // 4. Genuine spiritual discourse by a sadhu/maharaj/swami (e.g. "Premanand Ji Maharaj Episode 5")
+        //    is NEVER a commercial movie/series scene when free of immodest cues.
+        if (SPIRITUAL_DISCOURSE_GUARD_TOKENS.any { containsWholePhrase(normalized, it) }) {
+            return MoviePolicyDecision(shouldBlock = false, isMovieOrSeriesContent = false)
         }
 
         // 4. Default for ALL other movie/film/series scenes (any genre) -> BLOCK!
@@ -293,16 +313,15 @@ object MovieScenePolicyEngine {
             return ExceptionType.GAUDIYA_VAISHNAVA_DEVOTIONAL_FILM
         }
 
-        // Exception C: *Chhaava* / *Chhava* SPECIFICALLY about the Kings of India (Chhatrapati Sambhaji Maharaj)
-        //              and closely aligned dharmic Indian historical kings epics
+        // Exception C: *Chhaava* / *Chaava* / *Chhava* SPECIFICALLY about the Kings of India
+        //              (Chhatrapati Sambhaji Maharaj) and closely aligned dharmic Indian kings epics
         val mentionsChhava = CHHAVA_TITLE_TOKENS.any { containsWholePhrase(normalized, it) }
         if (mentionsChhava) {
             val hasDisqualifier = CHHAVA_UNRELATED_DISQUALIFIERS.any { containsWholePhrase(normalized, it) }
-            val hasIndianKingCue = CHHAVA_INDIAN_KING_CONTEXT_CUES.any { containsWholePhrase(normalized, it) }
-            if (!hasDisqualifier && hasIndianKingCue) {
+            if (!hasDisqualifier) {
                 return ExceptionType.DHARMIC_INDIAN_KING_HISTORICAL_FILM
             }
-            // Any other "Chhava" without Indian Kings / Sambhaji context is NOT exempted!
+            // Any unrelated/romantic/comedy "Chhava" is NOT exempted!
             return ExceptionType.NONE
         }
 

@@ -205,7 +205,21 @@ object InAppAdultFilterEngine {
         "18+ trailer",
         "18+ web series",
         "18+ movie",
-        "18+ scene"
+        "18+ scene",
+        "18+ channel",
+        "18+ group",
+        "adult channel",
+        "adult group",
+        "nsfw channel",
+        "nsfw group",
+        "terabox viral",
+        "terabox mms",
+        "terabox leak",
+        "terabox 18+",
+        "viral mms",
+        "desi mms",
+        "leaked mms",
+        "onlyfans leak"
     )
 
     // Movie/streaming page metadata cues used to verify a standalone "R" or "A" certification chip
@@ -224,10 +238,13 @@ object InAppAdultFilterEngine {
         "brahmacharya", "brahmachari", "celibacy", "satsang", "pravachan",
         "katha", "swami", "swamiji", "acharya", "gurudev", "monk", "spiritual",
         "spirituality", "devotion", "bhakti", "krishna", "vedic", "upanishad",
-        "vivekananda", "gaur gopal", "amogh lila", "premanand", "sadhguru",
+        "vivekananda", "gaur gopal", "amogh lila", "premanand", "premananda", "sadhguru",
         "ramakrishna", "hanuman", "meditation", "mindfulness", "self control",
         "self-control", "conquer lust", "overcome lust", "control lust",
-        // Anti-addiction & recovery framing
+        "maharaj", "sadhu", "sant", "guruji", "shastri", "updesh", "vrindavan",
+        "naam jap", "naam japa", "sanyam", "niyantran", "brahmcharya",
+        "aniruddhacharya", "bageshwar", "shankaracharya", "nityananda",
+        // Anti-addiction & recovery framing (English + Hinglish)
         "addiction", "quit porn", "stop porn", "overcome porn", "overcoming porn", "beat porn",
         "porn recovery", "porn addiction", "stop masturbation", "quit masturbation",
         "overcome masturbation", "overcoming masturbation", "overcoming lust", "overcoming addiction",
@@ -235,9 +252,12 @@ object InAppAdultFilterEngine {
         "dopamine detox", "freedom from porn", "effects of porn", "side effects of porn",
         "harmful effects", "brain damage", "rewire your brain", "how to quit",
         "how to stop", "how to overcome", "recovery journey", "addiction recovery",
+        "kaise bache", "kaise bachen", "se bache", "se bachne", "chhutkara", "mukti",
+        "kaise chhode", "kaise roke", "gande vichar", "kaam vasna", "kam vasna",
         // Hindi Devanagari spiritual / recovery terms
         "ब्रह्मचर्य", "इस्कॉन", "भगवद गीता", "सत्संग", "प्रवचन", "व्यसन मुक्ति",
-        "लत कैसे छोड़ें", "लत से छुटकारा", "आत्म संयम", "काम वासना पर नियंत्रण"
+        "लत कैसे छोड़ें", "लत से छुटकारा", "आत्म संयम", "काम वासना पर नियंत्रण",
+        "प्रेमानंद", "महाराज", "साधु", "संत", "कैसे बचें", "कैसे बचे", "गंदे विचार"
     )
 
     // Consumption intent phrases that override spiritual/recovery context if someone tries to game the filter
@@ -296,10 +316,12 @@ object InAppAdultFilterEngine {
             return DetectionResult(true, 4, matureMatch.reason)
         }
 
-        // Enforce Krishna Smaranam Movie & Web-Series Scene Policy (blocks all movie/series scenes
-        // even on YouTube, with strict exceptions ONLY for Panchayat, Gaudiya Vaishnava devotional
-        // films like Mahavatar Narsimha, and Chhaava specifically about the Kings of India).
-        val movieDecision = MovieScenePolicyEngine.evaluate(urlOrQuery, visibleSnippets)
+        // Enforce Krishna Smaranam Movie & Web-Series Scene Policy ONLY on the active title/query
+        // (or top 2 headlines when title/query is absent) — NEVER on 28 unrelated "Up Next" cards!
+        val movieDecision = MovieScenePolicyEngine.evaluate(
+            primaryText = urlOrQuery,
+            visibleSnippets = if (urlOrQuery.isNullOrBlank()) visibleSnippets.take(2) else emptyList()
+        )
         if (movieDecision.shouldBlock) {
             return DetectionResult(true, 4, movieDecision.reason)
         }
@@ -470,7 +492,21 @@ object InAppAdultFilterEngine {
             hasHardConsumptionSignal = true
         }
 
-        // 4. Spiritual & Anti-Addiction Recovery Exemption ONLY
+        // 4a. Meta-discussion about content blocking, AI safety models, or app bug reports
+        // (e.g. "apps like telegram and terabox where they share adult content explicitly — will it work?",
+        //  "NudeNet 320n", "when we open an explicit image, it does not block it").
+        // Never false-block unless an actual hard porn-site/brand token is present.
+        if (score >= threshold && !origHard && !obfHard &&
+            com.example.semantic.SurfaceContextClassifier.isMetaSafetyOrTechDiscussionText(surroundingContext)
+        ) {
+            return DetectionResult(
+                isFlagged = false,
+                confidenceScore = 0,
+                reason = ""
+            )
+        }
+
+        // 4b. Spiritual & Anti-Addiction Recovery Exemption ONLY
         // (NO biology/anatomy/medical loophole!)
         // Permits discussions like "ISKCON on porn addiction" or "Quit porn & Brahmacharya"
         // ONLY when NO hard site/consumption/suggestive-clip signals appear.

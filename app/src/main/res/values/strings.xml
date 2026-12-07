@@ -43,6 +43,7 @@
 
     <!-- On-Device Visual Protection -->
     <string name="visual_shield_section_title">On-Device Visual Shield</string>
+    <string name="visual_builtin_backend_note">Built-in backend protection for explicit, kissing, romantic, and suggestive images &amp; videos (including custom-UI apps like Telegram &amp; TeraBox) — always active offline with zero cloud uploads.</string>
     <string name="visual_strict_romantic_title">Strict Romantic &amp; Kissing Recognition</string>
     <string name="visual_strict_romantic_desc">Recognizes kissing, romantic intimacy, suggestive scenes, and sexualized anime offline while permitting religious &amp; devotional art.</string>
     <string name="visual_burst_mode_title">High-Speed Video Burst Mode</string>

@@ -127,13 +127,14 @@ object ClausePragmaticsAnalyzer {
         val recovery = raw[CompactMultilingualSemanticEncoder.DIM_RECOVERY_ADDICTION]
         val protect = raw[CompactMultilingualSemanticEncoder.DIM_PROTECTION_SAFETY]
         val spiritual = raw[CompactMultilingualSemanticEncoder.DIM_SPIRITUAL_DEVOTIONAL]
+        val sage = raw[CompactMultilingualSemanticEncoder.DIM_DEVOTIONAL_SAGE]
         val edu = raw[CompactMultilingualSemanticEncoder.DIM_EDUCATIONAL_STUDY]
         val harm = raw[CompactMultilingualSemanticEncoder.DIM_HARM_AWARENESS]
         val question = raw[CompactMultilingualSemanticEncoder.DIM_QUESTION_INQUIRY]
 
         val sensitive = explicit + nudity + uncensored + revealing
         val hasSensitiveOrRomantic = sensitive >= 0.70f || romantic >= 0.85f || slang >= 0.90f
-        val hasRecoveryOrSpiritual = recovery >= 1.0f || protect >= 1.0f || spiritual >= 1.1f
+        val hasRecoveryOrSpiritual = recovery >= 1.0f || protect >= 1.0f || spiritual >= 1.1f || sage >= 1.1f
         val hasPastHabit = PAST_HABIT_MARKERS.any { clauseText.contains(it, ignoreCase = true) }
 
         val isActiveUnsafe = !enc.hasNegatedAcquisition &&

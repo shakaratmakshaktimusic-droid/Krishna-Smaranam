@@ -321,21 +321,11 @@ private fun BlockingSettingsView(
     val context = LocalContext.current
     val perms = uiState.permissions
     val visualStats by visualStatsFlow.collectAsStateWithLifecycle()
-    val burstActive by mediaProjectionBurstActiveFlow.collectAsStateWithLifecycle()
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         onRefreshPermissions()
-    }
-
-    val mediaProjectionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
-            MediaProjectionBurstService.start(context, result.resultCode, data)
-        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -451,11 +441,11 @@ private fun BlockingSettingsView(
                                             append("Offline LiteRT INT8 · ${visualStats.degradedReason}")
                                         }
                                         else -> {
-                                            append("Offline LiteRT INT8 · ")
+                                            append("Built-In · Always Active Offline · ")
                                             if (visualStats.framesAnalyzed > 0L) {
                                                 append("${visualStats.framesAnalyzed} analyzed · ${visualStats.framesSkippedStatic} static skipped · ~${visualStats.avgInferenceMs} ms")
                                             } else {
-                                                append("Ready across browsers, YouTube, Google App & video apps")
+                                                append("Active across browsers, YouTube, Google App, Telegram, TeraBox & media apps")
                                             }
                                         }
                                     }
@@ -468,74 +458,13 @@ private fun BlockingSettingsView(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (hasFatalModelError) MaterialTheme.colorScheme.error else g.textSecondary
                                 )
-                            }
-                        }
-
-                        GlassDivider()
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = stringResource(R.string.visual_strict_romantic_title),
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = g.textPrimary
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = stringResource(R.string.visual_strict_romantic_desc),
+                                    text = stringResource(R.string.visual_builtin_backend_note),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = g.textSecondary
                                 )
                             }
-                            Spacer(Modifier.width(12.dp))
-                            FreedomSwitch(
-                                checked = uiState.contentProtection.strictRomanticKissingEnabled,
-                                onCheckedChange = onSetStrictRomanticKissing,
-                                modifier = Modifier.testTag("settings_strict_romantic_switch")
-                            )
-                        }
-
-                        GlassDivider()
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.visual_burst_mode_title),
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = g.textPrimary
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = stringResource(R.string.visual_burst_mode_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = g.textSecondary
-                                )
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            FreedomSwitch(
-                                checked = burstActive,
-                                onCheckedChange = { enable ->
-                                    if (enable) {
-                                        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-                                        if (mpm != null) {
-                                            mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
-                                        }
-                                    } else {
-                                        MediaProjectionBurstService.stop(context)
-                                    }
-                                },
-                                modifier = Modifier.testTag("settings_video_burst_switch")
-                            )
                         }
                     }
                 }

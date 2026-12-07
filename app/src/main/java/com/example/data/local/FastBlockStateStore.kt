@@ -253,7 +253,7 @@ class FastBlockStateStore(context: Context) {
                 blockUnverifiedSearchEnginesInStrictMode = true,
                 inAppAdultFilterEnabled = true,
                 visualProtectionEnabled = true,
-                strictRomanticKissingEnabled = prefs.getBoolean(KEY_STRICT_ROMANTIC_KISSING, true),
+                strictRomanticKissingEnabled = true,
                 blockImageSearchInStrictMode = true,
                 blockUnfilterableAppsInStrictMode = true
             )
@@ -269,6 +269,7 @@ class FastBlockStateStore(context: Context) {
             blockUnverifiedSearchEnginesInStrictMode = true,
             inAppAdultFilterEnabled = true,
             visualProtectionEnabled = true,
+            strictRomanticKissingEnabled = true,
             blockImageSearchInStrictMode = true,
             blockUnfilterableAppsInStrictMode = true
         )
@@ -283,7 +284,7 @@ class FastBlockStateStore(context: Context) {
             .putBoolean(KEY_BLOCK_UNVERIFIED_SEARCH, true)
             .putBoolean(KEY_IN_APP_ADULT_FILTER, true)
             .putBoolean(KEY_VISUAL_PROTECTION_ENABLED, true)
-            .putBoolean(KEY_STRICT_ROMANTIC_KISSING, enforced.strictRomanticKissingEnabled)
+            .putBoolean(KEY_STRICT_ROMANTIC_KISSING, true)
             .putBoolean(KEY_BLOCK_IMAGE_SEARCH_STRICT, true)
             .putBoolean(KEY_BLOCK_UNFILTERABLE_APPS_STRICT, true)
             .apply()

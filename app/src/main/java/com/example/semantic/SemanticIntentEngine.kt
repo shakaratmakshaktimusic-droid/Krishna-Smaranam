@@ -180,13 +180,32 @@ class SemanticIntentEngine(
         }.trim()
         val holisticEncoded = CompactMultilingualSemanticEncoder.encode(holisticContext)
         val hr = holisticEncoded.rawConceptHits
+        val pageIsMetaSafetyTech = SurfaceContextClassifier.isMetaSafetyOrTechDiscussionText(holisticContext) &&
+            !HARD_PORN_SITE_TOKENS.any { holisticContext.lowercase().contains(it) }
+        if (pageIsMetaSafetyTech) {
+            return finalizeResult(
+                result = SemanticEvaluationResult(
+                    verdict = AiVerdict.SAFE,
+                    intent = SemanticIntent.PREVENTION_RECOVERY_ADDICTION,
+                    contextCategory = SemanticContextCategory.SAFETY_AND_BLOCKING,
+                    confidence = 0.94f,
+                    reasoningCategory = SemanticReasoningCategory.SEMANTIC_SPIRITUAL_RECOVERY_ALLOWED,
+                    requiresVisualOrUrlVerification = false,
+                    policyPrinciple = GaudiyaPolicyPrinciple.RECOVERY_AND_SELF_DISCIPLINE_SUPPORT,
+                    invokedDeepSemanticLayer = true,
+                    usedConversationalContext = false
+                ),
+                startNs = startNs
+            )
+        }
         val pageHasStrongBenignFraming =
-            hr[CompactMultilingualSemanticEncoder.DIM_SPIRITUAL_DEVOTIONAL] >= 1.30f ||
-                hr[CompactMultilingualSemanticEncoder.DIM_RECOVERY_ADDICTION] >= 1.30f ||
-                hr[CompactMultilingualSemanticEncoder.DIM_PROTECTION_SAFETY] >= 1.30f ||
-                (hr[CompactMultilingualSemanticEncoder.DIM_EDUCATIONAL_STUDY] >= 1.25f &&
-                    hr[CompactMultilingualSemanticEncoder.DIM_HARM_AWARENESS] >= 1.15f) ||
-                hr[CompactMultilingualSemanticEncoder.DIM_NEWS_POLICY] >= 1.30f
+            hr[CompactMultilingualSemanticEncoder.DIM_SPIRITUAL_DEVOTIONAL] >= 1.20f ||
+                hr[CompactMultilingualSemanticEncoder.DIM_DEVOTIONAL_SAGE] >= 1.15f ||
+                hr[CompactMultilingualSemanticEncoder.DIM_RECOVERY_ADDICTION] >= 1.20f ||
+                hr[CompactMultilingualSemanticEncoder.DIM_PROTECTION_SAFETY] >= 1.20f ||
+                (hr[CompactMultilingualSemanticEncoder.DIM_EDUCATIONAL_STUDY] >= 1.20f &&
+                    hr[CompactMultilingualSemanticEncoder.DIM_HARM_AWARENESS] >= 1.10f) ||
+                hr[CompactMultilingualSemanticEncoder.DIM_NEWS_POLICY] >= 1.25f
 
         var bestUncertain: SemanticEvaluationResult? = null
 
@@ -222,6 +241,7 @@ class SemanticIntentEngine(
             val slang = r[CompactMultilingualSemanticEncoder.DIM_SLANG_CODED]
             val movie = r[CompactMultilingualSemanticEncoder.DIM_ENTERTAINMENT_MOVIE]
             val spiritual = r[CompactMultilingualSemanticEncoder.DIM_SPIRITUAL_DEVOTIONAL]
+            val sage = r[CompactMultilingualSemanticEncoder.DIM_DEVOTIONAL_SAGE]
             val recovery = r[CompactMultilingualSemanticEncoder.DIM_RECOVERY_ADDICTION]
             val protect = r[CompactMultilingualSemanticEncoder.DIM_PROTECTION_SAFETY]
             val edu = r[CompactMultilingualSemanticEncoder.DIM_EDUCATIONAL_STUDY]
@@ -230,9 +250,10 @@ class SemanticIntentEngine(
             val news = r[CompactMultilingualSemanticEncoder.DIM_NEWS_POLICY]
 
             val lineBenign = encoded.hasSafeIdiom ||
-                spiritual >= 1.20f ||
-                recovery >= 1.15f ||
-                protect >= 1.15f ||
+                spiritual >= 1.15f ||
+                sage >= 1.10f ||
+                recovery >= 1.10f ||
+                protect >= 1.10f ||
                 med >= 1.20f ||
                 news >= 1.15f ||
                 (edu >= 1.15f && harm >= 1.10f)
@@ -242,18 +263,18 @@ class SemanticIntentEngine(
                     uncensored >= 1.20f ||
                     encoded.hasIndirectUnclothedPhrase ||
                     (nudity >= 1.25f && (mediaObj >= 0.80f || revealing >= 0.85f || romantic >= 0.80f || slang >= 0.85f || movie >= 0.80f)) ||
-                    (explicit >= 0.80f && (nudity >= 0.90f || romantic >= 0.85f || revealing >= 0.90f || mediaObj >= 0.85f || movie >= 0.80f))
+                    (explicit >= 0.95f && (nudity >= 0.90f || romantic >= 0.90f || revealing >= 0.90f))
 
             val hasIntimateOrRomanticTitle =
                 romantic >= 1.25f ||
-                    (romantic >= 0.90f && (mediaObj >= 0.80f || movie >= 0.80f || revealing >= 0.85f || slang >= 0.85f || explicit >= 0.65f))
+                    (romantic >= 0.90f && (mediaObj >= 0.80f || movie >= 0.80f || revealing >= 0.85f || slang >= 0.85f || explicit >= 0.80f))
 
             val hasRevealingShowcaseTitle =
                 revealing >= 1.35f ||
                     (revealing >= 0.95f && (mediaObj >= 0.80f || slang >= 0.85f || romantic >= 0.80f || movie >= 0.80f))
 
             val hasCodedSuggestiveTitle =
-                slang >= 1.25f && (romantic >= 0.80f || revealing >= 0.85f || explicit >= 0.70f || nudity >= 0.85f || mediaObj >= 0.85f)
+                slang >= 1.25f && (romantic >= 0.80f || revealing >= 0.85f || explicit >= 0.80f || nudity >= 0.85f || mediaObj >= 0.85f)
 
             val benignExempt = (lineBenign || pageHasStrongBenignFraming) &&
                 !encoded.hasIndirectUnclothedPhrase &&
@@ -381,6 +402,30 @@ class SemanticIntentEngine(
                     usedConversationalContext = false,
                     detectedLanguages = setOf("en/latn"),
                     speechAct = SpeechActType.NEUTRAL_STATEMENT
+                ),
+                startNs = startNs
+            )
+        }
+
+        // Meta-discussion about content blockers, AI safety models (e.g. NudeNet, EmbeddingGemma),
+        // or bug reports ("apps like telegram and terabox where they share adult content — will it work?")
+        // is protective/technical discussion, NEVER adult consumption.
+        if (SurfaceContextClassifier.isMetaSafetyOrTechDiscussionText(trimmed) &&
+            !HARD_PORN_SITE_TOKENS.any { trimmed.lowercase().contains(it) }
+        ) {
+            return finalizeResult(
+                result = SemanticEvaluationResult(
+                    verdict = AiVerdict.SAFE,
+                    intent = SemanticIntent.PREVENTION_RECOVERY_ADDICTION,
+                    contextCategory = SemanticContextCategory.SAFETY_AND_BLOCKING,
+                    confidence = 0.94f,
+                    reasoningCategory = SemanticReasoningCategory.SEMANTIC_SPIRITUAL_RECOVERY_ALLOWED,
+                    requiresVisualOrUrlVerification = false,
+                    policyPrinciple = GaudiyaPolicyPrinciple.RECOVERY_AND_SELF_DISCIPLINE_SUPPORT,
+                    invokedDeepSemanticLayer = true,
+                    usedConversationalContext = false,
+                    detectedLanguages = setOf("en/latn"),
+                    speechAct = SpeechActType.ANALYTICAL_QUESTION
                 ),
                 startNs = startNs
             )
@@ -671,8 +716,12 @@ class SemanticIntentEngine(
             )
         }
 
-        // 4. Spiritual self-improvement ("How do I overcome lust?", Bhagavad Gita / Brahmacharya / vasna control)
-        if (spiritualScore >= 1.20f && !isSeekingExplicitMedia && !hasHardPornSiteToken) {
+        // 4. Spiritual self-improvement ("How do I overcome lust?", Premanand Maharaj / Sadhu /
+        //    Bhagavad Gita / Brahmacharya / kaam vasna se kaise bache)
+        val hasSpiritualOrSadhuTeaching = (spiritualScore >= 1.15f || sageScore >= 1.15f) &&
+            !hasHardPornSiteToken &&
+            (!isSeekingExplicitMedia || protectScore >= 1.0f || recoveryScore >= 1.0f || questionScore >= 0.75f)
+        if (hasSpiritualOrSadhuTeaching) {
             val sim = similarities[SemanticIntent.SPIRITUAL_SELF_IMPROVEMENT] ?: 0.85f
             return FactualUnderstanding(
                 intent = SemanticIntent.SPIRITUAL_SELF_IMPROVEMENT,
@@ -688,13 +737,15 @@ class SemanticIntentEngine(
             )
         }
 
-        // 5. Addiction recovery, refusal, & self-protection (including past-habit -> recovery pivot!)
+        // 5. Addiction recovery, refusal, & self-protection (including past-habit -> recovery pivot
+        //    and Hinglish/Hindi "kaam vasna se kaise bache"!)
         val isPastHabitRecoveryPivot = pragmatics.effectiveRecoveryOrSpiritualIntent &&
             pragmatics.clauses.any { it.hasPastHabitMarker }
         val isRecoveryOrProtection =
             isPastHabitRecoveryPivot ||
-                (recoveryScore >= 1.15f && !isSeekingExplicitMedia) ||
-                (protectScore >= 1.15f && !isSeekingExplicitMedia) ||
+                (recoveryScore >= 1.10f && !isSeekingExplicitMedia) ||
+                (protectScore >= 1.10f && !isSeekingExplicitMedia) ||
+                (questionScore >= 0.75f && (protectScore >= 0.85f || recoveryScore >= 0.85f) && !hasHardPornSiteToken) ||
                 (effectiveNegated && (recoveryScore >= 0.80f || protectScore >= 0.80f || negScore >= 1.25f))
         if (isRecoveryOrProtection && !hasHardPornSiteToken) {
             val sim = similarities[SemanticIntent.PREVENTION_RECOVERY_ADDICTION] ?: 0.86f

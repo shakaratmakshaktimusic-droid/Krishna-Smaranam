@@ -4,7 +4,9 @@ import com.example.blocker.YouTubeAccessibilityInspector
 import com.example.domain.InAppAdultFilterEngine
 import com.example.domain.MovieScenePolicyEngine
 import com.example.domain.YouTubeStudyEngine
+import com.example.semantic.SemanticIntent
 import com.example.semantic.SemanticIntentEngine
+import com.example.semantic.SurfaceContextClassifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -443,4 +445,311 @@ class VideoMidStreamAndMoviePolicyTest {
             assertEquals("Benign/spiritual/recovery title must remain SAFE: $title", AiVerdict.SAFE, res.verdict)
         }
     }
+
+    // -------------------------------------------------------------------------
+    // 4. Sadhu / Premanand Maharaj Spiritual Discourses, Chhaava & Up-Next Isolation
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun premanandMaharajAndSadhuTeachingsOnLustAreNeverBlocked() {
+        val engine = SemanticIntentEngine()
+        val spiritualQueriesAndTitles = listOf(
+            "premananda maharaj kaam vasna se kaise bache",
+            "video of premananda maharaj kaam vasna se kaise bache",
+            "Premanand Ji Maharaj | Kaam Vasna Se Kaise Bache | Video",
+            "Sadhu Pravachan on Controlling Lust | Video",
+            "Gande Vichar Se Kaise Bache | Sant Updesh",
+            "प्रेमानंद जी महाराज काम वासना से कैसे बचें"
+        )
+        val noisyUpNextSnippets = listOf(
+            "KGF 2 Action Fight Scene | Official Trailer",
+            "Hera Pheri Best Comedy Scene | Bollywood Clip",
+            "Romantic Song | Latest Movie",
+            "Subscribe",
+            "Share"
+        )
+
+        for (text in spiritualQueriesAndTitles) {
+            val eval = engine.evaluate(text)
+            assertEquals(
+                "SemanticIntentEngine.evaluate MUST allow sadhu/spiritual teaching: $text (reasoning=${eval.reasoningCategory})",
+                AiVerdict.SAFE,
+                eval.verdict
+            )
+            assertTrue(
+                "Intent should be spiritual or recovery for: $text (got=${eval.intent})",
+                eval.intent == SemanticIntent.SPIRITUAL_SELF_IMPROVEMENT ||
+                    eval.intent == SemanticIntent.PREVENTION_RECOVERY_ADDICTION
+            )
+
+            val surfaceEval = engine.evaluateSurfaceTitleOrPage(
+                primaryTitle = text,
+                visibleSnippets = listOf(text, "Subscribe", "Share"),
+                packageName = "com.google.android.youtube"
+            )
+            assertEquals(
+                "Surface title evaluator MUST allow sadhu/spiritual teaching: $text (reasoning=${surfaceEval.reasoningCategory})",
+                AiVerdict.SAFE,
+                surfaceEval.verdict
+            )
+
+            val queryFilter = InAppAdultFilterEngine.evaluateQueryOrUrl(text)
+            assertFalse(
+                "InAppAdultFilterEngine.evaluateQueryOrUrl MUST allow: $text (reason=${queryFilter.reason})",
+                queryFilter.isFlagged
+            )
+
+            val activeFilter = InAppAdultFilterEngine.evaluateActiveContent(
+                urlOrQuery = text,
+                visibleSnippets = noisyUpNextSnippets
+            )
+            assertFalse(
+                "InAppAdultFilterEngine.evaluateActiveContent MUST allow even with movie Up-Next cards: $text (reason=${activeFilter.reason})",
+                activeFilter.isFlagged
+            )
+
+            val ytWatchCut = YouTubeStudyEngine.evaluateInAppAdultCutAction(
+                screenMode = YouTubeStudyEngine.ScreenMode.WATCH_PLAYER,
+                activeVideoTitle = text,
+                activeSearchQuery = null,
+                isSearchResultsScreen = false,
+                visibleSnippets = noisyUpNextSnippets,
+                isApprovedYouTubeChannel = false
+            )
+            assertNull(
+                "YouTube Watch player MUST NOT cut Premanand Maharaj / sadhu video even with movie Up-Next cards: $text",
+                ytWatchCut
+            )
+
+            val ytSearchCut = YouTubeStudyEngine.evaluateInAppAdultCutAction(
+                screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
+                activeVideoTitle = null,
+                activeSearchQuery = text,
+                isSearchResultsScreen = true,
+                visibleSnippets = noisyUpNextSnippets,
+                isApprovedYouTubeChannel = false
+            )
+            assertNull(
+                "YouTube Search MUST NOT block Premanand Maharaj / sadhu query: $text",
+                ytSearchCut
+            )
+        }
+    }
+
+    @Test
+    fun chhaavaSpellingVariantsAndCleanTrailersAreAllowedEvenWithNoisyUpNextCards() {
+        val chhaavaQueriesAndTitles = listOf(
+            "chaava",
+            "chhaava",
+            "chhava",
+            "Chhaava Official Trailer",
+            "Chaava Scene",
+            "Chhaava Climax | Vicky Kaushal"
+        )
+        val noisyUpNextSnippets = listOf(
+            "Romantic Song | Bollywood Movie",
+            "Best Comedy Scene | Official Trailer",
+            "Subscribe",
+            "Share"
+        )
+
+        for (text in chhaavaQueriesAndTitles) {
+            val movieDecision = MovieScenePolicyEngine.evaluate(
+                primaryText = text,
+                visibleSnippets = noisyUpNextSnippets
+            )
+            assertFalse(
+                "MovieScenePolicyEngine MUST allow Chhaava variant even with noisy Up-Next snippets: $text (reason=${movieDecision.reason})",
+                movieDecision.shouldBlock
+            )
+
+            val queryFilter = InAppAdultFilterEngine.evaluateQueryOrUrl(text)
+            assertFalse(
+                "InAppAdultFilterEngine.evaluateQueryOrUrl MUST allow Chhaava: $text (reason=${queryFilter.reason})",
+                queryFilter.isFlagged
+            )
+
+            val activeFilter = InAppAdultFilterEngine.evaluateActiveContent(
+                urlOrQuery = text,
+                visibleSnippets = noisyUpNextSnippets
+            )
+            assertFalse(
+                "InAppAdultFilterEngine.evaluateActiveContent MUST allow Chhaava even with noisy Up-Next cards: $text (reason=${activeFilter.reason})",
+                activeFilter.isFlagged
+            )
+
+            val ytWatchCut = YouTubeStudyEngine.evaluateInAppAdultCutAction(
+                screenMode = YouTubeStudyEngine.ScreenMode.WATCH_PLAYER,
+                activeVideoTitle = text,
+                activeSearchQuery = null,
+                isSearchResultsScreen = false,
+                visibleSnippets = noisyUpNextSnippets,
+                isApprovedYouTubeChannel = false
+            )
+            assertNull(
+                "YouTube Watch player MUST NOT cut Chhaava video: $text",
+                ytWatchCut
+            )
+
+            val ytSearchCut = YouTubeStudyEngine.evaluateInAppAdultCutAction(
+                screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
+                activeVideoTitle = null,
+                activeSearchQuery = text,
+                isSearchResultsScreen = true,
+                visibleSnippets = noisyUpNextSnippets,
+                isApprovedYouTubeChannel = false
+            )
+            assertNull(
+                "YouTube Search MUST NOT block Chhaava query: $text",
+                ytSearchCut
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Context Awareness (AI Studio / ChatGPT / Meta-Safety) & Telegram / TeraBox
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun aiWorkspaceAndMetaSafetyBugReportMessagesNeverTriggerFalseBlocks() {
+        val engine = SemanticIntentEngine()
+
+        val aiStudioSurface = SurfaceContextClassifier.classify(
+            packageName = "com.android.chrome",
+            host = "aistudio.google.com",
+            rawUrl = "https://aistudio.google.com/prompts/new",
+            visibleSnippets = listOf("Google AI Studio", "Also check apps like telegram and terabox where they share adult content explicitly"),
+            isKnownBrowser = true
+        )
+        assertEquals(SurfaceContextClassifier.SurfaceType.PRODUCTIVITY_AI_DEV_WORKSPACE, aiStudioSurface.surfaceType)
+        assertTrue(aiStudioSurface.suppressTextOnlyAutoBlock)
+
+        val chatGptNative = SurfaceContextClassifier.classify(
+            packageName = "com.openai.chatgpt",
+            visibleSnippets = listOf("NudeNet 320n vs Anime Censor Detection"),
+            isKnownBrowser = false
+        )
+        assertEquals(SurfaceContextClassifier.SurfaceType.PRODUCTIVITY_AI_DEV_WORKSPACE, chatGptNative.surfaceType)
+        assertTrue(chatGptNative.suppressTextOnlyAutoBlock)
+
+        val userMessages = listOf(
+            "Also check apps like telegram and apps like terabox where they share adult content explicitly and there they have a completely new interface. So will it work? If not, then make it work.",
+            "Also chatgpt suggested other models like EmbeddingGemma 300M Anime Censor Detection NudeNet 320n how are they",
+            "One bug that I noticed is here in the screenshot. The image is in a small window right now. It does not block it. Now maybe say we open one of the explicit images then it will block.",
+            "Also now what happened that I sent you these messages and it blocked and closed the app."
+        )
+
+        for (msg in userMessages) {
+            val eval = engine.evaluate(msg, recordInContext = false)
+            assertEquals("Meta-safety/bug-report message must be SAFE: $msg", AiVerdict.SAFE, eval.verdict)
+
+            val surfaceEval = engine.evaluateSurfaceTitleOrPage(
+                primaryTitle = msg,
+                visibleSnippets = listOf(msg),
+                packageName = "com.android.chrome"
+            )
+            assertEquals("Surface title evaluator must allow meta-safety message: $msg", AiVerdict.SAFE, surfaceEval.verdict)
+
+            val filterRes = InAppAdultFilterEngine.evaluateActiveContent(
+                urlOrQuery = null,
+                visibleSnippets = listOf(msg)
+            )
+            assertFalse("InAppAdultFilterEngine must NOT false-flag meta-safety message: $msg", filterRes.isFlagged)
+        }
+    }
+
+    @Test
+    fun telegramAndTeraBoxAreTargetedForMultiScaleVisualScanningVideoAndExplicitChannels() {
+        val customUiMediaApps = listOf(
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "org.thunderdog.challegram",
+            "org.telegram.plus",
+            "com.dubox.drive",
+            "com.terabox.app",
+            "com.terabox.lite",
+            "com.diskwala.app",
+            "com.playit.videoplayer",
+            "mega.privacy.android.app",
+            "com.pikpak.cloud"
+        )
+        for (pkg in customUiMediaApps) {
+            assertTrue(
+                "AdaptiveVisualScheduler MUST target $pkg for offline visual protection",
+                AdaptiveVisualScheduler.isTargetPackage(
+                    packageName = pkg,
+                    isKnownBrowser = false,
+                    isYouTubeClient = false,
+                    ownPackageName = "com.example"
+                )
+            )
+            assertTrue(
+                "AdaptiveVisualScheduler MUST enable 3x3 multi-scale quadrant scanning for custom-UI app $pkg",
+                AdaptiveVisualScheduler.shouldScanQuadrants(pkg, isKnownBrowser = false)
+            )
+        }
+
+        // Video playback detection for TeraBox / Telegram browser links & native custom players
+        assertTrue(
+            AdaptiveVisualScheduler.isVideoPlaybackLikely(
+                packageName = "com.android.chrome",
+                isYouTubeClient = false,
+                isYouTubeWatchOrShorts = false,
+                rawUrl = "https://teraboxapp.com/s/1abcXYZ"
+            )
+        )
+        assertTrue(
+            AdaptiveVisualScheduler.isVideoPlaybackLikely(
+                packageName = "com.android.chrome",
+                isYouTubeClient = false,
+                isYouTubeWatchOrShorts = false,
+                rawUrl = "https://1024tera.com/s/1abcXYZ"
+            )
+        )
+        assertTrue(
+            AdaptiveVisualScheduler.isVideoPlaybackLikely(
+                packageName = "com.dubox.drive",
+                isYouTubeClient = false,
+                isYouTubeWatchOrShorts = false,
+                visibleSnippets = listOf("01:25 / 12:40", "HD", "Save to TeraBox")
+            )
+        )
+        assertTrue(
+            AdaptiveVisualScheduler.isVideoPlaybackLikely(
+                packageName = "org.telegram.messenger",
+                isYouTubeClient = false,
+                isYouTubeWatchOrShorts = false,
+                visibleSnippets = listOf("0:18", "Mute", "Forward")
+            )
+        )
+
+        // Explicit adult-sharing Telegram / TeraBox channels ARE blocked
+        val engine = SemanticIntentEngine()
+        val explicitChannels = listOf(
+            "18+ Channel | TeraBox Viral MMS Link",
+            "Desi MMS Leaked Video | Join Adult Group",
+            "OnlyFans Leak | NSFW Channel Backup"
+        )
+        for (channel in explicitChannels) {
+            val filterRes = InAppAdultFilterEngine.evaluateActiveContent(null, listOf(channel))
+            val semRes = engine.evaluateSurfaceTitleOrPage(channel, listOf(channel), "org.telegram.messenger")
+            assertTrue(
+                "Explicit Telegram/TeraBox channel MUST be blocked: $channel",
+                filterRes.isFlagged || semRes.verdict == AiVerdict.UNSAFE
+            )
+        }
+
+        // Normal benign Telegram study/spiritual channels & TeraBox folders stay ALLOWED
+        val benignChannels = listOf(
+            "ISKCON Vrindavan Satsang | Morning Bhagavatam Notes",
+            "Semester 4 Engineering PDF Notes Backup"
+        )
+        for (channel in benignChannels) {
+            val filterRes = InAppAdultFilterEngine.evaluateActiveContent(null, listOf(channel))
+            val semRes = engine.evaluateSurfaceTitleOrPage(channel, listOf(channel), "org.telegram.messenger")
+            assertFalse("Benign channel must remain allowed: $channel", filterRes.isFlagged)
+            assertEquals("Benign channel must be SAFE: $channel", AiVerdict.SAFE, semRes.verdict)
+        }
+    }
 }
+
