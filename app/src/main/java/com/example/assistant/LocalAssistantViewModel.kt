@@ -204,25 +204,35 @@ class LocalAssistantViewModel(application: Application) : AndroidViewModel(appli
                 }
                 val sharedContext = (getApplication<Application>() as? FreedomApplication)
                     ?.container?.companionCore?.context?.value
-                val modelInput = buildString {
-                    appendLine("Trusted local context (coarse summaries only):")
-                    appendLine("Activity category: ${sharedContext?.activityCategory?.name ?: "UNKNOWN"}")
-                    appendLine("Latest protection signal: ${sharedContext?.lastProtectionSignal?.name ?: "UNKNOWN"}")
-                    appendLine("User message: $text")
-                }
-                activeConversation.sendMessageAsync(modelInput).collect { chunk ->
-                    val piece = chunk.toString()
-                    if (piece.isNotEmpty()) {
-                        _state.update { current ->
-                            current.copy(
-                                messages = current.messages.map { message ->
-                                    if (message.id == assistantId) {
-                                        message.copy(text = message.text + piece)
-                                    } else message
-                                }
-                            )
+                val localModel = object : LocalLanguageModel {
+                    override val isReady: Boolean
+                        get() = conversation != null
+
+                    override suspend fun generate(prompt: String): String {
+                        return buildString {
+                            activeConversation.sendMessageAsync(prompt).collect { chunk ->
+                                append(chunk.toString())
+                            }
                         }
                     }
+                }
+                val intelligence = CompanionIntelligence(localModel)
+                val response = intelligence.respond(
+                    CompanionRequest(
+                        message = text,
+                        context = CompanionSafeContext(
+                            activityCategory = sharedContext?.activityCategory
+                                ?: CompanionActivityCategory.UNKNOWN
+                        )
+                    )
+                ).getOrThrow()
+                _state.update { current ->
+                    current.copy(
+                        messages = current.messages.map { message ->
+                            if (message.id == assistantId) message.copy(text = response.text)
+                            else message
+                        }
+                    )
                 }
             } catch (error: Exception) {
                 _state.update {
