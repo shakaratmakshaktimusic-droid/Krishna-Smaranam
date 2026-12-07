@@ -26,31 +26,14 @@ object SafeHttpsFetcher {
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 4_500
 
-    private val WIKIMEDIA_EXCLUDED_SUFFIXES = setOf(
-        "wikipedia.org",
-        "wikimedia.org",
-        "wiktionary.org",
-        "wikibooks.org",
-        "wikiquote.org",
-        "wikisource.org",
-        "wikivoyage.org",
-        "wikidata.org",
-        "mediawiki.org"
-    )
-
     fun isWikipediaOrWikimediaHost(hostOrUrl: String): Boolean {
-        val host = DomainBlockMatcher.normalizeDomain(hostOrUrl)?.lowercase()
-            ?: hostOrUrl.trim().lowercase()
-        if (host.isBlank()) return false
-        return WIKIMEDIA_EXCLUDED_SUFFIXES.any { suffix ->
-            host == suffix || host.endsWith(".$suffix")
-        }
+        return DomainBlockMatcher.isBannedReferenceHost(hostOrUrl)
     }
 
     /**
      * Validates that [rawUrl] uses HTTPS and resolves ONLY to a safe public IP address.
      */
-    fun isSafePublicHttpsUrl(rawUrl: String, blockWikipedia: Boolean = false): Boolean {
+    fun isSafePublicHttpsUrl(rawUrl: String, blockWikipedia: Boolean = true): Boolean {
         val parsed = runCatching { URL(rawUrl.trim()) }.getOrNull() ?: return false
         if (!parsed.protocol.equals("https", ignoreCase = true)) return false
         val host = parsed.host?.trim()?.lowercase().orEmpty()
@@ -108,7 +91,7 @@ object SafeHttpsFetcher {
     fun fetchTextBounded(
         urlStr: String,
         maxBytes: Int = 64 * 1024,
-        blockWikipedia: Boolean = false,
+        blockWikipedia: Boolean = true,
         allowedHostSuffixes: Set<String>? = null
     ): String? {
         val bytes = fetchBytesBounded(
