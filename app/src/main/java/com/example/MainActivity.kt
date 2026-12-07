@@ -74,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.FreedomViewModel
+import com.example.ui.screens.LocalAssistantScreen
 import com.example.ui.screens.BlocklistsScreen
 import com.example.ui.screens.SessionsScreen
 import com.example.ui.screens.SettingsScreen
