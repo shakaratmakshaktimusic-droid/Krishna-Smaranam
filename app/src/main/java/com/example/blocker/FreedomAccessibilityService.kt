@@ -49,6 +49,7 @@ import com.example.vision.toAiVerdict
 import com.example.vision.MediaProjectionBurstService
 import com.example.vision.MultimodalCaptionAndContextFusion
 import com.example.vision.TemporalVisualRiskTracker
+import com.example.vision.UncertainVisualRetryPolicy
 import com.example.vision.VisualAnalysisContext
 import com.example.vision.VisualCategory
 import com.example.vision.VisualDecision
