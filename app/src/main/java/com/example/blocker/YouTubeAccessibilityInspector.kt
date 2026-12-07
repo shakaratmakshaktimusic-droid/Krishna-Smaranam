@@ -40,6 +40,7 @@ object YouTubeAccessibilityInspector {
         val activeSearchQuery: String? = null,
         val allVisibleSnippets: List<String> = emptyList(),
         val visibleCardSnippets: List<String> = emptyList(),
+        val candidateVideoIds: List<String> = emptyList(),
         val isSubscribedToActiveChannel: Boolean = false,
         val isSubscriptionsListScreen: Boolean = false,
         val subscriptionListCandidates: List<YouTubeSubscriptionSyncEngine.SubscriptionCaptureCandidate> = emptyList()
@@ -216,6 +217,7 @@ object YouTubeAccessibilityInspector {
         val seenSubscriptionKeys = HashSet<String>(32)
         val snippets = ArrayList<String>(84)
         val visibleCardSnippets = ArrayList<String>(32)
+        val candidateVideoIds = LinkedHashSet<String>(12)
 
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         queue.add(root to 0)
@@ -387,6 +389,13 @@ object YouTubeAccessibilityInspector {
                         ) {
                             visibleCardSnippets.add(desc)
                         }
+                        // Extract only canonical public video IDs exposed by the card's own
+                        // accessible text/description. Never infer IDs from titles or handles.
+                        val textVideoId = extractCanonicalIdsFromText(text).first
+                        val descVideoId = extractCanonicalIdsFromText(desc).first
+                        listOfNotNull(textVideoId, descVideoId)
+                            .filter(YouTubeStudyEngine::isValidVideoId)
+                            .forEach(candidateVideoIds::add)
                     }
                 }
             }
@@ -812,6 +821,7 @@ object YouTubeAccessibilityInspector {
             activeSearchQuery = resolvedSearchQuery,
             allVisibleSnippets = dedupedSnippets,
             visibleCardSnippets = dedupedCards,
+            candidateVideoIds = candidateVideoIds.take(12),
             isSubscribedToActiveChannel = isSubscribedToActiveChannel,
             isSubscriptionsListScreen = isSubscriptionsListScreen,
             subscriptionListCandidates = if (isSubscriptionsListScreen || (collectSubscriptionRows && hasSubscriptionsSelectedTab)) {
