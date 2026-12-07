@@ -26,7 +26,7 @@ object SafeHttpsFetcher {
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 4_500
 
-    fun isWikipediaOrWikimediaHost(hostOrUrl: String): Boolean {
+    fun isWikipediaOrWikimediaHost(hostOrUrl: String?): Boolean {
         return DomainBlockMatcher.isBannedReferenceHost(hostOrUrl)
     }
 
