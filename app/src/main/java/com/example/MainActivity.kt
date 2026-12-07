@@ -73,6 +73,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.FreedomViewModel
 import com.example.ui.screens.BlocklistsScreen
+import com.example.ui.screens.CompanionWorkspaceTab
+import com.example.ui.screens.CompanionWorkspaceView
 import com.example.ui.screens.SessionsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TodayScreen
@@ -119,16 +121,21 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshPermissions()
         viewModel.refreshDailyVerseIfNeeded()
         viewModel.refreshDailySadhanaIfNewDay()
+        viewModel.refreshCompanionPulse()
     }
 }
 
 @Composable
 private fun FreedomAppRoot(viewModel: FreedomViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val companionMemories by viewModel.companionMemories.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(FreedomTab.TODAY) }
     var openBlockingSettingsDirectly by remember { mutableStateOf(false) }
     var showContentProtection by rememberSaveable { mutableStateOf(false) }
+    var showCompanionWorkspace by rememberSaveable { mutableStateOf(false) }
+    var companionInitialTab by remember { mutableStateOf(CompanionWorkspaceTab.GROWTH) }
+    var companionInitialQuery by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
@@ -148,7 +155,7 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
-                if (!showContentProtection) {
+                if (!showContentProtection && !showCompanionWorkspace) {
                     FreedomBottomNavBar(
                         currentTab = currentTab,
                         onSelectTab = { currentTab = it }
@@ -185,6 +192,38 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
                             viewModel.resetChannelLookup()
                             showContentProtection = false
                         }
+                    )
+                } else if (showCompanionWorkspace) {
+                    CompanionWorkspaceView(
+                        initialTab = companionInitialTab,
+                        initialResearchQuery = companionInitialQuery,
+                        pulseFlow = viewModel.companionPulse,
+                        autonomyConfigFlow = viewModel.companionAutonomyConfig,
+                        memoriesFlow = viewModel.companionMemories,
+                        researchReportFlow = viewModel.researchReport,
+                        isResearchingFlow = viewModel.isResearching,
+                        onRunResearch = { viewModel.runCompanionResearch(it) },
+                        onFeedback = { helpful, kind -> viewModel.recordCompanionFeedback(helpful, kind) },
+                        onApproveAction = { action ->
+                            viewModel.executeApprovedCompanionAction(
+                                action = action,
+                                onOpenResearch = { topic ->
+                                    companionInitialTab = CompanionWorkspaceTab.RESEARCH
+                                    companionInitialQuery = topic
+                                },
+                                onOpenYouTubeStudy = {
+                                    showCompanionWorkspace = false
+                                    showContentProtection = true
+                                }
+                            )
+                        },
+                        onSaveMemory = { id, cat, title, content, pinned ->
+                            viewModel.saveCompanionMemory(id, cat, title, content, pinned)
+                        },
+                        onDeleteMemory = { viewModel.deleteCompanionMemory(it) },
+                        onClearAllMemories = { viewModel.clearAllCompanionMemories() },
+                        onUpdateAutonomy = { viewModel.updateCompanionAutonomy(it) },
+                        onBack = { showCompanionWorkspace = false }
                     )
                 } else {
                 // Smooth, critically-damped directional tab transitions (zero rubbery bounce)
@@ -232,7 +271,32 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
                                 openBlockingSettingsDirectly = true
                                 currentTab = FreedomTab.SETTINGS
                             },
-                            onOpenContentProtection = { showContentProtection = true }
+                            onOpenContentProtection = { showContentProtection = true },
+                            companionPulseFlow = viewModel.companionPulse,
+                            onOpenCompanion = { tab, query ->
+                                companionInitialTab = tab
+                                companionInitialQuery = query
+                                showCompanionWorkspace = true
+                                if (query.isNotBlank()) {
+                                    viewModel.runCompanionResearch(query)
+                                }
+                            },
+                            onCompanionFeedback = { helpful, kind ->
+                                viewModel.recordCompanionFeedback(helpful, kind)
+                            },
+                            onApproveCompanionAction = { action ->
+                                viewModel.executeApprovedCompanionAction(
+                                    action = action,
+                                    onOpenResearch = { topic ->
+                                        companionInitialTab = CompanionWorkspaceTab.RESEARCH
+                                        companionInitialQuery = topic
+                                        showCompanionWorkspace = true
+                                    },
+                                    onOpenYouTubeStudy = {
+                                        showContentProtection = true
+                                    }
+                                )
+                            }
                         )
 
                         FreedomTab.SESSIONS -> SessionsScreen(
@@ -279,7 +343,13 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
                             onSetStrictRomanticKissing = { viewModel.setStrictRomanticKissingEnabled(it) },
                             onSetAutoDetectUnknownSites = { viewModel.setAutoDetectUnknownSites(it) },
                             onSetFilterFrequency = { viewModel.setFilterUpdateFrequency(it) },
-                            onUpdateFiltersNow = { viewModel.updateFilterListsNow() }
+                            onUpdateFiltersNow = { viewModel.updateFilterListsNow() },
+                            companionMemoryCount = companionMemories.size,
+                            onOpenCompanionSettings = {
+                                companionInitialTab = CompanionWorkspaceTab.MEMORY
+                                companionInitialQuery = ""
+                                showCompanionWorkspace = true
+                            }
                         )
                     }
                 }

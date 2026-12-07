@@ -118,6 +118,10 @@ import com.example.ui.theme.SacredTilakDivider
 import com.example.ui.theme.ShieldActiveDark
 import com.example.ui.theme.colorOsPressScale
 import com.example.ui.theme.rememberFreedomHaptics
+import com.example.companion.CompanionActionProposal
+import com.example.companion.CompanionInterventionKind
+import com.example.companion.CompanionPulse
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -157,6 +161,10 @@ fun TodayScreen(
     onToggleSchedule: (ScheduleEntity, Boolean) -> Unit,
     onOpenSettingsPermissions: () -> Unit,
     onOpenContentProtection: () -> Unit = {},
+    companionPulseFlow: StateFlow<CompanionPulse> = remember { MutableStateFlow(CompanionPulse()) },
+    onOpenCompanion: (CompanionWorkspaceTab, String) -> Unit = { _, _ -> },
+    onCompanionFeedback: (Boolean, CompanionInterventionKind) -> Unit = { _, _ -> },
+    onApproveCompanionAction: (CompanionActionProposal) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val g = FreedomGlass.colors
@@ -301,6 +309,16 @@ fun TodayScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+
+        // 3b. Compact Autonomous Companion Reflection & Research Card
+        item(key = "today_companion_pulse") {
+            CompanionPulseCard(
+                companionPulseFlow = companionPulseFlow,
+                onOpenCompanion = onOpenCompanion,
+                onFeedback = onCompanionFeedback,
+                onApproveAction = onApproveCompanionAction
+            )
         }
 
         // 4. Scriptures Selector + Glowing Lotus Pond Verse Card + Full-Passage Reader

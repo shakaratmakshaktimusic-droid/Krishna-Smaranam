@@ -98,12 +98,30 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
     private val container = (application as FreedomApplication).container
     private val repository = container.repository
     private val fastStore = container.fastStore
+    private val intelligenceCoordinator = container.intelligenceCoordinator
+    private val companionMemoryRepository = container.companionMemoryRepository
     private val vedabaseService = VedabaseVerseService()
     val permissionChecker = container.permissionChecker
     val visualRuntimeStats: StateFlow<com.example.vision.VisualRuntimeStats> =
         container.visualClassifier.stats
     val mediaProjectionBurstActive: StateFlow<Boolean> =
         com.example.vision.MediaProjectionBurstService.isActive
+    val companionPulse: StateFlow<com.example.companion.CompanionPulse> =
+        intelligenceCoordinator.companionPulse
+    val companionAutonomyConfig: StateFlow<com.example.companion.CompanionAutonomyConfig> =
+        intelligenceCoordinator.autonomyConfig
+    val companionMemories: StateFlow<List<com.example.data.local.CompanionMemoryEntity>> =
+        companionMemoryRepository.memoriesFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList()
+        )
+
+    private val _researchReport = MutableStateFlow<com.example.companion.ResearchReport?>(null)
+    val researchReport: StateFlow<com.example.companion.ResearchReport?> = _researchReport.asStateFlow()
+
+    private val _isResearching = MutableStateFlow(false)
+    val isResearching: StateFlow<Boolean> = _isResearching.asStateFlow()
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     private val _isLoadingApps = MutableStateFlow(true)
@@ -214,6 +232,10 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
         }
         _dailySadhanaItems.value = updated
         fastStore.saveDailySadhanaItems(todayKey, updated)
+        intelligenceCoordinator.onSadhanaProgressChanged(
+            completedCount = updated.count { it.completed },
+            totalCount = updated.size
+        )
     }
 
     fun addSadhanaItem(rawTitle: String) {
@@ -652,6 +674,7 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             _permissions.value = perms
             repository.startImmediateSession(label, blocklistId, durationMinutes, strictMode)
             _remainingMillis.value = durationMinutes * 60_000L
+            intelligenceCoordinator.onFocusSessionStateChanged(active = true, strictMode = strictMode)
             if (!perms.isCoreBlockingReady) {
                 _messages.tryEmit("Session started — enable Accessibility in Settings for real-time blocking.")
             } else {
@@ -707,6 +730,7 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             when (val res = repository.stopActiveSession()) {
                 StrictModePolicy.GuardResult.Permitted -> {
                     _remainingMillis.value = 0L
+                    intelligenceCoordinator.onFocusSessionStateChanged(active = false, strictMode = false)
                     _messages.tryEmit("Session ended.")
                 }
                 is StrictModePolicy.GuardResult.Denied -> _messages.tryEmit(res.reason)
@@ -997,6 +1021,126 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
                 if (added > 0) "SafeSearch provider database updated (+$added providers)."
                 else "SafeSearch provider rules are up to date (${uiState.value.safeSearchProviderRules.size} providers)."
             )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Unified Autonomous Companion: Pulse, Research Agent, Bounded Local Memory
+    // -------------------------------------------------------------------------
+
+    fun refreshCompanionPulse(force: Boolean = false) {
+        intelligenceCoordinator.refreshPulseAsync(force = force)
+    }
+
+    fun recordCompanionFeedback(helpful: Boolean, kind: com.example.companion.CompanionInterventionKind) {
+        intelligenceCoordinator.recordInterventionFeedback(helpful = helpful, kind = kind)
+        _messages.tryEmit(
+            if (helpful) "Noted — Smaranam will remember what supports you."
+            else "Understood — Smaranam will stay quieter for a while."
+        )
+    }
+
+    fun updateCompanionAutonomy(
+        transform: (com.example.companion.CompanionAutonomyConfig) -> com.example.companion.CompanionAutonomyConfig
+    ) {
+        intelligenceCoordinator.updateAutonomyConfig(transform)
+    }
+
+    fun runCompanionResearch(query: String) {
+        val cleaned = query.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            _isResearching.value = true
+            try {
+                _researchReport.value = intelligenceCoordinator.runAutonomousResearch(cleaned)
+            } finally {
+                _isResearching.value = false
+            }
+        }
+    }
+
+    fun saveCompanionMemory(
+        id: Long,
+        category: com.example.companion.MemoryCategory,
+        title: String,
+        content: String,
+        pinned: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val savedId = companionMemoryRepository.saveUserMemory(
+                id = id,
+                category = category,
+                title = title,
+                content = content,
+                pinned = pinned,
+                source = "USER"
+            )
+            if (savedId > 0L) {
+                intelligenceCoordinator.refreshPulseAsync(force = true)
+                _messages.tryEmit("Saved locally to Companion Memory.")
+            }
+        }
+    }
+
+    fun deleteCompanionMemory(id: Long) {
+        viewModelScope.launch {
+            companionMemoryRepository.deleteMemory(id)
+            intelligenceCoordinator.refreshPulseAsync(force = true)
+            _messages.tryEmit("Memory removed.")
+        }
+    }
+
+    fun clearAllCompanionMemories() {
+        viewModelScope.launch {
+            companionMemoryRepository.clearAllMemories()
+            intelligenceCoordinator.refreshPulseAsync(force = true)
+            _messages.tryEmit("Local Companion Memories cleared.")
+        }
+    }
+
+    fun executeApprovedCompanionAction(
+        action: com.example.companion.CompanionActionProposal,
+        onOpenResearch: (String) -> Unit = {},
+        onOpenYouTubeStudy: () -> Unit = {}
+    ) {
+        when (action) {
+            is com.example.companion.CompanionActionProposal.StartFocusSession -> {
+                val defaultProfileId = uiState.value.blocklists.firstOrNull()?.id ?: 1L
+                startSessionNow(
+                    label = action.suggestedLabel,
+                    blocklistId = defaultProfileId,
+                    durationMinutes = action.durationMinutes,
+                    strictMode = action.strictMode
+                )
+            }
+
+            is com.example.companion.CompanionActionProposal.ReflectOnVerse -> {
+                val matched = KrishnaSmaranamCatalog.VERIFIED_OFFLINE_VERSES
+                    .firstOrNull { it.id == action.verseId }
+                if (matched != null) {
+                    _currentVerse.value = matched
+                    _messages.tryEmit("Opened ${matched.citation} on Today.")
+                }
+            }
+
+            is com.example.companion.CompanionActionProposal.OpenResearchTopic -> {
+                onOpenResearch(action.topicQuery)
+                runCompanionResearch(action.topicQuery)
+            }
+
+            is com.example.companion.CompanionActionProposal.SaveGoalMemory -> {
+                saveCompanionMemory(
+                    id = 0L,
+                    category = com.example.companion.MemoryCategory.GOAL,
+                    title = action.title,
+                    content = action.content,
+                    pinned = true
+                )
+            }
+
+            is com.example.companion.CompanionActionProposal.OpenYouTubeStudyMode -> {
+                onOpenYouTubeStudy()
+            }
         }
     }
 }

@@ -50,6 +50,26 @@ class FreedomContainer(app: Application) {
         com.example.vision.VisualSemanticEngine()
     val temporalVisualRiskTracker: com.example.vision.TemporalVisualRiskTracker =
         com.example.vision.TemporalVisualRiskTracker()
+    val companionMemoryRepository: com.example.companion.CompanionMemoryRepository =
+        com.example.companion.CompanionMemoryRepository(database.freedomDao())
+    val intelligenceCoordinator: com.example.companion.UnifiedIntelligenceCoordinator =
+        com.example.companion.UnifiedIntelligenceCoordinator(
+            context = app,
+            fastStore = fastStore,
+            memoryRepository = companionMemoryRepository,
+            semanticIntentEngine = semanticIntentEngine,
+            visualClassifier = visualClassifier
+        )
+
+    init {
+        repository.onSessionCompleted = { durationMinutes, strictMode, blockedAttempts ->
+            intelligenceCoordinator.onFocusSessionCompleted(
+                durationMinutes = durationMinutes,
+                strictMode = strictMode,
+                blockedAttempts = blockedAttempts
+            )
+        }
+    }
 }
 
 class FreedomApplication : Application() {
@@ -63,6 +83,7 @@ class FreedomApplication : Application() {
         super.onCreate()
         FreedomMonitorService.ensureNotificationChannels(this)
         container = FreedomContainer(this)
+        container.intelligenceCoordinator.initializeAsync()
         appScope.launch {
             container.repository.initialize()
         }
@@ -75,6 +96,7 @@ class FreedomApplication : Application() {
         if (shouldUnloadModels) {
             com.example.diagnostics.ProtectionLatencyProfiler.recordMemoryPressureEvent()
             container.semanticIntentEngine.clearContext()
+            container.intelligenceCoordinator.onScreenOffOrMemoryPressure()
             appScope.launch {
                 container.visualClassifier.releaseIdleModels(force = true)
             }

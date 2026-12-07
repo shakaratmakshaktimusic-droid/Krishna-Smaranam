@@ -117,6 +117,8 @@ fun SettingsScreen(
     onSetAutoDetectUnknownSites: (Boolean) -> Unit,
     onSetFilterFrequency: (FilterUpdateFrequency) -> Unit,
     onUpdateFiltersNow: () -> Unit,
+    companionMemoryCount: Int = 0,
+    onOpenCompanionSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var subScreen by remember(openBlockingDirectly) {
@@ -148,6 +150,8 @@ fun SettingsScreen(
             SettingsSubScreen.ROOT -> {
                 SettingsRootView(
                     uiState = uiState,
+                    companionMemoryCount = companionMemoryCount,
+                    onOpenCompanionSettings = onOpenCompanionSettings,
                     onOpenBlockingSettings = { subScreen = SettingsSubScreen.BLOCKING_SETTINGS },
                     onOpenFilterUpdates = { subScreen = SettingsSubScreen.FILTER_UPDATES },
                     onOpenAbout = { subScreen = SettingsSubScreen.ABOUT },
@@ -200,6 +204,8 @@ fun SettingsScreen(
 @Composable
 private fun SettingsRootView(
     uiState: FreedomUiState,
+    companionMemoryCount: Int,
+    onOpenCompanionSettings: () -> Unit,
     onOpenBlockingSettings: () -> Unit,
     onOpenFilterUpdates: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -253,6 +259,15 @@ private fun SettingsRootView(
                         trailingText = if (uiState.filterSync.isSyncing) "Syncing…" else uiState.filterUpdateFrequency.label,
                         onClick = onOpenFilterUpdates,
                         modifier = Modifier.testTag("settings_filter_updates_row")
+                    )
+                    GlassDivider()
+                    GlassGroupedRow(
+                        title = "Companion Intelligence & Memory",
+                        subtitle = "Unified local brain, personal growth & bounded memory",
+                        leadingIcon = Icons.Rounded.AutoAwesome,
+                        trailingText = "$companionMemoryCount saved",
+                        onClick = onOpenCompanionSettings,
+                        modifier = Modifier.testTag("settings_companion_row")
                     )
                     GlassDivider()
                     GlassGroupedRow(

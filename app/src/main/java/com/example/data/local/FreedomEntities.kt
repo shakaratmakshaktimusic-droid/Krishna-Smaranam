@@ -170,3 +170,45 @@ data class SafeSearchProviderRuleEntity(
     val enforceMethod: String = "URL_PARAM",
     val updatedAtMs: Long = System.currentTimeMillis()
 )
+
+/**
+ * Selective, bounded, user-inspectable local memory for Smaranam's autonomous companion.
+ * Hard-capped at 120 records in [com.example.companion.CompanionMemoryRepository] so storage
+ * never grows unbounded. Stores ONLY high-level goals, study interests, spiritual practices,
+ * habit patterns, and intervention preferences — NEVER raw URLs, screenshots, or private chats.
+ */
+@Entity(
+    tableName = "companion_memories",
+    indices = [Index("category"), Index("updatedAtMs")]
+)
+data class CompanionMemoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val category: String,
+    val title: String,
+    val content: String,
+    val source: String = "USER",
+    val pinned: Boolean = false,
+    val helpfulScore: Int = 0,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Bounded 30-day rolling daily aggregate of privacy-safe behavioral growth metrics.
+ * Contains ONLY anonymous numeric counts per calendar day — zero URLs, app dumps, or content.
+ */
+@Entity(tableName = "daily_behavioral_summaries")
+data class DailyBehavioralSummaryEntity(
+    @PrimaryKey val dateKey: String,
+    val focusMinutes: Int = 0,
+    val completedSessions: Int = 0,
+    val distractionPauses: Int = 0,
+    val rapidScrollBursts: Int = 0,
+    val studyMinutes: Int = 0,
+    val sadhanaCompletedCount: Int = 0,
+    val sadhanaTotalCount: Int = 3,
+    val helpfulNudges: Int = 0,
+    val dismissedNudges: Int = 0,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+

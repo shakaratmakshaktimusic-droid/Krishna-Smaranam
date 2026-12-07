@@ -1,0 +1,591 @@
+package com.example.companion
+
+import com.example.data.local.AllowedWebsiteEntity
+import com.example.data.local.ApprovedYouTubeChannelEntity
+import com.example.data.local.AutoLearnedHashEntity
+import com.example.data.local.BlockEventEntity
+import com.example.data.local.BlocklistAllowedAppEntity
+import com.example.data.local.BlocklistProfileEntity
+import com.example.data.local.CompanionMemoryEntity
+import com.example.data.local.CustomBlockedWebsiteEntity
+import com.example.data.local.DailyBehavioralSummaryEntity
+import com.example.data.local.FilterFeedStatusEntity
+import com.example.data.local.FocusSessionEntity
+import com.example.data.local.FreedomDao
+import com.example.data.local.SafeSearchProviderRuleEntity
+import com.example.data.local.ScheduleEntity
+import com.example.data.local.YouTubeVideoChannelCacheEntity
+import com.example.semantic.GaudiyaPolicyPrinciple
+import com.example.semantic.SemanticIntent
+import com.example.semantic.SemanticIntentEngine
+import com.example.vision.AiVerdict
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class UnifiedCompanionIntelligenceTest {
+
+    // -------------------------------------------------------------------------
+    // 1. GovernancePolicyEngine (4-Tier Hierarchy & Multi-Model Conflict Rules)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun governance_deterministicBlockOverridesSafeVisualAndSemantic() {
+        val outcome = GovernancePolicyEngine.resolveProtectionConflict(
+            GovernancePolicyEngine.SpecialistVerdictInput(
+                deterministicBlocked = true,
+                deterministicReason = "Adult domain matched",
+                visualVerdict = AiVerdict.SAFE,
+                semanticVerdict = AiVerdict.SAFE
+            )
+        )
+        assertEquals(AiVerdict.UNSAFE, outcome.finalVerdict)
+        assertEquals(GovernanceTier.SMARANAM_PROTECTION_POLICY, outcome.governingTier)
+        assertTrue(outcome.hadConflict)
+        assertTrue(outcome.contributingSpecialists.contains(SpecialistRole.DETERMINISTIC_PROTECTION))
+    }
+
+    @Test
+    fun governance_visualUnsafeOverridesDevotionalTextAntiLoophole() {
+        val outcome = GovernancePolicyEngine.resolveProtectionConflict(
+            GovernancePolicyEngine.SpecialistVerdictInput(
+                deterministicBlocked = false,
+                visualVerdict = AiVerdict.UNSAFE,
+                visualConfidence = 0.91f,
+                semanticVerdict = AiVerdict.SAFE,
+                semanticIsSpiritualOrRecovery = true
+            )
+        )
+        assertEquals(AiVerdict.UNSAFE, outcome.finalVerdict)
+        assertTrue(outcome.hadConflict)
+        assertEquals(GaudiyaPolicyPrinciple.SENSE_REGULATION_AND_MODESTY, outcome.policyPrinciple)
+    }
+
+    @Test
+    fun governance_educationalAnatomyPhotoRiskIsBlockedUnlessVisualConfirmsSafe() {
+        val blockedOutcome = GovernancePolicyEngine.resolveProtectionConflict(
+            GovernancePolicyEngine.SpecialistVerdictInput(
+                semanticVerdict = AiVerdict.SAFE,
+                visualVerdict = AiVerdict.UNCERTAIN,
+                educationalAnatomyPhotoRisk = true
+            )
+        )
+        assertEquals(AiVerdict.UNSAFE, blockedOutcome.finalVerdict)
+
+        val safeDiagramOutcome = GovernancePolicyEngine.resolveProtectionConflict(
+            GovernancePolicyEngine.SpecialistVerdictInput(
+                semanticVerdict = AiVerdict.SAFE,
+                visualVerdict = AiVerdict.SAFE,
+                educationalAnatomyPhotoRisk = true
+            )
+        )
+        assertEquals(AiVerdict.SAFE, safeDiagramOutcome.finalVerdict)
+    }
+
+    @Test
+    fun governance_devotionalOrRecoveryContextPreservedWhenVisualIsNotUnsafe() {
+        val outcome = GovernancePolicyEngine.resolveProtectionConflict(
+            GovernancePolicyEngine.SpecialistVerdictInput(
+                visualVerdict = AiVerdict.SAFE,
+                visualReligiousProtected = true,
+                semanticVerdict = AiVerdict.SAFE,
+                semanticIsSpiritualOrRecovery = true
+            )
+        )
+        assertEquals(AiVerdict.SAFE, outcome.finalVerdict)
+        assertEquals(GovernanceTier.GAUDIYA_VAISHNAVA_PRINCIPLES, outcome.governingTier)
+        assertTrue(outcome.contributingSpecialists.contains(SpecialistRole.SPIRITUAL_KNOWLEDGE))
+    }
+
+    @Test
+    fun governance_uncertaintyIsNeverFabricatedAsSafe() {
+        val outcome = GovernancePolicyEngine.resolveProtectionConflict(
+            GovernancePolicyEngine.SpecialistVerdictInput(
+                visualVerdict = AiVerdict.UNCERTAIN,
+                semanticVerdict = AiVerdict.SAFE
+            )
+        )
+        assertEquals(AiVerdict.UNCERTAIN, outcome.finalVerdict)
+        assertEquals(GovernanceTier.PRIVACY_SECURITY_SAFETY, outcome.governingTier)
+        assertEquals(GaudiyaPolicyPrinciple.CONSERVATIVE_PROTECTION_ON_UNCERTAINTY, outcome.policyPrinciple)
+    }
+
+    @Test
+    fun governance_adaptationCannotModifyTiersOneThroughThreeAndBlocksPrivateCloudData() {
+        assertFalse(GovernancePolicyEngine.canAdaptationModifyRule(GovernanceTier.PRIVACY_SECURITY_SAFETY))
+        assertFalse(GovernancePolicyEngine.canAdaptationModifyRule(GovernanceTier.GAUDIYA_VAISHNAVA_PRINCIPLES))
+        assertFalse(GovernancePolicyEngine.canAdaptationModifyRule(GovernanceTier.SMARANAM_PROTECTION_POLICY))
+        assertTrue(GovernancePolicyEngine.canAdaptationModifyRule(GovernanceTier.USER_PREFERENCES_ADAPTATION))
+
+        assertFalse(
+            GovernancePolicyEngine.isSafeForOptionalNetworkRequest(
+                containsRawScreenContent = true,
+                containsAccessibilityTree = false,
+                containsPersonalCredentials = false,
+                userInitiatedOrApproved = true
+            )
+        )
+        assertFalse(
+            GovernancePolicyEngine.isSafeForOptionalNetworkRequest(
+                containsRawScreenContent = false,
+                containsAccessibilityTree = true,
+                containsPersonalCredentials = false,
+                userInitiatedOrApproved = true
+            )
+        )
+        assertFalse(
+            GovernancePolicyEngine.isSafeForOptionalNetworkRequest(
+                containsRawScreenContent = false,
+                containsAccessibilityTree = false,
+                containsPersonalCredentials = false,
+                userInitiatedOrApproved = false
+            )
+        )
+        assertTrue(
+            GovernancePolicyEngine.isSafeForOptionalNetworkRequest(
+                containsRawScreenContent = false,
+                containsAccessibilityTree = false,
+                containsPersonalCredentials = false,
+                userInitiatedOrApproved = true
+            )
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. BehavioralGrowthEngine (Personal Growth, Compassion, Silence & Cadence)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun behavioralGrowth_recognizesPositiveFocusAndReducedDistractionsVsOwnBaseline() {
+        val engine = BehavioralGrowthEngine()
+        val previous = listOf(
+            BehavioralGrowthEngine.DailyAggregateInput("2026-12-04", 20, 1, 5, 2, 10, 1, 3, 1, 0),
+            BehavioralGrowthEngine.DailyAggregateInput("2026-12-05", 25, 1, 4, 2, 15, 2, 3, 1, 0)
+        )
+        val todayImproved = BehavioralGrowthEngine.DailyAggregateInput(
+            dateKey = "2026-12-06",
+            focusMinutes = 60,
+            completedSessions = 2,
+            distractionPauses = 1,
+            rapidScrollBursts = 0,
+            studyMinutes = 30,
+            sadhanaCompletedCount = 3,
+            sadhanaTotalCount = 3,
+            helpfulNudges = 2,
+            dismissedNudges = 0
+        )
+
+        val growth = engine.computeGrowthSummary(todayImproved, previous)
+        assertTrue(growth.isFocusImproving)
+        assertTrue(growth.isDistractionImproving)
+        assertEquals(60, growth.todayFocusMinutes)
+
+        val pulse = engine.synthesizePulse(
+            context = SharedIntelligenceContext(isFocusSessionActive = false),
+            growth = growth,
+            autonomy = CompanionAutonomyConfig(proactiveGuidanceEnabled = true),
+            feedback = BehavioralGrowthEngine.FeedbackAffinity(),
+            specialists = emptyList(),
+            activeGoals = listOf("Study Srimad Bhagavatam Canto 1"),
+            nowWallMs = 1_000_000L,
+            hourOfDay = 14
+        )
+        assertEquals(CompanionInterventionKind.ENCOURAGE_GROWTH, pulse.interventionKind)
+        assertTrue(pulse.shouldNotifyProactively)
+        assertNotNull(pulse.anchorVerse)
+    }
+
+    @Test
+    fun behavioralGrowth_offersCompassionateRecoveryAndRespectsQuietHoursAndActiveFocus() {
+        val engine = BehavioralGrowthEngine()
+        val growth = engine.computeGrowthSummary(null, emptyList())
+
+        val recoveryPulse = engine.synthesizePulse(
+            context = SharedIntelligenceContext(recentDistractionPausesLast30m = 3),
+            growth = growth,
+            autonomy = CompanionAutonomyConfig(
+                proactiveGuidanceEnabled = true,
+                quietHoursStartHour = 22,
+                quietHoursEndHour = 5
+            ),
+            feedback = BehavioralGrowthEngine.FeedbackAffinity(),
+            specialists = emptyList(),
+            activeGoals = emptyList(),
+            nowWallMs = 2_000_000L,
+            hourOfDay = 23 // Inside quiet hours
+        )
+        assertEquals(CompanionInterventionKind.COMPASSIONATE_RECOVERY, recoveryPulse.interventionKind)
+        assertFalse(recoveryPulse.shouldNotifyProactively)
+        assertNotNull(recoveryPulse.autonomyPausedReason)
+
+        val activeFocusPulse = engine.synthesizePulse(
+            context = SharedIntelligenceContext(isFocusSessionActive = true),
+            growth = growth,
+            autonomy = CompanionAutonomyConfig(proactiveGuidanceEnabled = true),
+            feedback = BehavioralGrowthEngine.FeedbackAffinity(),
+            specialists = emptyList(),
+            activeGoals = emptyList(),
+            nowWallMs = 2_000_000L,
+            hourOfDay = 11
+        )
+        assertEquals(CompanionInterventionKind.STUDY_SUPPORT, activeFocusPulse.interventionKind)
+        assertFalse(activeFocusPulse.shouldNotifyProactively)
+    }
+
+    @Test
+    fun behavioralGrowth_adaptiveFeedbackLengthensCooldownOnDismissals() {
+        val calm = BehavioralGrowthEngine.FeedbackAffinity(helpfulCount = 3, dismissedCount = 0)
+        val dismissedOften = BehavioralGrowthEngine.FeedbackAffinity(helpfulCount = 1, dismissedCount = 5)
+        assertEquals(90 * 60_000L, calm.effectiveMinCooldownMs(90))
+        assertEquals(180 * 60_000L, dismissedOften.effectiveMinCooldownMs(90))
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. CompanionResearchAgent (Safety Gate, Authentic Scriptures, Web & YT)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun researchAgent_blocksExplicitAndOttQueriesLocallyWithZeroNetworkCalls() = runBlocking {
+        val httpCalls = AtomicInteger(0)
+        val agent = CompanionResearchAgent(
+            semanticIntentEngine = SemanticIntentEngine(),
+            httpGet = { _, _ ->
+                httpCalls.incrementAndGet()
+                null
+            }
+        )
+
+        val explicitReport = agent.research("hardcore porn videos", onlineResearchAllowed = true)
+        assertTrue(explicitReport.isBlockedBySafetyPolicy)
+        assertEquals(0, httpCalls.get())
+        assertTrue(explicitReport.verifiedScriptureMatches.isNotEmpty())
+
+        val ottReport = agent.research("https://www.netflix.com/watch/12345", onlineResearchAllowed = true)
+        assertTrue(ottReport.isBlockedBySafetyPolicy)
+        assertEquals(0, httpCalls.get())
+    }
+
+    @Test
+    fun researchAgent_resolvesAuthenticScripturesOfflineWithoutInventingVerses() = runBlocking {
+        val agent = CompanionResearchAgent(
+            semanticIntentEngine = SemanticIntentEngine(),
+            httpGet = { _, _ -> null }
+        )
+
+        val report = agent.research("BG 6.26 controlling the restless mind", onlineResearchAllowed = false)
+        assertFalse(report.isBlockedBySafetyPolicy)
+        assertTrue(report.verifiedScriptureMatches.any { it.id == "bg_6_26" })
+        assertTrue(report.webAndVideoCitations.isEmpty())
+        assertTrue(report.uncertaintyAndLimits.contains("Offline", ignoreCase = true) ||
+            report.uncertaintyAndLimits.contains("switched off", ignoreCase = true))
+    }
+
+    @Test
+    fun researchAgent_parsesMockedWikipediaDuckDuckGoAndYouTubeTimestampsSafely() = runBlocking {
+        val sampleYouTubeHtml = """
+            <html><head><title>Srimad Bhagavatam Class 1.2.6 - YouTube</title></head>
+            <body>
+              "shortDescription":"00:00 Mangalacharana\n04:15 Meaning of Ahaituky Apratihata\n18:30 Practical Daily Sadhana"
+              "author":"Bhaktivedanta Study Circle"
+              "captionTracks":[{"baseUrl":"https://captions.example/track1"}]
+            </body></html>
+        """.trimIndent()
+        val sampleCaptionsXml = """
+            <transcript>
+              <text start="12.0" dur="4.0">Welcome to today's Srimad Bhagavatam class on pure devotional service.</text>
+              <text start="260.0" dur="5.0">Unmotivated and uninterrupted bhakti completely satisfies the self.</text>
+            </transcript>
+        """.trimIndent()
+
+        val fakeHttp: (String, Int) -> String? = { url, _ ->
+            when {
+                url.contains("youtube.com/watch") -> sampleYouTubeHtml
+                url.contains("captions.example") -> sampleCaptionsXml
+                url.contains("action=opensearch") ->
+                    """["Bhagavad Gita",["Bhagavad Gita"]]"""
+                url.contains("wikipedia.org/api/rest_v1/page/summary") ->
+                    """{"title":"Bhagavad Gita","extract":"The Bhagavad Gita is a 700-verse Hindu scripture that is part of the Mahabharata.","content_urls":{"desktop":{"page":"https://en.wikipedia.org/wiki/Bhagavad_Gita"}}}"""
+                url.contains("api.duckduckgo.com") ->
+                    """{"Heading":"Bhagavad Gita","AbstractText":"Dialogue between Arjuna and Krishna on dharma and devotion.","AbstractURL":"https://vedabase.io/en/library/bg/","AbstractSource":"DuckDuckGo"}"""
+                else -> null
+            }
+        }
+
+        val agent = CompanionResearchAgent(
+            semanticIntentEngine = SemanticIntentEngine(),
+            httpGet = fakeHttp
+        )
+
+        val ytReport = agent.research("https://www.youtube.com/watch?v=dQw4w9WgXcQ", onlineResearchAllowed = true)
+        assertFalse(ytReport.isBlockedBySafetyPolicy)
+        assertTrue(ytReport.webAndVideoCitations.any { it.timestampLabel == "0:00" })
+        assertTrue(ytReport.webAndVideoCitations.any { it.timestampLabel == "4:15" })
+        assertTrue(ytReport.webAndVideoCitations.any { it.excerpt.contains("Unmotivated and uninterrupted bhakti") })
+        assertTrue(ytReport.suggestedActions.any { it is CompanionActionProposal.OpenYouTubeStudyMode })
+
+        val webReport = agent.research("Bhagavad Gita dharma", onlineResearchAllowed = true)
+        assertFalse(webReport.isBlockedBySafetyPolicy)
+        assertTrue(webReport.webAndVideoCitations.size >= 2)
+        assertTrue(webReport.sourceComparisonNote.contains("Cross-checked"))
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. UnifiedIntelligenceCoordinator & CompanionMemoryRepository
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun coordinator_deduplicatesRapidBlocksDetectsScrollBurstsAndReportsAllEightSpecialists() {
+        val fakeDao = InMemoryCompanionDao()
+        val memoryRepo = CompanionMemoryRepository(fakeDao)
+        val coordinator = UnifiedIntelligenceCoordinator(
+            context = null,
+            fastStore = null,
+            memoryRepository = memoryRepo,
+            semanticIntentEngine = SemanticIntentEngine(),
+            visualClassifier = null,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        )
+
+        // First deterministic block runs normally
+        val first = coordinator.coordinateProtectionCrossCheck(
+            packageName = "com.android.chrome",
+            category = ProtectionSignalCategory.ADULT_TEXT_OR_URL,
+            input = GovernancePolicyEngine.SpecialistVerdictInput(deterministicBlocked = true),
+            semanticIntent = SemanticIntent.INAPPROPRIATE_SEARCH,
+            nowElapsedMs = 10_000L
+        )
+        assertEquals(AiVerdict.UNSAFE, first.finalVerdict)
+        assertFalse(first.skippedRedundantWork)
+
+        // Duplicate deterministic block within 1.5s skips redundant work via shared context
+        val second = coordinator.coordinateProtectionCrossCheck(
+            packageName = "com.android.chrome",
+            category = ProtectionSignalCategory.ADULT_TEXT_OR_URL,
+            input = GovernancePolicyEngine.SpecialistVerdictInput(deterministicBlocked = true),
+            semanticIntent = SemanticIntent.INAPPROPRIATE_SEARCH,
+            nowElapsedMs = 10_600L
+        )
+        assertEquals(AiVerdict.UNSAFE, second.finalVerdict)
+        assertTrue(second.skippedRedundantWork)
+
+        // 18 scroll events in 45s triggers rapid scrolling burst
+        var t = 50_000L
+        repeat(18) {
+            coordinator.observeForegroundOrScrollEvent(
+                packageName = "com.instagram.android",
+                isScrollEvent = true,
+                isFocusSessionActive = false,
+                isStrictModeActive = false,
+                nowElapsedMs = t
+            )
+            t += 1_000L
+        }
+        assertEquals(1, coordinator.sharedContext.value.recentScrollBurstsLast15m)
+
+        // Unified brain reports all 8 specialists gracefully even when visual ML is null/offline
+        val snapshots = coordinator.buildSpecialistSnapshots(nowWall = 100_000L)
+        assertEquals(8, snapshots.size)
+        assertEquals(
+            SpecialistHealth.OFFLINE,
+            snapshots.first { it.role == SpecialistRole.VISUAL_RECOGNITION }.health
+        )
+        assertEquals(
+            SpecialistHealth.DISABLED_BY_PRIVACY,
+            snapshots.first { it.role == SpecialistRole.OPTIONAL_CLOUD_REASONING }.health
+        )
+    }
+
+    @Test
+    fun memoryRepository_enforces120CapPreservesPinnedMemoriesAndPrunes30DaySummaries() = runBlocking {
+        val fakeDao = InMemoryCompanionDao()
+        val repo = CompanionMemoryRepository(fakeDao)
+
+        // Save 2 pinned user goals
+        val goalId = repo.saveUserMemory(
+            category = MemoryCategory.GOAL,
+            title = "Morning Japa",
+            content = "Finish 16 rounds before 8 AM",
+            pinned = true,
+            source = "USER"
+        )
+        assertTrue(goalId > 0L)
+
+        // Auto-learned write with same title must NOT overwrite user-pinned memory
+        repo.recordLearnedPatternIfSelective(
+            category = MemoryCategory.GOAL,
+            title = "Morning Japa",
+            content = "Overwritten by auto",
+            helpfulDelta = 1
+        )
+        assertEquals(
+            "Finish 16 rounds before 8 AM",
+            repo.getAllMemories().first { it.id == goalId }.content
+        )
+
+        // Insert 130 unpinned auto-learned items; total must stay <= 120 and pinned item must survive
+        repeat(130) { idx ->
+            repo.saveUserMemory(
+                category = MemoryCategory.HABIT_PATTERN,
+                title = "Pattern $idx",
+                content = "Observed calm pattern #$idx",
+                pinned = false,
+                source = "ADAPTIVE_LOCAL"
+            )
+        }
+        val all = repo.getAllMemories()
+        assertTrue(all.size <= CompanionMemoryRepository.MAX_MEMORIES)
+        assertTrue(all.any { it.id == goalId && it.pinned })
+
+        // Rolling 30-day behavioral summary cap
+        for (day in 1..35) {
+            val key = String.format("2026-11-%02d", day)
+            repo.updateTodayBehavioralCounts(dateKey = key, addFocusMinutes = 15)
+        }
+        assertTrue(repo.getRecentDailySummaries().size <= 30)
+
+        // Delete & clear-all work cleanly
+        repo.deleteMemory(goalId)
+        assertFalse(repo.getAllMemories().any { it.id == goalId })
+        repo.clearAllMemories()
+        assertTrue(repo.getAllMemories().isEmpty())
+    }
+
+    /**
+     * Minimal in-memory [FreedomDao] implementing the Companion Memory & Behavioral Summary methods
+     * for fast, deterministic pure-JVM unit tests.
+     */
+    private class InMemoryCompanionDao : FreedomDao {
+        private val idGen = AtomicLong(1L)
+        private val memories = LinkedHashMap<Long, CompanionMemoryEntity>()
+        private val memoriesState = MutableStateFlow<List<CompanionMemoryEntity>>(emptyList())
+        private val summaries = LinkedHashMap<String, DailyBehavioralSummaryEntity>()
+        private val summariesState = MutableStateFlow<List<DailyBehavioralSummaryEntity>>(emptyList())
+
+        private fun sortedMemories(): List<CompanionMemoryEntity> =
+            memories.values.sortedWith(
+                compareByDescending<CompanionMemoryEntity> { it.pinned }
+                    .thenByDescending { it.updatedAtMs }
+            ).take(120)
+
+        private fun sortedSummaries(): List<DailyBehavioralSummaryEntity> =
+            summaries.values.sortedByDescending { it.dateKey }.take(30)
+
+        override fun observeCompanionMemories(): Flow<List<CompanionMemoryEntity>> = memoriesState
+        override suspend fun getAllCompanionMemories(): List<CompanionMemoryEntity> = sortedMemories()
+        override suspend fun getCompanionMemoriesByCategory(category: String): List<CompanionMemoryEntity> =
+            sortedMemories().filter { it.category == category }.take(40)
+
+        override suspend fun upsertCompanionMemory(memory: CompanionMemoryEntity): Long {
+            val resolvedId = if (memory.id > 0L) memory.id else idGen.getAndIncrement()
+            memories[resolvedId] = memory.copy(id = resolvedId)
+            memoriesState.value = sortedMemories()
+            return resolvedId
+        }
+
+        override suspend fun deleteCompanionMemory(id: Long) {
+            memories.remove(id)
+            memoriesState.value = sortedMemories()
+        }
+
+        override suspend fun clearAllCompanionMemories() {
+            memories.clear()
+            memoriesState.value = emptyList()
+        }
+
+        override suspend fun pruneOldestUnpinnedMemories(excessCount: Int) {
+            val victims = memories.values
+                .filter { !it.pinned }
+                .sortedWith(compareBy<CompanionMemoryEntity> { it.helpfulScore }.thenBy { it.updatedAtMs })
+                .take(excessCount)
+            victims.forEach { memories.remove(it.id) }
+            memoriesState.value = sortedMemories()
+        }
+
+        override suspend fun countCompanionMemories(): Int = memories.size
+
+        override fun observeDailyBehavioralSummaries(): Flow<List<DailyBehavioralSummaryEntity>> = summariesState
+        override suspend fun getRecentDailyBehavioralSummaries(): List<DailyBehavioralSummaryEntity> = sortedSummaries()
+        override suspend fun getDailyBehavioralSummary(dateKey: String): DailyBehavioralSummaryEntity? = summaries[dateKey]
+
+        override suspend fun upsertDailyBehavioralSummary(summary: DailyBehavioralSummaryEntity) {
+            summaries[summary.dateKey] = summary
+            summariesState.value = sortedSummaries()
+        }
+
+        override suspend fun pruneOldDailyBehavioralSummaries() {
+            val keepKeys = summaries.keys.sortedDescending().take(30).toSet()
+            summaries.keys.retainAll(keepKeys)
+            summariesState.value = sortedSummaries()
+        }
+
+        // Unused FreedomDao methods for this test suite
+        override fun observeBlocklists(): Flow<List<BlocklistProfileEntity>> = MutableStateFlow(emptyList())
+        override suspend fun getAllBlocklists(): List<BlocklistProfileEntity> = emptyList()
+        override suspend fun getBlocklistById(id: Long): BlocklistProfileEntity? = null
+        override suspend fun countBlocklists(): Int = 0
+        override suspend fun insertBlocklist(profile: BlocklistProfileEntity): Long = 0L
+        override suspend fun updateBlocklist(profile: BlocklistProfileEntity) = Unit
+        override suspend fun deleteBlocklist(id: Long) = Unit
+        override fun observeAllBlocklistAllowedApps(): Flow<List<BlocklistAllowedAppEntity>> = MutableStateFlow(emptyList())
+        override suspend fun getAllowedPackagesForBlocklist(blocklistId: Long): List<String> = emptyList()
+        override suspend fun upsertBlocklistAllowedApp(app: BlocklistAllowedAppEntity) = Unit
+        override suspend fun upsertBlocklistAllowedApps(apps: List<BlocklistAllowedAppEntity>) = Unit
+        override suspend fun deleteBlocklistAllowedApp(blocklistId: Long, packageName: String) = Unit
+        override suspend fun clearBlocklistAllowedApps(blocklistId: Long) = Unit
+        override fun observeAllowedWebsites(): Flow<List<AllowedWebsiteEntity>> = MutableStateFlow(emptyList())
+        override suspend fun getAllowedWebsitePatterns(): List<String> = emptyList()
+        override suspend fun upsertAllowedWebsite(entry: AllowedWebsiteEntity) = Unit
+        override suspend fun deleteAllowedWebsite(pattern: String) = Unit
+        override fun observeCustomBlockedWebsites(): Flow<List<CustomBlockedWebsiteEntity>> = MutableStateFlow(emptyList())
+        override suspend fun getCustomBlockedDomains(): List<String> = emptyList()
+        override suspend fun upsertCustomBlockedWebsite(entry: CustomBlockedWebsiteEntity) = Unit
+        override suspend fun deleteCustomBlockedWebsite(domain: String) = Unit
+        override suspend fun getAllAutoLearnedHashes(): List<AutoLearnedHashEntity> = emptyList()
+        override fun observeAutoLearnedCount(): Flow<Int> = MutableStateFlow(0)
+        override suspend fun insertAutoLearnedHash(entry: AutoLearnedHashEntity) = Unit
+        override suspend fun clearAutoLearnedHashes() = Unit
+        override fun observeFilterFeedStatuses(): Flow<List<FilterFeedStatusEntity>> = MutableStateFlow(emptyList())
+        override suspend fun getFilterFeedStatuses(): List<FilterFeedStatusEntity> = emptyList()
+        override suspend fun upsertFilterFeedStatus(status: FilterFeedStatusEntity) = Unit
+        override fun observeSchedules(): Flow<List<ScheduleEntity>> = MutableStateFlow(emptyList())
+        override suspend fun getEnabledSchedules(): List<ScheduleEntity> = emptyList()
+        override suspend fun getScheduleById(id: Long): ScheduleEntity? = null
+        override suspend fun insertSchedule(schedule: ScheduleEntity): Long = 0L
+        override suspend fun updateSchedule(schedule: ScheduleEntity) = Unit
+        override suspend fun deleteSchedule(id: Long) = Unit
+        override suspend fun disableExpiredOneTimeSchedules(nowMs: Long) = Unit
+        override fun observeActiveSession(): Flow<FocusSessionEntity?> = MutableStateFlow(null)
+        override suspend fun getActiveSession(): FocusSessionEntity? = null
+        override fun observeRecentSessions(): Flow<List<FocusSessionEntity>> = MutableStateFlow(emptyList())
+        override suspend fun insertSession(session: FocusSessionEntity): Long = 0L
+        override suspend fun updateSession(session: FocusSessionEntity) = Unit
+        override suspend fun deactivateAllSessions(completedNormally: Boolean) = Unit
+        override suspend fun incrementBlockedAttempts(sessionId: Long) = Unit
+        override fun observeRecentBlockEvents(): Flow<List<BlockEventEntity>> = MutableStateFlow(emptyList())
+        override suspend fun insertBlockEvent(event: BlockEventEntity) = Unit
+        override suspend fun clearBlockEvents() = Unit
+        override fun observeApprovedYouTubeChannels(): Flow<List<ApprovedYouTubeChannelEntity>> = MutableStateFlow(emptyList())
+        override suspend fun getAllApprovedYouTubeChannels(): List<ApprovedYouTubeChannelEntity> = emptyList()
+        override suspend fun getApprovedYouTubeChannelById(channelId: String): ApprovedYouTubeChannelEntity? = null
+        override suspend fun upsertApprovedYouTubeChannel(channel: ApprovedYouTubeChannelEntity) = Unit
+        override suspend fun deleteApprovedYouTubeChannel(channelId: String) = Unit
+        override suspend fun getRecentVideoChannelCache(): List<YouTubeVideoChannelCacheEntity> = emptyList()
+        override suspend fun getCachedVideoChannel(videoId: String): YouTubeVideoChannelCacheEntity? = null
+        override suspend fun upsertVideoChannelCache(entry: YouTubeVideoChannelCacheEntity) = Unit
+        override suspend fun pruneOldVideoChannelCache(cutoffMs: Long) = Unit
+        override fun observeSafeSearchProviderRules(): Flow<List<SafeSearchProviderRuleEntity>> = MutableStateFlow(emptyList())
+        override suspend fun getAllSafeSearchProviderRules(): List<SafeSearchProviderRuleEntity> = emptyList()
+        override suspend fun countSafeSearchProviderRules(): Int = 0
+        override suspend fun upsertSafeSearchProviderRules(rules: List<SafeSearchProviderRuleEntity>) = Unit
+    }
+}

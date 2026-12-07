@@ -195,4 +195,64 @@ interface FreedomDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSafeSearchProviderRules(rules: List<SafeSearchProviderRuleEntity>)
+
+    // --- Selective, Bounded Companion Memory (User-Inspectable & Editable) ---
+    @Query("SELECT * FROM companion_memories ORDER BY pinned DESC, updatedAtMs DESC LIMIT 120")
+    fun observeCompanionMemories(): Flow<List<CompanionMemoryEntity>>
+
+    @Query("SELECT * FROM companion_memories ORDER BY pinned DESC, updatedAtMs DESC LIMIT 120")
+    suspend fun getAllCompanionMemories(): List<CompanionMemoryEntity>
+
+    @Query("SELECT * FROM companion_memories WHERE category = :category ORDER BY pinned DESC, updatedAtMs DESC LIMIT 40")
+    suspend fun getCompanionMemoriesByCategory(category: String): List<CompanionMemoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCompanionMemory(memory: CompanionMemoryEntity): Long
+
+    @Query("DELETE FROM companion_memories WHERE id = :id")
+    suspend fun deleteCompanionMemory(id: Long)
+
+    @Query("DELETE FROM companion_memories")
+    suspend fun clearAllCompanionMemories()
+
+    @Query(
+        """
+        DELETE FROM companion_memories
+        WHERE id IN (
+            SELECT id FROM companion_memories
+            WHERE pinned = 0
+            ORDER BY helpfulScore ASC, updatedAtMs ASC
+            LIMIT :excessCount
+        )
+        """
+    )
+    suspend fun pruneOldestUnpinnedMemories(excessCount: Int)
+
+    @Query("SELECT COUNT(*) FROM companion_memories")
+    suspend fun countCompanionMemories(): Int
+
+    // --- Rolling 30-Day Behavioral Growth Aggregates (Zero Private Content) ---
+    @Query("SELECT * FROM daily_behavioral_summaries ORDER BY dateKey DESC LIMIT 30")
+    fun observeDailyBehavioralSummaries(): Flow<List<DailyBehavioralSummaryEntity>>
+
+    @Query("SELECT * FROM daily_behavioral_summaries ORDER BY dateKey DESC LIMIT 30")
+    suspend fun getRecentDailyBehavioralSummaries(): List<DailyBehavioralSummaryEntity>
+
+    @Query("SELECT * FROM daily_behavioral_summaries WHERE dateKey = :dateKey LIMIT 1")
+    suspend fun getDailyBehavioralSummary(dateKey: String): DailyBehavioralSummaryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDailyBehavioralSummary(summary: DailyBehavioralSummaryEntity)
+
+    @Query(
+        """
+        DELETE FROM daily_behavioral_summaries
+        WHERE dateKey NOT IN (
+            SELECT dateKey FROM daily_behavioral_summaries
+            ORDER BY dateKey DESC
+            LIMIT 30
+        )
+        """
+    )
+    suspend fun pruneOldDailyBehavioralSummaries()
 }

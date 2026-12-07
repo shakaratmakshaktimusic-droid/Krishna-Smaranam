@@ -68,6 +68,9 @@ class FreedomRepository(
     private val subscriptionSyncMutex = Mutex()
     private val recentlyAttemptedSubscriptionKeys = ConcurrentHashMap<String, Long>()
 
+    @Volatile
+    var onSessionCompleted: ((durationMinutes: Int, strictMode: Boolean, blockedAttempts: Int) -> Unit)? = null
+
     private val _subscriptionSyncState = MutableStateFlow(
         YouTubeSubscriptionSyncEngine.SubscriptionSyncUiState(
             isGuidedScanActive = fastStore.getGuidedSubscriptionScanUntilMs() > System.currentTimeMillis(),
@@ -402,11 +405,15 @@ class FreedomRepository(
             val guard = StrictModePolicy.canStopSession(active.strictMode)
             if (guard is StrictModePolicy.GuardResult.Denied) return@withLock guard
 
+            val elapsedMinutes = ((System.currentTimeMillis() - active.startWallMs) / 60_000L).toInt().coerceAtLeast(0)
             dao.updateSession(active.copy(active = false, completedNormally = false))
             fastStore.clearSession()
             alarmScheduler.cancelSessionEnd()
             FreedomMonitorService.stop(context)
             updateNextTransitionWakeupsLocked(System.currentTimeMillis(), null)
+            if (elapsedMinutes >= 5) {
+                onSessionCompleted?.invoke(elapsedMinutes, active.strictMode, active.blockedAttemptsCount)
+            }
             StrictModePolicy.GuardResult.Permitted
         }
     }
@@ -439,7 +446,9 @@ class FreedomRepository(
                 val wallExpired = nowWall >= active.endWallMs
                 val monoExpired = active.endElapsedRealtimeMs <= 0L || nowMono >= active.endElapsedRealtimeMs
                 if (wallExpired && monoExpired) {
+                    val plannedMinutes = ((active.endWallMs - active.startWallMs) / 60_000L).toInt().coerceAtLeast(1)
                     dao.updateSession(active.copy(active = false, completedNormally = true))
+                    onSessionCompleted?.invoke(plannedMinutes, active.strictMode, active.blockedAttemptsCount)
                     active = null
                 }
             }

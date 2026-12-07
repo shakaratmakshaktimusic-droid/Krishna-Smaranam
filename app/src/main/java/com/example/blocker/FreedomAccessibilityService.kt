@@ -283,6 +283,29 @@ class FreedomAccessibilityService : AccessibilityService() {
             lastDbAuditTimesMs.entries.removeAll { it.value < cutoff }
         }
         val container = (applicationContext as? FreedomApplication)?.container ?: return
+        val signalCat = when {
+            reason.contains("youtube", ignoreCase = true) -> com.example.companion.ProtectionSignalCategory.YOUTUBE_STUDY_GUARD
+            reason.contains("ott", ignoreCase = true) || reason.contains("piracy", ignoreCase = true) ->
+                com.example.companion.ProtectionSignalCategory.OTT_OR_PIRACY
+            reason.contains("kiss", ignoreCase = true) || reason.contains("romantic", ignoreCase = true) ||
+                reason.contains("suggestive", ignoreCase = true) ->
+                com.example.companion.ProtectionSignalCategory.ROMANTIC_SUGGESTIVE
+            reason.contains("visual", ignoreCase = true) || reason.contains("image", ignoreCase = true) ->
+                com.example.companion.ProtectionSignalCategory.EXPLICIT_VISUAL
+            reason.contains("adult", ignoreCase = true) || reason.contains("explicit", ignoreCase = true) ||
+                reason.contains("website", ignoreCase = true) || reason.contains("search", ignoreCase = true) ->
+                com.example.companion.ProtectionSignalCategory.ADULT_TEXT_OR_URL
+            else -> com.example.companion.ProtectionSignalCategory.SESSION_APP_BLOCK
+        }
+        container.intelligenceCoordinator.coordinateProtectionCrossCheck(
+            packageName = blockedPackage,
+            category = signalCat,
+            input = com.example.companion.GovernancePolicyEngine.SpecialistVerdictInput(
+                deterministicBlocked = true,
+                deterministicReason = reason
+            ),
+            nowElapsedMs = now
+        )
         serviceScope.launch(Dispatchers.IO) {
             runCatching {
                 container.repository.recordBlockEvent(
@@ -398,6 +421,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                     container.visualDecisionEngine.reset()
                     container.semanticIntentEngine.clearContext()
                     container.visualClassifier.verdictCache.clearAll()
+                    container.intelligenceCoordinator.onScreenOffOrMemoryPressure()
                     serviceScope.launch {
                         container.visualClassifier.releaseIdleModels(force = true)
                     }
@@ -551,6 +575,22 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
         } else if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             lastScrollOrTransitionElapsedMs = now
+        }
+
+        // O(1) privacy-safe behavioral awareness signal (zero raw text, zero URLs, zero Room IO here)
+        if (!eventPkg.isNullOrBlank() &&
+            (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+        ) {
+            val snap = container?.fastStore?.readSnapshot()
+            val activeNow = snap?.isStillActive(System.currentTimeMillis(), now) == true
+            container?.intelligenceCoordinator?.observeForegroundOrScrollEvent(
+                packageName = eventPkg,
+                isScrollEvent = eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED,
+                isFocusSessionActive = activeNow,
+                isStrictModeActive = activeNow && snap?.strictMode == true,
+                nowElapsedMs = now
+            )
         }
 
         // Per-package throttle with trailing debounce for priority apps so SystemUI or overlay
@@ -3205,6 +3245,31 @@ class FreedomAccessibilityService : AccessibilityService() {
         container.visualClassifier.recordPolicyOutcome(
             verdict = effectiveVerdict,
             blockCategory = (decision as? VisualDecision.BlockImmediate)?.category
+        )
+        // Cross-verify and share abstract visual + semantic verdict with the unified intelligence blackboard
+        val visualCategory = (decision as? VisualDecision.BlockImmediate)?.category
+        val signalCat = if (visualCategory == VisualCategory.KISSING_ROMANTIC ||
+            visualCategory == VisualCategory.INTIMATE_SUGGESTIVE
+        ) {
+            com.example.companion.ProtectionSignalCategory.ROMANTIC_SUGGESTIVE
+        } else {
+            com.example.companion.ProtectionSignalCategory.EXPLICIT_VISUAL
+        }
+        container.intelligenceCoordinator.coordinateProtectionCrossCheck(
+            packageName = pkg,
+            category = signalCat,
+            input = com.example.companion.GovernancePolicyEngine.SpecialistVerdictInput(
+                deterministicBlocked = false,
+                visualVerdict = effectiveVerdict,
+                visualConfidence = (decision as? VisualDecision.BlockImmediate)?.confidence ?: 0.85f,
+                visualReligiousProtected = (decision as? VisualDecision.Allow)?.religiousProtected == true,
+                semanticVerdict = semanticEvaluation?.verdict,
+                semanticConfidence = semanticEvaluation?.confidence ?: 0f,
+                semanticIsSpiritualOrRecovery = semanticEvaluation?.intent == SemanticIntent.SPIRITUAL_SELF_IMPROVEMENT ||
+                    semanticEvaluation?.intent == SemanticIntent.PREVENTION_RECOVERY_ADDICTION
+            ),
+            semanticIntent = semanticEvaluation?.intent ?: SemanticIntent.NEUTRAL_CONVERSATION,
+            nowElapsedMs = nowElapsed
         )
 
         // Record perceptual fingerprint verdict in bounded RAM cache:

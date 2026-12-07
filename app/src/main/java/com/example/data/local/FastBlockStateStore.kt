@@ -493,6 +493,38 @@ class FastBlockStateStore(context: Context) {
         )
     }
 
+    // -------------------------------------------------------------------------
+    // Autonomous Companion Preferences & Cooldowns (Offline-First, Zero Cloud)
+    // -------------------------------------------------------------------------
+
+    fun readCompanionAutonomyConfig(): com.example.companion.CompanionAutonomyConfig {
+        return com.example.companion.CompanionAutonomyConfig(
+            proactiveGuidanceEnabled = prefs.getBoolean(KEY_COMPANION_PROACTIVE_ENABLED, true),
+            quietHoursStartHour = prefs.getInt(KEY_COMPANION_QUIET_START, 22).coerceIn(0, 23),
+            quietHoursEndHour = prefs.getInt(KEY_COMPANION_QUIET_END, 5).coerceIn(0, 23),
+            minNudgeIntervalMinutes = prefs.getInt(KEY_COMPANION_MIN_COOLDOWN_MIN, 90).coerceIn(30, 360),
+            onlineResearchEnabled = prefs.getBoolean(KEY_COMPANION_ONLINE_RESEARCH, true),
+            batteryAwareThrottling = prefs.getBoolean(KEY_COMPANION_BATTERY_THROTTLE, true)
+        )
+    }
+
+    fun writeCompanionAutonomyConfig(config: com.example.companion.CompanionAutonomyConfig) {
+        prefs.edit()
+            .putBoolean(KEY_COMPANION_PROACTIVE_ENABLED, config.proactiveGuidanceEnabled)
+            .putInt(KEY_COMPANION_QUIET_START, config.quietHoursStartHour.coerceIn(0, 23))
+            .putInt(KEY_COMPANION_QUIET_END, config.quietHoursEndHour.coerceIn(0, 23))
+            .putInt(KEY_COMPANION_MIN_COOLDOWN_MIN, config.minNudgeIntervalMinutes.coerceIn(30, 360))
+            .putBoolean(KEY_COMPANION_ONLINE_RESEARCH, config.onlineResearchEnabled)
+            .putBoolean(KEY_COMPANION_BATTERY_THROTTLE, config.batteryAwareThrottling)
+            .apply()
+    }
+
+    fun getLastCompanionNudgeAtMs(): Long = prefs.getLong(KEY_COMPANION_LAST_NUDGE_MS, 0L)
+
+    fun setLastCompanionNudgeAtMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_COMPANION_LAST_NUDGE_MS, timestampMs.coerceAtLeast(0L)).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "freedom_fast_block_state_v3"
         private const val KEY_IS_ACTIVE = "is_active"
@@ -550,5 +582,14 @@ class FastBlockStateStore(context: Context) {
         private const val MAX_CACHED_VEDABASE_VERSES = 36
         private const val VERSE_SEP = "\u001F"
         private const val VERSE_NL = "\u001E"
+
+        // Autonomous Companion Config Keys
+        private const val KEY_COMPANION_PROACTIVE_ENABLED = "companion_proactive_enabled"
+        private const val KEY_COMPANION_QUIET_START = "companion_quiet_start_hour"
+        private const val KEY_COMPANION_QUIET_END = "companion_quiet_end_hour"
+        private const val KEY_COMPANION_MIN_COOLDOWN_MIN = "companion_min_cooldown_min"
+        private const val KEY_COMPANION_ONLINE_RESEARCH = "companion_online_research"
+        private const val KEY_COMPANION_BATTERY_THROTTLE = "companion_battery_throttle"
+        private const val KEY_COMPANION_LAST_NUDGE_MS = "companion_last_nudge_ms"
     }
 }

@@ -6,6 +6,10 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!-- Exclude local lock state and any optional user-entered YouTube Data API key from cloud backups -->
+    <!-- Exclude local lock state, optional YouTube Data API key, and local companion memory/history DB from cloud backups -->
     <exclude domain="sharedpref" path="freedom_fast_state.xml"/>
+    <exclude domain="sharedpref" path="freedom_fast_block_state_v3.xml"/>
+    <exclude domain="database" path="freedom_blocker.db"/>
+    <exclude domain="database" path="freedom_blocker.db-wal"/>
+    <exclude domain="database" path="freedom_blocker.db-shm"/>
 </full-backup-content>
