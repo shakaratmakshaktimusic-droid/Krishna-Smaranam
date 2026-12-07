@@ -2024,6 +2024,22 @@ class FreedomAccessibilityService : AccessibilityService() {
                     topVisibleSnippets = ytSnapshot.allVisibleSnippets,
                     isImageSearchOrPreview = ytIsWatchOrShorts
                 )
+                // Preflight visible YouTube candidate cards while they are still on the feed,
+                // search-results or playlist surface. Inspect only visible thumbnail regions;
+                // the analysis stays on-device and never clicks a candidate automatically.
+                val ytCandidateGrid = ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH ||
+                    ytSnapshot.isSearchResultsScreen ||
+                    ytSnapshot.isPlaylistScreen
+                val ytThumbnailRegions = if (ytCandidateGrid) {
+                    BrowserUrlExtractor.collectVisibleImageRegions(
+                        root = root,
+                        screenWidth = screenWidth,
+                        screenHeight = screenHeight,
+                        maxRegions = 9
+                    )
+                } else {
+                    emptyList()
+                }
                 maybeScheduleOnDeviceVisualInspection(
                     pkg = pkg,
                     contentConfig = contentConfig,
@@ -2037,7 +2053,9 @@ class FreedomAccessibilityService : AccessibilityService() {
                     screenWidth = screenWidth,
                     screenHeight = screenHeight,
                     isNativeThirdPartyApp = false,
+                    isImageSearchOrPreview = ytCandidateGrid,
                     contentTransitionKey = ytContentKey,
+                    accessibilityImageRegions = ytThumbnailRegions,
                     semanticEvaluation = ytSemanticEval,
                     videoPlayerBounds = ytSnapshot.videoPlayerBounds,
                     isPortraitWatchLayout = (ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.WATCH_PLAYER ||
