@@ -482,6 +482,51 @@ class UnifiedCompanionIntelligenceTest {
     }
 
     @Test
+    fun localPersistence_redactsSensitiveSecretsFromHistoryTasksAndMemories() = runBlocking {
+        val dao = InMemoryCompanionDao()
+        val repository = CompanionMemoryRepository(dao)
+        val sensitiveOtp = "My OTP is 123456"
+
+        assertTrue(FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(sensitiveOtp))
+        repository.appendConversationTurn(
+            turnUid = "sensitive-turn",
+            isUser = true,
+            text = sensitiveOtp,
+            backendLabel = "You"
+        )
+        assertEquals("[Sensitive content omitted]", dao.getRecentConversationTurns().single().text)
+
+        repository.recordAgentTaskExecution(
+            AgentTaskExecutionEntity(
+                taskId = "sensitive-task",
+                commandText = sensitiveOtp,
+                intentSummary = sensitiveOtp,
+                status = "COMPLETED",
+                verificationSummary = sensitiveOtp
+            )
+        )
+        val storedTask = dao.getRecentAgentTaskExecutions().single()
+        assertEquals("[Sensitive content omitted]", storedTask.commandText)
+        assertEquals("[Sensitive content omitted]", storedTask.intentSummary)
+        assertEquals("[Sensitive content omitted]", storedTask.verificationSummary)
+
+        val memoryId = repository.saveUserMemory(
+            category = MemoryCategory.GOAL,
+            title = "OTP",
+            content = sensitiveOtp
+        )
+        assertEquals(-1L, memoryId)
+        assertTrue(dao.getCompanionMemoriesByCategory(MemoryCategory.GOAL.id).isEmpty())
+
+        repository.saveLearnedPreference(
+            prefKey = "payment_account",
+            label = "UPI account",
+            valueText = "UPI ID: ram@okaxis"
+        )
+        assertTrue(dao.getAllLearnedPreferences().isEmpty())
+    }
+
+    @Test
     fun behavioralRhythmLearner_buildsBoundedLocalUsageFocusAndRiskSnapshot() {
         val profiles = listOf(
             HourlyBehaviorProfileEntity(
