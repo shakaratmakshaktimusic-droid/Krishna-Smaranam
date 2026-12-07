@@ -43,7 +43,7 @@ class DevotionalVisualFetcher(
             title = "Sri Sri Radha-Krishna Temple Darshan",
             subtitle = "Pause, breathe, and remember Krishna in quiet devotion",
             sourceLabel = "Bundled Offline Artwork",
-            localDrawableResId = R.drawable.img_darshan_temple_altar_1796657736394,
+            localDrawableResId = R.drawable.img_sessions_temple_twilight,
             verseCitation = "Bhagavad-gita 9.27",
             verifiedByLiteRt = true
         ),
@@ -52,7 +52,7 @@ class DevotionalVisualFetcher(
             title = "Tulasi Devi & Evening Lamp Offering",
             subtitle = "Turn away from screens toward peaceful remembrance and seva",
             sourceLabel = "Bundled Offline Artwork",
-            localDrawableResId = R.drawable.img_darshan_tulasi_lamp_1796657744305,
+            localDrawableResId = R.drawable.img_blocker_vrindavan_foliage,
             verseCitation = "Srimad-Bhagavatam 1.2.18",
             verifiedByLiteRt = true
         ),
