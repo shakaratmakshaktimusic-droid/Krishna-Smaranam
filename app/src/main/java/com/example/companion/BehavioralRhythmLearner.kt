@@ -101,7 +101,7 @@ class BehavioralRhythmLearner(
             hourOfDay = hour,
             addPreLoadBlocks = if (isPreLoadBlock) 1 else 0,
             addDistractionPauses = if (isPreLoadBlock) 0 else 1,
-            triggerChainKey = targetSurfaceTag.take(40)
+            triggerChainKey = sanitizeTriggerTag(targetSurfaceTag)
         )
         return refreshSnapshot()
     }
@@ -185,6 +185,15 @@ class BehavioralRhythmLearner(
 
     companion object {
         private const val MINUTE_MS = 60_000L
+        private fun sanitizeTriggerTag(raw: String): String {
+            val normalized = raw.trim().uppercase(java.util.Locale.ROOT)
+            return if (normalized.matches(Regex("[A-Z][A-Z0-9_]{0,39}"))) {
+                normalized
+            } else {
+                "OTHER_PROTECTION_EVENT"
+            }
+        }
+
         private val STUDY_BUCKETS = setOf(
             AppBehaviorBucket.DEVOTIONAL_STUDY,
             AppBehaviorBucket.PRODUCTIVE_UTILITY
