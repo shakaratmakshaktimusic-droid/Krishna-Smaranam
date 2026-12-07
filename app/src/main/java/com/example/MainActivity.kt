@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Chat
+import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
@@ -93,7 +95,8 @@ private enum class FreedomTab(
     TODAY("Today", Icons.Rounded.WbSunny, Icons.Outlined.WbSunny, "nav_today"),
     SESSIONS("Sessions", Icons.Rounded.Flag, Icons.Outlined.Flag, "nav_sessions"),
     BLOCKLISTS("Blocklists", Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_blocklists"),
-    SETTINGS("Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
+    SETTINGS("Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings"),
+    COMPANION("Companion", Icons.Rounded.Chat, Icons.Outlined.Chat, "nav_companion")
 }
 
 private val DockShape = RoundedCornerShape(26.dp)
@@ -151,6 +154,7 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
                 if (!showContentProtection) {
                     FreedomBottomNavBar(
                         currentTab = currentTab,
+                        showCompanion = BuildConfig.APPLICATION_ID.endsWith(".companionlab"),
                         onSelectTab = { currentTab = it }
                     )
                 }
@@ -209,6 +213,7 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
                     label = "freedom_main_tabs"
                 ) { tab ->
                     when (tab) {
+                        FreedomTab.COMPANION -> LocalAssistantScreen()
                         FreedomTab.TODAY -> TodayScreen(
                             uiState = uiState,
                             remainingMillisFlow = viewModel.remainingMillis,
@@ -296,12 +301,13 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
 @Composable
 private fun FreedomBottomNavBar(
     currentTab: FreedomTab,
+    showCompanion: Boolean,
     onSelectTab: (FreedomTab) -> Unit
 ) {
     val g = FreedomGlass.colors
     val haptics = rememberFreedomHaptics()
-    val tabs = FreedomTab.entries
-    val selectedIdx = currentTab.ordinal
+    val tabs = if (showCompanion) FreedomTab.entries else FreedomTab.entries.filter { it != FreedomTab.COMPANION }
+    val selectedIdx = tabs.indexOf(currentTab).coerceAtLeast(0)
     val density = LocalDensity.current
 
     val rimBorder = remember(g.isDark, g.glassBorder) {
