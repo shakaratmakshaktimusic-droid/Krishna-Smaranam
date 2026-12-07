@@ -256,12 +256,61 @@ data class CompanionPulse(
     val body: String = "Smaranam is quietly guarding your focus offline and ready whenever you want to study or reflect.",
     val epistemicKind: EpistemicKind = EpistemicKind.INTERPRETATION,
     val anchorVerse: DevotionalVerse? = null,
+    val situationalWisdom: SituationalSpiritualWisdomEngine.SituationalWisdomCard? = null,
     val suggestedAction: CompanionActionProposal? = null,
     val growthSummary: BehavioralGrowthSummary = BehavioralGrowthSummary(),
     val specialists: List<SpecialistSnapshot> = emptyList(),
     val shouldNotifyProactively: Boolean = false,
     val autonomyPausedReason: String? = null,
     val updatedAtMs: Long = 0L
+)
+
+/**
+ * Conversational reasoning backend mode (switched naturally via voice/text commands in backend —
+ * never exposed as a cluttered manual on/off switch).
+ */
+enum class ReasoningBackendMode(val id: String, val label: String) {
+    HYBRID_LOCAL_DECIDES("HYBRID_LOCAL_DECIDES", "Hybrid (Local AI Decides)"),
+    LOCAL_ONLY("LOCAL_ONLY", "Local AI Only (Offline)"),
+    FIREBASE_AI_PREFERRED("FIREBASE_AI_PREFERRED", "Firebase AI Preferred");
+
+    companion object {
+        fun fromId(raw: String?): ReasoningBackendMode =
+            entries.firstOrNull { it.id == raw } ?: HYBRID_LOCAL_DECIDES
+    }
+}
+
+@Immutable
+data class CompanionTurn(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val backendLabel: String,
+    val wisdomCard: SituationalSpiritualWisdomEngine.SituationalWisdomCard? = null,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+@Immutable
+data class LiveCaptionState(
+    val isSpeaking: Boolean = false,
+    val isListening: Boolean = false,
+    val isThinking: Boolean = false,
+    val activeBackendLabel: String = "Local AI Core",
+    val currentCaptionText: String = "",
+    val recentTranscript: List<String> = emptyList(),
+    val updatedAtMs: Long = 0L
+)
+
+@Immutable
+data class SystemIntegrityDiagnostics(
+    val reasoningMode: ReasoningBackendMode,
+    val localProtectionReady: Boolean,
+    val visualClassifierReady: Boolean,
+    val firebaseAiReady: Boolean,
+    val quarantinedVideosCount: Int,
+    val monthlyPatternsCount: Int,
+    val lastMonthlyResearchWallMs: Long,
+    val honestLimitsNote: String
 )
 
 enum class MemoryCategory(val id: String, val label: String) {

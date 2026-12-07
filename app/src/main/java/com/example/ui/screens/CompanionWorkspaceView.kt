@@ -79,10 +79,15 @@ import com.example.companion.CompanionAutonomyConfig
 import com.example.companion.CompanionInterventionKind
 import com.example.companion.CompanionMemoryRepository
 import com.example.companion.CompanionPulse
+import com.example.companion.CompanionTurn
 import com.example.companion.GovernanceTier
+import com.example.companion.LiveCaptionState
 import com.example.companion.MemoryCategory
+import com.example.companion.ReasoningBackendMode
 import com.example.companion.ResearchReport
+import com.example.companion.SituationalSpiritualWisdomEngine
 import com.example.companion.SpecialistHealth
+import com.example.companion.SystemIntegrityDiagnostics
 import com.example.data.local.CompanionMemoryEntity
 import com.example.ui.theme.DevotionalArtworkBanner
 import com.example.ui.theme.DevotionalGoldDark
@@ -116,6 +121,24 @@ fun CompanionWorkspaceView(
     memoriesFlow: StateFlow<List<CompanionMemoryEntity>>,
     researchReportFlow: StateFlow<ResearchReport?>,
     isResearchingFlow: StateFlow<Boolean>,
+    turnsFlow: StateFlow<List<CompanionTurn>>,
+    liveCaptionFlow: StateFlow<LiveCaptionState>,
+    reasoningModeFlow: StateFlow<ReasoningBackendMode>,
+    wisdomCardFlow: StateFlow<SituationalSpiritualWisdomEngine.SituationalWisdomCard>,
+    bubbleEnabledFlow: StateFlow<Boolean>,
+    voiceSpokenEnabledFlow: StateFlow<Boolean>,
+    systemIntegrityFlow: StateFlow<SystemIntegrityDiagnostics>,
+    hasMicPermission: () -> Boolean,
+    onConversationActiveChanged: (Boolean) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onStartVoiceListening: (onPartial: (String) -> Unit, onError: (String) -> Unit) -> Unit,
+    onStopVoiceListening: () -> Unit,
+    onStopSpeaking: () -> Unit,
+    onSpeakWisdomAloud: () -> Unit,
+    onToggleVoiceSpoken: (Boolean) -> Unit,
+    onToggleBubble: (Boolean) -> Unit,
+    onSendActionableNotification: () -> Unit,
+    onRunMonthlySyncNow: () -> Unit,
     onRunResearch: (String) -> Unit,
     onFeedback: (Boolean, CompanionInterventionKind) -> Unit,
     onApproveAction: (CompanionActionProposal) -> Unit,
@@ -134,6 +157,13 @@ fun CompanionWorkspaceView(
     val memories by memoriesFlow.collectAsStateWithLifecycle()
     val report by researchReportFlow.collectAsStateWithLifecycle()
     val isResearching by isResearchingFlow.collectAsStateWithLifecycle()
+    val turns by turnsFlow.collectAsStateWithLifecycle()
+    val liveCaption by liveCaptionFlow.collectAsStateWithLifecycle()
+    val reasoningMode by reasoningModeFlow.collectAsStateWithLifecycle()
+    val wisdomCard by wisdomCardFlow.collectAsStateWithLifecycle()
+    val bubbleEnabled by bubbleEnabledFlow.collectAsStateWithLifecycle()
+    val voiceSpokenEnabled by voiceSpokenEnabledFlow.collectAsStateWithLifecycle()
+    val systemIntegrity by systemIntegrityFlow.collectAsStateWithLifecycle()
 
     var selectedTabIndex by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.index) }
     var researchQuery by rememberSaveable(initialResearchQuery) { mutableStateOf(initialResearchQuery) }
@@ -187,6 +217,19 @@ fun CompanionWorkspaceView(
         when (selectedTabIndex) {
             0 -> CompanionGrowthTab(
                 pulse = pulse,
+                reasoningMode = reasoningMode,
+                liveCaption = liveCaption,
+                turns = turns,
+                wisdomCard = wisdomCard,
+                voiceSpokenEnabled = voiceSpokenEnabled,
+                hasMicPermission = hasMicPermission,
+                onConversationActiveChanged = onConversationActiveChanged,
+                onSendMessage = onSendMessage,
+                onStartVoiceListening = onStartVoiceListening,
+                onStopVoiceListening = onStopVoiceListening,
+                onStopSpeaking = onStopSpeaking,
+                onSpeakWisdomAloud = onSpeakWisdomAloud,
+                onToggleVoiceSpoken = onToggleVoiceSpoken,
                 onFeedback = onFeedback,
                 onRequestActionApproval = { pendingApprovalAction = it },
                 modifier = Modifier.weight(1f)
@@ -212,6 +255,11 @@ fun CompanionWorkspaceView(
             else -> CompanionMemoryTab(
                 memories = memories,
                 autonomy = autonomy,
+                bubbleEnabled = bubbleEnabled,
+                diagnostics = systemIntegrity,
+                onToggleBubble = onToggleBubble,
+                onSendActionableNotification = onSendActionableNotification,
+                onRunMonthlySyncNow = onRunMonthlySyncNow,
                 onSaveMemory = onSaveMemory,
                 onDeleteMemory = onDeleteMemory,
                 onClearAllMemories = onClearAllMemories,
@@ -266,6 +314,19 @@ fun CompanionWorkspaceView(
 @Composable
 private fun CompanionGrowthTab(
     pulse: CompanionPulse,
+    reasoningMode: ReasoningBackendMode,
+    liveCaption: LiveCaptionState,
+    turns: List<CompanionTurn>,
+    wisdomCard: SituationalSpiritualWisdomEngine.SituationalWisdomCard,
+    voiceSpokenEnabled: Boolean,
+    hasMicPermission: () -> Boolean,
+    onConversationActiveChanged: (Boolean) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onStartVoiceListening: (onPartial: (String) -> Unit, onError: (String) -> Unit) -> Unit,
+    onStopVoiceListening: () -> Unit,
+    onStopSpeaking: () -> Unit,
+    onSpeakWisdomAloud: () -> Unit,
+    onToggleVoiceSpoken: (Boolean) -> Unit,
     onFeedback: (Boolean, CompanionInterventionKind) -> Unit,
     onRequestActionApproval: (CompanionActionProposal) -> Unit,
     modifier: Modifier = Modifier
@@ -288,6 +349,29 @@ private fun CompanionGrowthTab(
                 minHeight = 144.dp,
                 badgeText = pulse.epistemicKind.label,
                 badgeColor = DevotionalGoldDark
+            )
+        }
+
+        item(key = "voice_dialogue") {
+            CompanionVoiceDialogueCard(
+                reasoningMode = reasoningMode,
+                liveCaption = liveCaption,
+                turns = turns,
+                voiceSpokenEnabled = voiceSpokenEnabled,
+                hasMicPermission = hasMicPermission,
+                onConversationActiveChanged = onConversationActiveChanged,
+                onSendMessage = onSendMessage,
+                onStartListening = onStartVoiceListening,
+                onStopListening = onStopVoiceListening,
+                onStopSpeaking = onStopSpeaking,
+                onToggleVoiceSpoken = onToggleVoiceSpoken
+            )
+        }
+
+        item(key = "situational_wisdom") {
+            SituationalSpiritualWisdomCardView(
+                card = wisdomCard,
+                onSpeakAloud = onSpeakWisdomAloud
             )
         }
 
@@ -905,6 +989,11 @@ private fun CompanionResearchTab(
 private fun CompanionMemoryTab(
     memories: List<CompanionMemoryEntity>,
     autonomy: CompanionAutonomyConfig,
+    bubbleEnabled: Boolean,
+    diagnostics: SystemIntegrityDiagnostics,
+    onToggleBubble: (Boolean) -> Unit,
+    onSendActionableNotification: () -> Unit,
+    onRunMonthlySyncNow: () -> Unit,
     onSaveMemory: (Long, MemoryCategory, String, String, Boolean) -> Unit,
     onDeleteMemory: (Long) -> Unit,
     onClearAllMemories: () -> Unit,
@@ -966,6 +1055,16 @@ private fun CompanionMemoryTab(
                     testTag = "autonomy_battery_switch"
                 )
             }
+        }
+
+        item(key = "system_integrity_and_surfaces") {
+            SystemIntegrityAndSurfaceCard(
+                bubbleEnabled = bubbleEnabled,
+                diagnostics = diagnostics,
+                onToggleBubble = onToggleBubble,
+                onSendActionableNotification = onSendActionableNotification,
+                onRunMonthlySyncNow = onRunMonthlySyncNow
+            )
         }
 
         item(key = "memory_header") {

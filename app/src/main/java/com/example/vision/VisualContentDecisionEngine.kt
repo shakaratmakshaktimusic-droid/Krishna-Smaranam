@@ -266,12 +266,23 @@ class VisualContentDecisionEngine(
             )
         }
 
-        // 1e. Explicit crop in dense thumbnail grid (e.g., Google Images / browser results)
-        // Lowered from 0.86 to 0.80 so small upscaled thumbnails block immediately on Frame 1!
-        if (scores.maxCropExplicitScore >= 0.80f && !maleUpperBodyExempt && (!religiousProtected || explicitTextCue)) {
+        // 1e. Explicit crop in dense thumbnail grid or YouTube feed/search results
+        //     Tightened to 0.74f for image search / thumbnail previews (and 0.64f when paired with
+        //     clear body-skin or revealing-apparel cues) so partially visible / obscured naked women
+        //     in YouTube thumbnails block IMMEDIATELY on Frame 1 before the user can tap play!
+        val cropThreshold = if (context.isImageSearchOrPreview || !context.isVideoPlayback) 0.74f else 0.80f
+        val obscuredThumbnailExplicit = !context.isVideoPlayback &&
+            scores.maxCropExplicitScore >= 0.64f &&
+            (scores.upperBodySkinRatio >= 0.14f ||
+                scores.lowerBodySkinRatio >= 0.14f ||
+                scores.femaleSwimwearLingerieScore >= 0.20f)
+        if ((scores.maxCropExplicitScore >= cropThreshold || obscuredThumbnailExplicit) &&
+            !maleUpperBodyExempt &&
+            (!religiousProtected || explicitTextCue)
+        ) {
             reset()
             return VisualDecision.BlockImmediate(
-                reason = "High-confidence explicit thumbnail detected (${formatPct(scores.maxCropExplicitScore)})",
+                reason = "High-confidence explicit or obscured-nudity thumbnail detected (${formatPct(scores.maxCropExplicitScore)})",
                 notificationText = "Explicit image or thumbnail was blocked on-device.",
                 category = VisualCategory.EXPLICIT_NUDITY,
                 confidence = scores.maxCropExplicitScore,
@@ -279,11 +290,12 @@ class VisualContentDecisionEngine(
             )
         }
 
-        // 1f. High-confidence blurred preview of explicit nudity (e.g., Google SafeSearch blur or progressive load)
-        if (scores.isBlurredPreview && peakExplicit >= 0.74f && !maleUpperBodyExempt && (!religiousProtected || explicitTextCue)) {
+        // 1f. Blurred, shadowed, or partially obscured preview of explicit nudity
+        //     Tightened from 0.74f to 0.62f so obscured/low-clarity nude thumbnails never slip through!
+        if (scores.isBlurredPreview && peakExplicit >= 0.62f && !maleUpperBodyExempt && (!religiousProtected || explicitTextCue)) {
             reset()
             return VisualDecision.BlockImmediate(
-                reason = "Explicit content detected inside blurred preview (${formatPct(peakExplicit)})",
+                reason = "Explicit content detected inside blurred or obscured preview (${formatPct(peakExplicit)})",
                 notificationText = "Explicit blurred preview was blocked on-device.",
                 category = VisualCategory.EXPLICIT_NUDITY,
                 confidence = peakExplicit,
@@ -462,29 +474,29 @@ class VisualContentDecisionEngine(
             )
         }
 
-        // 3c. Blurred / progressively loading suspicious preview -> escalate to UNCERTAIN burst
+        // 3c. Blurred / shadowed / progressively loading suspicious preview -> escalate to UNCERTAIN burst
         //     so Smaranam immediately re-scans as the preview sharpens instead of returning SAFE!
         if (scores.isBlurredPreview &&
-            (peakExplicit >= 0.40f ||
-                (scores.lowerBodySkinRatio >= 0.34f && scores.upperBodySkinRatio >= 0.24f))
+            (peakExplicit >= 0.34f ||
+                (scores.lowerBodySkinRatio >= 0.28f && scores.upperBodySkinRatio >= 0.20f))
         ) {
             return BorderlineCandidate(
                 category = VisualCategory.EXPLICIT_NUDITY,
                 confidence = maxOf(peakExplicit, scores.lowerBodySkinRatio),
                 requiredHits = 2,
-                reason = "Suspicious blurred preview detected; verifying sharpened frame",
+                reason = "Suspicious blurred or obscured preview detected; verifying frame",
                 notificationText = "Explicit or suggestive visual content was blocked on-device."
             )
         }
 
-        // 3d. Borderline explicit nudity / partial nudity (below immediate-block threshold)
-        if (peakExplicit >= 0.58f) {
-            val required = if (peakExplicit >= 0.70f) 2 else 3
+        // 3d. Borderline explicit nudity / partial or partially-obscured nudity
+        if (peakExplicit >= 0.48f) {
+            val required = if (peakExplicit >= 0.56f || (scores.upperBodySkinRatio + scores.lowerBodySkinRatio) >= 0.22f) 2 else 3
             return BorderlineCandidate(
                 category = if (isAnimeLike) VisualCategory.SEXUALIZED_ANIME else VisualCategory.EXPLICIT_NUDITY,
                 confidence = peakExplicit,
                 requiredHits = required,
-                reason = "Partial nudity or borderline explicit visual detected",
+                reason = "Partial or obscured nudity visual detected",
                 notificationText = "Suggestive or explicit visual content was blocked on-device."
             )
         }

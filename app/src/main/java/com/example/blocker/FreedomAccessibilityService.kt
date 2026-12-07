@@ -1936,6 +1936,64 @@ class FreedomAccessibilityService : AccessibilityService() {
                     ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.LIVE_PLAYER ||
                     ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.SHORTS_PLAYER ||
                     ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.MINI_PLAYER
+
+                // 0. Quarantine Latch Check: if user pressed Back, switched apps, or reopened a
+                //    recently blocked video/miniplayer/PiP, IMMEDIATELY kill playback before rendering!
+                if (isYouTubeActivePlayer) {
+                    val quarantineReason = BlockedPlaybackQuarantine.findQuarantineReason(
+                        packageName = pkg,
+                        videoId = ytSnapshot.activeVideoId,
+                        title = ytSnapshot.activeVideoTitle,
+                        nowElapsedMs = SystemClock.elapsedRealtime()
+                    )
+                    if (quarantineReason != null) {
+                        val qCutAction = when (ytSnapshot.screenMode) {
+                            YouTubeStudyEngine.ScreenMode.MINI_PLAYER ->
+                                YouTubeStudyEngine.PlaybackCutAction.CLOSE_MINIPLAYER_ONLY
+                            YouTubeStudyEngine.ScreenMode.SHORTS_PLAYER ->
+                                YouTubeStudyEngine.PlaybackCutAction.EXIT_SHORTS_TO_HOME
+                            else ->
+                                YouTubeStudyEngine.PlaybackCutAction.CLOSE_WATCH_AND_MINIPLAYER
+                        }
+                        enforceYouTubeInAppVideoCut(
+                            blockedPackage = pkg,
+                            root = root,
+                            cutAction = qCutAction,
+                            reason = "Quarantined blocked video re-entry terminated ($quarantineReason)",
+                            notificationText = "Previously blocked video playback was stopped.",
+                            sessionId = sessionId,
+                            screenWidth = screenWidth,
+                            screenHeight = screenHeight,
+                            miniPlayerBounds = ytSnapshot.miniPlayerBounds,
+                            blockedVideoId = ytSnapshot.activeVideoId,
+                            blockedVideoTitle = ytSnapshot.activeVideoTitle
+                        )
+                        return
+                    }
+
+                    // 0b. Asynchronous Pre-Load Inspection (public oEmbed metadata + high-res hqdefault.jpg
+                    //     multi-scale LiteRT thumbnail check): catches partially obscured nude thumbnails
+                    //     even before full playback buffers, quarantining & cutting playback automatically!
+                    val activeVid = ytSnapshot.activeVideoId
+                    if (!activeVid.isNullOrBlank() &&
+                        container.preLoadContentInspector.getCachedVerdict("yt:$activeVid") == null
+                    ) {
+                        val titleHint = ytSnapshot.activeVideoTitle
+                        serviceScope.launch {
+                            val verdict = container.preLoadContentInspector.preInspectYouTubeVideo(
+                                videoId = activeVid,
+                                packageName = pkg,
+                                titleHint = titleHint,
+                                strictRomanticKissingEnabled = contentConfig.strictRomanticKissingEnabled
+                            )
+                            if (verdict.verdict == AiVerdict.UNSAFE) {
+                                FreedomNotificationListenerService.terminateMediaSessionForPackage(pkg)
+                                mainHandler.post { triggerImmediateWindowCheck() }
+                            }
+                        }
+                    }
+                }
+
                 val ytSemanticEval = if (!ytSnapshot.isWatchHistoryOrProfileScreen &&
                     (isYouTubeActivePlayer || ytSnapshot.isSearchResultsScreen || ytSnapshot.isPlaylistScreen)
                 ) {
@@ -2037,7 +2095,9 @@ class FreedomAccessibilityService : AccessibilityService() {
                         sessionId = sessionId,
                         screenWidth = screenWidth,
                         screenHeight = screenHeight,
-                        miniPlayerBounds = ytSnapshot.miniPlayerBounds
+                        miniPlayerBounds = ytSnapshot.miniPlayerBounds,
+                        blockedVideoId = ytSnapshot.activeVideoId,
+                        blockedVideoTitle = ytSnapshot.activeVideoTitle
                     )
                     return
                 }
@@ -3496,13 +3556,29 @@ class FreedomAccessibilityService : AccessibilityService() {
         sessionId: Long,
         screenWidth: Int,
         screenHeight: Int,
-        miniPlayerBounds: Rect? = null
+        miniPlayerBounds: Rect? = null,
+        blockedVideoId: String? = null,
+        blockedVideoTitle: String? = null
     ) {
         val key = "ytcut:$blockedPackage:${cutAction.name}"
         val throttleMs = if (cutAction == YouTubeStudyEngine.PlaybackCutAction.EXIT_SEARCH_RESULTS) 500L else 340L
         if (shouldThrottle(key, throttleMs)) {
             scheduleThrottledRecheck(throttleMs + 40L)
             return
+        }
+
+        // For any playback cut (Watch, Mini-Player, Shorts, PiP, Evict), immediately quarantine
+        // the video and terminate the OS MediaSession BEFORE performing UI collapse so playback
+        // never leaks into background audio, mini-player, PiP, or Back-navigation re-entry!
+        if (cutAction != YouTubeStudyEngine.PlaybackCutAction.EXIT_SEARCH_RESULTS) {
+            BlockedPlaybackQuarantine.recordBlockedPlayback(
+                packageName = blockedPackage,
+                videoId = blockedVideoId,
+                title = blockedVideoTitle,
+                reason = reason,
+                nowElapsedMs = SystemClock.elapsedRealtime()
+            )
+            FreedomNotificationListenerService.terminateMediaSessionForPackage(blockedPackage)
         }
 
         when (cutAction) {
@@ -3566,7 +3642,27 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
 
             YouTubeStudyEngine.PlaybackCutAction.CLOSE_PIP_WINDOW -> {
-                performGlobalAction(GLOBAL_ACTION_BACK)
+                // True PiP teardown: locate floating PiP window and dismiss it directly (never bare Back!)
+                val allWindows = runCatching { windows }.getOrDefault(emptyList())
+                val pipWindow = allWindows.firstOrNull { w ->
+                    val wRoot = runCatching { w.root }.getOrNull()
+                    val pkgMatch = wRoot?.packageName?.toString() == blockedPackage
+                    if (!pkgMatch) return@firstOrNull false
+                    val b = Rect()
+                    w.getBoundsInScreen(b)
+                    b.width() in 1..(screenWidth * 0.72f).toInt() &&
+                        b.height() in 1..(screenHeight * 0.55f).toInt()
+                }
+                if (pipWindow != null) {
+                    val b = Rect()
+                    pipWindow.getBoundsInScreen(b)
+                    attemptDismissPictureInPicture(
+                        targetRoot = runCatching { pipWindow.root }.getOrNull() ?: root,
+                        targetBounds = b,
+                        allWindows = allWindows
+                    )
+                }
+                stopBackgroundYouTubePlayback(blockedPackage, sessionId, notify = false)
             }
 
             YouTubeStudyEngine.PlaybackCutAction.EVICT_CLIENT_HOME -> {
@@ -3695,13 +3791,17 @@ class FreedomAccessibilityService : AccessibilityService() {
                     val tapY = liveBounds.exactCenterY().coerceIn(8f, screenHeight - 8f)
                     dispatchTapGesture(tapX, tapY)
                 } else if (idx == 3) {
-                    // Final safety pass: ensure audio is silenced if OEM blocked gesture
+                    // Final safety pass: terminate OS MediaSession + send STOP/PAUSE so playback
+                    // can never linger even if an OEM blocked tap gestures!
+                    FreedomNotificationListenerService.terminateMediaSessionForPackage(ytPackage)
                     val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                     if (am != null) {
                         runCatching {
                             val now = SystemClock.uptimeMillis()
                             am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
                             am.dispatchMediaKeyEvent(KeyEvent(now, now + 20, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+                            am.dispatchMediaKeyEvent(KeyEvent(now + 40, now + 40, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_STOP, 0))
+                            am.dispatchMediaKeyEvent(KeyEvent(now + 40, now + 60, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_STOP, 0))
                         }
                     }
                 }
@@ -3711,7 +3811,8 @@ class FreedomAccessibilityService : AccessibilityService() {
 
     /**
      * Safety net: if a YouTube client enters Picture-in-Picture with an unapproved video,
-     * immediately dismisses/closes the PiP window so playback cannot continue in the corner.
+     * immediately terminates MediaSession and dismisses/closes the PiP window so playback
+     * cannot continue in the corner.
      */
     private fun closeYouTubePipWindow(
         pkg: String,
@@ -3727,6 +3828,13 @@ class FreedomAccessibilityService : AccessibilityService() {
             scheduleThrottledRecheck(400L)
             return
         }
+
+        BlockedPlaybackQuarantine.recordBlockedPlayback(
+            packageName = pkg,
+            reason = "Blocked YouTube PiP playback",
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+        FreedomNotificationListenerService.terminateMediaSessionForPackage(pkg)
 
         // Use the same system-safe PiP dismissal path as focus-session app blocking.
         // Do not drag across the display: that can interact with system navigation/shade UI.

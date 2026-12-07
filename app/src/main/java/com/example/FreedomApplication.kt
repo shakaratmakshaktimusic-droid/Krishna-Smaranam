@@ -52,13 +52,33 @@ class FreedomContainer(app: Application) {
         com.example.vision.TemporalVisualRiskTracker()
     val companionMemoryRepository: com.example.companion.CompanionMemoryRepository =
         com.example.companion.CompanionMemoryRepository(database.freedomDao())
+    val firebaseAiSpecialist: com.example.companion.FirebaseAiLogicSpecialist =
+        com.example.companion.FirebaseAiLogicSpecialist()
+    val preLoadContentInspector: com.example.companion.PreLoadContentInspector =
+        com.example.companion.PreLoadContentInspector(
+            semanticIntentEngine = semanticIntentEngine,
+            visualClassifier = visualClassifier
+        )
     val intelligenceCoordinator: com.example.companion.UnifiedIntelligenceCoordinator =
         com.example.companion.UnifiedIntelligenceCoordinator(
             context = app,
             fastStore = fastStore,
             memoryRepository = companionMemoryRepository,
             semanticIntentEngine = semanticIntentEngine,
-            visualClassifier = visualClassifier
+            visualClassifier = visualClassifier,
+            cloudSpecialist = firebaseAiSpecialist,
+            preLoadInspector = preLoadContentInspector
+        )
+    val companionVoiceEngine: com.example.companion.CompanionVoiceEngine =
+        com.example.companion.CompanionVoiceEngine(app, intelligenceCoordinator)
+    val companionNotificationController: com.example.companion.CompanionNotificationController =
+        com.example.companion.CompanionNotificationController(app, intelligenceCoordinator)
+    val companionBubbleOverlayManager: com.example.companion.CompanionBubbleOverlayManager =
+        com.example.companion.CompanionBubbleOverlayManager(
+            appContext = app,
+            fastStore = fastStore,
+            coordinator = intelligenceCoordinator,
+            voiceEngine = companionVoiceEngine
         )
 
     init {
@@ -82,8 +102,12 @@ class FreedomApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         FreedomMonitorService.ensureNotificationChannels(this)
+        com.example.companion.MonthlyThreatResearchSync.loadPersistedPatternsIntoEngine(this)
         container = FreedomContainer(this)
+        container.companionNotificationController.ensureChannel()
         container.intelligenceCoordinator.initializeAsync()
+        container.companionBubbleOverlayManager.syncWithPreference()
+        com.example.companion.MonthlyThreatResearchSync.scheduleMonthlyJob(this)
         appScope.launch {
             container.repository.initialize()
         }

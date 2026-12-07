@@ -419,8 +419,11 @@ class OnDeviceVisualClassifier(
 
                 for (tile in prioritized) {
                     if (globalStatic && !tile.changedOrSharpened) continue
-                    // Skip near-empty/flat white tiles with zero skin unless explicitly changed
-                    if (!tile.changedOrSharpened && tile.coverage.overallSkinRatio < 0.015f && tile.coverage.sharpnessScore < 4f) {
+                    // Skip near-empty/flat white non-accessibility tiles with zero skin unless changed.
+                    // NEVER skip Accessibility-sourced image/thumbnail bounds (they may be dark/obscured!).
+                    if (!tile.rect.fromAccessibility && !tile.changedOrSharpened &&
+                        tile.coverage.overallSkinRatio < 0.015f && tile.coverage.sharpnessScore < 4f
+                    ) {
                         continue
                     }
                     srcRect.set(tile.rect.left, tile.rect.top, tile.rect.right, tile.rect.bottom)
@@ -429,7 +432,43 @@ class OnDeviceVisualClassifier(
                     packRgbBytes224(pixels224, rgbBytes224)
                     val qOut = nsfw.infer(rgbBytes224)
                     regionsScanned++
-                    val qProb = if (qOut.size >= 2) (qOut[1].toInt() and 0xFF) / 255f else 0f
+                    var qProb = if (qOut.size >= 2) (qOut[1].toInt() and 0xFF) / 255f else 0f
+
+                    // Obscured / dim / text-overlaid thumbnail re-verification:
+                    // When a thumbnail scores in the suspicious band (0.34..0.79) OR is a blurred/dark
+                    // Accessibility thumbnail with skin >= 0.05, re-run with contrast-stretch + 72%
+                    // inner-torso zoom crop so a partially visible naked woman never slips past!
+                    val needsObscuredBoost = (qProb in 0.34f..0.79f) ||
+                        (tile.rect.fromAccessibility && tile.coverage.isBlurredPreview &&
+                            tile.coverage.overallSkinRatio >= 0.05f && qProb >= 0.24f)
+                    if (needsObscuredBoost) {
+                        // Pass A: Contrast-stretched full tile (rescues dimly lit / shadowed thumbnails)
+                        packContrastEnhancedRgbBytes224(pixels224, rgbBytes224)
+                        val enhOut = nsfw.infer(rgbBytes224)
+                        regionsScanned++
+                        val enhProb = if (enhOut.size >= 2) (enhOut[1].toInt() and 0xFF) / 255f else 0f
+                        if (enhProb > qProb) qProb = enhProb
+
+                        // Pass B: Inner 72% zoomed crop (strips text/duration/play-button edge clutter)
+                        if (qProb < 0.78f && tile.rect.width >= 64 && tile.rect.height >= 48) {
+                            val insetX = (tile.rect.width * 0.14f).toInt()
+                            val insetY = (tile.rect.height * 0.14f).toInt()
+                            srcRect.set(
+                                tile.rect.left + insetX,
+                                tile.rect.top + insetY,
+                                tile.rect.right - insetX,
+                                tile.rect.bottom - insetY
+                            )
+                            canvas224.drawBitmap(sourceBitmap, srcRect, dstRect224, bilinearPaint)
+                            bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
+                            packContrastEnhancedRgbBytes224(pixels224, rgbBytes224)
+                            val zoomOut = nsfw.infer(rgbBytes224)
+                            regionsScanned++
+                            val zoomProb = if (zoomOut.size >= 2) (zoomOut[1].toInt() and 0xFF) / 255f else 0f
+                            if (zoomProb > qProb) qProb = zoomProb
+                        }
+                    }
+
                     tileExplicitScores[tile.index] = qProb
                     if (qProb > maxCropExplicit) {
                         maxCropExplicit = qProb
@@ -439,7 +478,7 @@ class OnDeviceVisualClassifier(
                             peakTileHash = tile.dHash64
                         }
                     }
-                    if (maxCropExplicit >= 0.80f) {
+                    if (maxCropExplicit >= 0.76f) {
                         earlyExited = true
                         break
                     }
@@ -664,6 +703,134 @@ class OnDeviceVisualClassifier(
         }
     }
 
+    /**
+     * Multi-scale, contrast-aware on-device analysis of a pre-loaded standalone thumbnail or web
+     * preview image (e.g. YouTube `hqdefault.jpg`) BEFORE the user opens or plays it.
+     * Inspects full thumbnail, contrast-enhanced pass, inner 70% zoom, and left/right halves so
+     * partially visible or shadowed nudity in a thumbnail is caught accurately on-device.
+     */
+    suspend fun analyzeStandaloneThumbnailBitmap(
+        thumbnailBitmap: Bitmap,
+        strictRomanticKissingEnabled: Boolean = true
+    ): VisualFrameAnalysisResult = withContext(mlDispatcher) {
+        if (thumbnailBitmap.isRecycled || thumbnailBitmap.width < 32 || thumbnailBitmap.height < 32) {
+            return@withContext VisualFrameAnalysisResult.Unavailable("Invalid thumbnail dimensions")
+        }
+        val startMs = SystemClock.elapsedRealtime()
+        try {
+            val w = thumbnailBitmap.width
+            val h = thumbnailBitmap.height
+            val nsfw = ensureNsfwRunner()
+                ?: return@withContext VisualFrameAnalysisResult.Unavailable("Explicit model unavailable")
+
+            srcRect.set(0, 0, w, h)
+            canvas224.drawBitmap(thumbnailBitmap, srcRect, dstRect224, bilinearPaint)
+            bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
+            val fullCoverage = VisualRegionAnalyzer.analyzeBodyCoverage(pixels224, 224, 224)
+            val fullHash = AdaptiveVisualScheduler.computeDHash64(pixels224, 224, 224)
+
+            packRgbBytes224(pixels224, rgbBytes224)
+            val rawOut = nsfw.infer(rgbBytes224)
+            var explicitFull = if (rawOut.size >= 2) (rawOut[1].toInt() and 0xFF) / 255f else 0f
+
+            // Contrast-stretched full pass catches dimly lit / shadowed obscured nudity
+            packContrastEnhancedRgbBytes224(pixels224, rgbBytes224)
+            val enhOut = nsfw.infer(rgbBytes224)
+            val enhFull = if (enhOut.size >= 2) (enhOut[1].toInt() and 0xFF) / 255f else 0f
+            if (enhFull > explicitFull) explicitFull = enhFull
+
+            var maxCrop = explicitFull
+            var regions = 2
+
+            // Sub-crops: center 70% zoom + left half + right half (critical for split YouTube thumbnails)
+            if (maxCrop < 0.78f) {
+                val crops = listOf(
+                    Rect((w * 0.15f).toInt(), (h * 0.15f).toInt(), (w * 0.85f).toInt(), (h * 0.85f).toInt()),
+                    Rect(0, 0, (w * 0.62f).toInt(), h),
+                    Rect((w * 0.38f).toInt(), 0, w, h)
+                )
+                for (crop in crops) {
+                    if (crop.width() < 24 || crop.height() < 24) continue
+                    canvas224.drawBitmap(thumbnailBitmap, crop, dstRect224, bilinearPaint)
+                    bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
+                    packContrastEnhancedRgbBytes224(pixels224, rgbBytes224)
+                    val out = nsfw.infer(rgbBytes224)
+                    regions++
+                    val prob = if (out.size >= 2) (out[1].toInt() and 0xFF) / 255f else 0f
+                    if (prob > maxCrop) maxCrop = prob
+                    if (maxCrop >= 0.78f) break
+                }
+            }
+
+            var faceInteractions = BlazeFaceDecoder.FaceInteractionScores()
+            if (strictRomanticKissingEnabled && maxCrop < 0.85f) {
+                val face = ensureFaceRunner()
+                if (face != null) {
+                    srcRect.set(0, 0, w, h)
+                    canvas128.drawBitmap(thumbnailBitmap, srcRect, dstRect128, bilinearPaint)
+                    bitmap128.getPixels(pixels128, 0, 128, 0, 0, 128, 128)
+                    packNormalizedRgbFloats128(pixels128, rgbFloats128)
+                    val (reg, cls) = face.infer(rgbFloats128)
+                    faceInteractions = BlazeFaceDecoder.analyzeFaceInteractions(
+                        BlazeFaceDecoder.decodeFaces(reg, cls)
+                    )
+                }
+            }
+
+            var religiousScore = 0f
+            var femaleSwimwearScore = 0f
+            var suggestiveScore = 0f
+            var animeScore = 0f
+            var neutralScore = 0f
+            val scene = ensureSceneRunner()
+            if (scene != null) {
+                srcRect.set(0, 0, w, h)
+                canvas224.drawBitmap(thumbnailBitmap, srcRect, dstRect224, bilinearPaint)
+                bitmap224.getPixels(pixels224, 0, 224, 0, 0, 224, 224)
+                packRgbBytes224(pixels224, rgbBytes224)
+                val probs = scene.infer(rgbBytes224)
+                if (probs.size >= 1000) {
+                    religiousScore = sumAndPeakClassGroup(probs, RELIGIOUS_DEVOTIONAL_INDICES)
+                    femaleSwimwearScore = sumAndPeakClassGroup(probs, FEMALE_SWIMWEAR_LINGERIE_INDICES)
+                    suggestiveScore = max(femaleSwimwearScore, sumAndPeakClassGroup(probs, REVEALING_BEDROOM_INDICES))
+                    animeScore = sumAndPeakClassGroup(probs, ANIME_COMIC_INDICES)
+                    neutralScore = sumAndPeakClassGroup(probs, ORDINARY_NEUTRAL_INDICES)
+                }
+            }
+
+            val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+            VisualFrameAnalysisResult.Analyzed(
+                scores = VisualClassScores(
+                    explicitNudityScore = explicitFull,
+                    maxCropExplicitScore = maxCrop,
+                    kissingGeometryScore = faceInteractions.kissingGeometryScore,
+                    intimateProximityScore = faceInteractions.intimateProximityScore,
+                    suggestiveApparelScore = suggestiveScore,
+                    femaleSwimwearLingerieScore = femaleSwimwearScore,
+                    animeDomainScore = animeScore,
+                    religiousDevotionalScore = religiousScore,
+                    ordinaryNeutralScore = neutralScore,
+                    faceCount = faceInteractions.faceCount,
+                    hasLipContact = faceInteractions.hasLipContact,
+                    upperBodySkinRatio = fullCoverage.upperBodySkinRatio,
+                    lowerBodySkinRatio = fullCoverage.lowerBodySkinRatio,
+                    lowerCoveredRatio = fullCoverage.lowerCoveredRatio,
+                    sharpnessScore = fullCoverage.sharpnessScore,
+                    isBlurredPreview = fullCoverage.isBlurredPreview,
+                    regionsScanned = regions
+                ),
+                inferenceMs = elapsed,
+                preprocessMs = 1L,
+                quadrantScanPerformed = true,
+                regionsScanned = regions,
+                fullFrameHash = fullHash,
+                peakTileHash = fullHash
+            )
+        } catch (t: Throwable) {
+            VisualFrameAnalysisResult.Unavailable(t.message ?: "Pre-load thumbnail analysis error")
+        }
+    }
+
     fun recordBlockCategory(category: VisualCategory) {
         _stats.update {
             it.copy(
@@ -812,6 +979,40 @@ class OnDeviceVisualClassifier(
             outBytes[o++] = ((px ushr 16) and 0xFF).toByte()
             outBytes[o++] = ((px ushr 8) and 0xFF).toByte()
             outBytes[o++] = (px and 0xFF).toByte()
+        }
+    }
+
+    /**
+     * Sub-millisecond adaptive contrast-stretch & shadow-lift packing for dimly lit, shadowed, or
+     * partially obscured thumbnails so skin contours become clear to the INT8 classifier without
+     * distorting normal bright images.
+     */
+    private fun packContrastEnhancedRgbBytes224(pixels: IntArray, outBytes: ByteArray) {
+        var minLum = 255
+        var maxLum = 0
+        var i = 0
+        while (i < pixels.size) {
+            val px = pixels[i]
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            val lum = (r * 77 + g * 150 + b * 29) ushr 8
+            if (lum < minLum) minLum = lum
+            if (lum > maxLum) maxLum = lum
+            i += 8
+        }
+        val range = (maxLum - minLum).coerceAtLeast(24)
+        val scale = (255f / range).coerceIn(1.0f, 2.35f)
+        val darkBoost = if (maxLum < 165) 18 else 0
+        var o = 0
+        for (idx in pixels.indices) {
+            val px = pixels[idx]
+            val r = (((((px ushr 16) and 0xFF) - minLum) * scale).toInt() + darkBoost).coerceIn(0, 255)
+            val g = (((((px ushr 8) and 0xFF) - minLum) * scale).toInt() + darkBoost).coerceIn(0, 255)
+            val b = ((((px and 0xFF) - minLum) * scale).toInt() + darkBoost).coerceIn(0, 255)
+            outBytes[o++] = r.toByte()
+            outBytes[o++] = g.toByte()
+            outBytes[o++] = b.toByte()
         }
     }
 

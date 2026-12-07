@@ -199,6 +199,17 @@ fun CompanionPulseCard(
             overflow = TextOverflow.Ellipsis
         )
 
+        pulse.situationalWisdom?.let { wisdom ->
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "${wisdom.scriptureCitation} · ${wisdom.teacherFocus.displayName}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = g.devotionalGold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
         if (!pulse.autonomyPausedReason.isNullOrBlank()) {
             Spacer(Modifier.height(4.dp))
             Text(
@@ -281,7 +292,7 @@ fun CompanionPulseCard(
                     .testTag("companion_pulse_open_workspace")
             ) {
                 Text(
-                    text = "Open",
+                    text = "Talk",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = g.primaryAccent
                 )

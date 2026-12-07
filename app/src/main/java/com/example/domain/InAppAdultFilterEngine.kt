@@ -52,12 +52,45 @@ object InAppAdultFilterEngine {
         'α' to 'a', 'ο' to 'o', 'ρ' to 'p', 'κ' to 'k'
     )
     private val OBFUSCATION_SYMBOL_MAP = mapOf(
-        '@' to 'a', '!' to 'i', '|' to 'i', '€' to 'e'
+        '@' to 'a', '!' to 'i', '|' to 'i', '€' to 'e', '$' to 's'
     )
     private val LEET_MAP = mapOf(
         '0' to 'o', '1' to 'i', '3' to 'e', '4' to 'a',
         '5' to 's', '7' to 't', '8' to 'b'
     )
+    private val WILDCARD_MASK_CHARS = setOf('*', '#', '?', '•', '·', '~', '^')
+    private val RAW_TOKEN_SPLIT_REGEX = Regex("[\\s/?&=+,;()\\[\\]\"':<>]+")
+
+    // Thread-safe dynamic pattern hashes populated by Monthly Threat Research Sync
+    @Volatile
+    private var dynamicMonthlyTokenHashes: Set<Long> = emptySet()
+
+    @Volatile
+    private var dynamicMonthlyPhraseHashes: Set<Long> = emptySet()
+
+    fun registerMonthlyThreatPatterns(tokenHashes: Set<Long>, phraseHashes: Set<Long>) {
+        dynamicMonthlyTokenHashes = tokenHashes.toSet()
+        dynamicMonthlyPhraseHashes = phraseHashes.toSet()
+    }
+
+    fun getMonthlyThreatPatternCount(): Int =
+        dynamicMonthlyTokenHashes.size + dynamicMonthlyPhraseHashes.size
+
+    // Canonical explicit/nudity roots for deliberate wildcard/mask/leetspeak evasion matching
+    // (e.g. "NAK*D", "N*DE", "P*RN", "S*X", "B**BS", "N_A_K_E_D", "N4K3D", "CH*DAI").
+    private val MASKED_EXPLICIT_ROOTS: List<String> by lazy {
+        listOf(
+            "bmFrZWQ=", "bnVkZQ==", "bnVkZXM=", "bnVkaXR5", "cG9ybg==", "cG9ybm8=",
+            "cG9ybm9ncmFwaHk=", "c2V4", "c2V4eQ==", "Ym9vYnM=", "dGl0cw==", "cHVzc3k=",
+            "Y29jaw==", "ZGljaw==", "eHh4", "bnNmdw==", "aGVudGFp", "b25seWZhbnM=",
+            "bWlsZg==", "ZXJvdGlj", "ZXJvdGljYQ==", "dG9wbGVzcw==", "dW5kcmVzcw==",
+            "bGluZ2VyaWU=", "YmlraW5p", "cGFudGllcw==", "bmFuZ2k=", "bmFuZ2E=",
+            "Y2h1ZGFp", "Y2hvZG5h", "Y2h1dA==", "bHVuZA==", "Z2FhbmQ=", "cmFuZGk=",
+            "c3VoYWdyYXQ=", "Ymxvd2pvYg==", "aGFuZGpvYg==", "bWFzdHVyYmF0ZQ==",
+            "ZmFwcGluZw==", "b3JnYXNt", "ZGVzbnVkYQ==", "bmFja3Q=", "Ym9rZXA=",
+            "a2lzc2luZw==", "YnJhc3NpZXJl", "dW5jZW5zb3JlZA=="
+        ).mapNotNull { decodeBase64Utf8(it)?.let(::normalizeUnicodeForMatching) }
+    }
 
 
     // Explicit site / consumption markers that NEVER qualify for spiritual/recovery exemption
@@ -145,7 +178,11 @@ object InAppAdultFilterEngine {
                 "aG90IHNleA==", "c2V4IHZpZGVv", "c2V4IHZpZGVvcw==", "bnVkZSBnaXJs",
                 "bnVkZSBnaXJscw==", "bmFrZWQgZ2lybA==", "bmFrZWQgZ2lybHM=", "bnVkZSB2aWRlbw==",
                 "bnVkZSB2aWRlb3M=", "bmFrZWQgdmlkZW8=", "bmFrZWQgdmlkZW9z", "bnVkZSBib2R5",
-                "bmFrZWQgYm9keQ==", "ZmVtYWxlIGFuYXRvbXk=", "YWR1bHQgdmlkZW8=",
+                "bmFrZWQgYm9keQ==", "bmFrZWQgd29tYW4=", "bmFrZWQgd29tZW4=", "bnVkZSB3b21hbg==",
+                "bnVkZSB3b21lbg==", "bmFrZWQgbGFkeQ==", "bnVkZSBsYWR5", "bmFrZWQgZmVtYWxl",
+                "bnVkZSBmZW1hbGU=", "bmFrZWQgcGlj", "bmFrZWQgcGljcw==", "bmFrZWQgcGhvdG8=",
+                "bmFrZWQgcGhvdG9z", "bnVkZSBwaWM=", "bnVkZSBwaWNz", "bnVkZSBwaG90bw==",
+                "bnVkZSBwaG90b3M=", "ZmVtYWxlIGFuYXRvbXk=", "YWR1bHQgdmlkZW8=",
                 "YWR1bHQgdmlkZW9z", "YWR1bHQgY29udGVudA==", "MTggcGx1cyB2aWRlbw==",
                 "MTggcGx1cyBtb3ZpZQ==", "aG90IHJvbWFuY2Ugc2NlbmU=", "YnJhIHRyeSBvbg==",
                 "dHJhbnNwYXJlbnQgdHJ5IG9u", "c2VlIHRocm91Z2ggdHJ5IG9u", "bGluZ2VyaWUgdHJ5IG9u",
@@ -414,6 +451,10 @@ object InAppAdultFilterEngine {
         // 0. Check for explicit YouTube / browser maturity & age-restriction banners
         val hasMaturityMarker = MATURITY_MARKERS.any { normalized.contains(it) }
 
+        // 0b. Intentional wildcard/mask/leetspeak evasion detector (runs BEFORE symbol splitting and
+        //     BEFORE empty-token early return so short masked tokens like "s*x" or "n*d*e" are NEVER dropped!).
+        val maskedMatches = detectMaskedExplicitRoots(normalized)
+
         // Evaluate the script-preserving Unicode view AND (when different) the obfuscation-resistant
         // view independently, taking the stronger signal so homoglyph folding never breaks genuine
         // Cyrillic/non-Latin lexicon matches and medium tokens never double-score across views.
@@ -423,7 +464,7 @@ object InAppAdultFilterEngine {
         } else {
             UNICODE_TOKEN_SPLIT_REGEX.split(obfuscatedNormalized).filter { it.length >= 2 }
         }
-        if (originalTokens.isEmpty() && obfuscatedTokens.isEmpty() && !hasMaturityMarker) {
+        if (originalTokens.isEmpty() && obfuscatedTokens.isEmpty() && !hasMaturityMarker && maskedMatches.isEmpty()) {
             return DetectionResult(false, 0)
         }
 
@@ -432,29 +473,33 @@ object InAppAdultFilterEngine {
             var streamHard = false
             var streamPhrase = false
 
-            // 1. Single-token checks (Unicode + Hinglish + Devanagari + Global languages)
+            // 1. Single-token checks (Unicode + Hinglish + Devanagari + Global + Monthly Verified)
+            val dynamicTokens = dynamicMonthlyTokenHashes
             for (tok in stream) {
                 val h = DomainBlockMatcher.fnv1a64(tok)
                 if (h in HARD_CONSUMPTION_TOKENS) {
                     streamScore += 5
                     streamHard = true
-                } else if (h in HIGH_CONFIDENCE_TOKENS) {
+                } else if (h in HIGH_CONFIDENCE_TOKENS || h in dynamicTokens) {
                     streamScore += 4
                 } else if (h in MEDIUM_CONFIDENCE_TOKENS) {
                     streamScore += 1
                 }
             }
 
-            // 2. 2-gram and 3-gram phrase checks (explicit + suggestive clips/movies/OTT + Hinglish)
+            // 2. 2-gram and 3-gram phrase checks (explicit + suggestive clips/movies/OTT + Hinglish + Monthly)
+            val dynamicPhrases = dynamicMonthlyPhraseHashes
             for (i in 0 until stream.size - 1) {
                 val bi = "${stream[i]} ${stream[i + 1]}"
-                if (DomainBlockMatcher.fnv1a64(bi) in HIGH_CONFIDENCE_PHRASES) {
+                val biHash = DomainBlockMatcher.fnv1a64(bi)
+                if (biHash in HIGH_CONFIDENCE_PHRASES || biHash in dynamicPhrases) {
                     streamScore += 4
                     streamPhrase = true
                 }
                 if (i + 2 < stream.size) {
                     val tri = "$bi ${stream[i + 2]}"
-                    if (DomainBlockMatcher.fnv1a64(tri) in HIGH_CONFIDENCE_PHRASES) {
+                    val triHash = DomainBlockMatcher.fnv1a64(tri)
+                    if (triHash in HIGH_CONFIDENCE_PHRASES || triHash in dynamicPhrases) {
                         streamScore += 4
                         streamPhrase = true
                     }
@@ -470,8 +515,14 @@ object InAppAdultFilterEngine {
             Triple(0, false, false)
         }
 
-        var score = maxOf(origScore, obfScore) + if (hasMaturityMarker) 4 else 0
-        var hasHardConsumptionSignal = origHard || obfHard
+        // 2a. Score intentional wildcard/mask/leetspeak matches (e.g. "NAK*D", "N*DE", "P*RN",
+        //     "S*X", "B**BS", "N_A_K_E_D", "N4K3D") at +5 while preserving recovery exemption
+        //     unless the masked root itself is a hard consumption site/brand.
+        val maskedScore = if (maskedMatches.isNotEmpty()) 5 else 0
+        val maskedHasHardConsumption = maskedMatches.any { DomainBlockMatcher.fnv1a64(it) in HARD_CONSUMPTION_TOKENS }
+
+        var score = maxOf(origScore, obfScore) + maskedScore + if (hasMaturityMarker) 4 else 0
+        var hasHardConsumptionSignal = origHard || obfHard || maskedHasHardConsumption
         var hasExplicitPhrase = origPhrase || obfPhrase
 
         // 2b. Non-adjacent anatomical / full-body nudity co-occurrence (catches URLs/filenames like
@@ -596,6 +647,115 @@ object InAppAdultFilterEngine {
             match.value.substring(0, 1)
         }
         return MULTI_SPACE_REGEX.replace(text, " ").trim()
+    }
+
+    /**
+     * Detects intentionally masked/obfuscated explicit tokens BEFORE punctuation splitting.
+     * Catches:
+     *  - Wildcard/symbol masks: "NAK*D", "N*DE", "P*RN", "S*X", "B**BS", "N*K*D", "X*X", "CH*DAI"
+     *  - Intra-word separator stuffing: "n_a_k_e_d", "n.a.k.e.d", "n-a-k-e-d", "p_o_r_n"
+     *  - Mixed leetspeak / symbols: "n4k3d", "n@ked", "p0rn", "s3x", "$ex", "b00bs"
+     *  - Spaced single letters: "n a k e d", "n u d e", "p o r n", "s e x"
+     *
+     * Requires an explicit obfuscation signal inside the token so plain benign English/Sanskrit
+     * words ("maharaj", "chhaava", "narasimha", "naked eye") are NEVER false-matched.
+     */
+    internal fun detectMaskedExplicitRoots(normalized: String): List<String> {
+        if (normalized.length < 3) return emptyList()
+        val cleaned = ZERO_WIDTH_REGEX.replace(normalized, "")
+        val hits = ArrayList<String>(2)
+
+        // Check spaced single-letter sequences like "n a k e d" / "n u d e" / "p o r n" / "s e x"
+        SPACED_SINGLE_LETTERS_REGEX.findAll(cleaned).forEach { match ->
+            val collapsed = match.value.filter { it.isLetter() }
+            if (collapsed.length >= 3 && collapsed in MASKED_EXPLICIT_ROOTS) {
+                hits.add(collapsed)
+            }
+        }
+
+        val rawTokens = RAW_TOKEN_SPLIT_REGEX.split(cleaned)
+        for (rawToken in rawTokens) {
+            val token = rawToken.trim('.', '-', '_', '~', '!', ',', ';')
+            if (token.length !in 3..24) continue
+
+            val hasWildcard = token.any { it in WILDCARD_MASK_CHARS }
+            val hasIntraSep = token.indexOf('_') in 1 until token.lastIndex ||
+                token.indexOf('.') in 1 until token.lastIndex ||
+                token.indexOf('-') in 1 until token.lastIndex
+            val hasSymbolSub = token.any { it in OBFUSCATION_SYMBOL_MAP }
+            val hasLeetMix = token.any { it.isLetter() } && token.any { it in LEET_MAP }
+            val hasHomoglyph = token.any { it in HOMOGLYPH_MAP }
+            if (!hasWildcard && !hasIntraSep && !hasSymbolSub && !hasLeetMix && !hasHomoglyph) {
+                continue
+            }
+
+            // Build folded view preserving wildcard slots as '*'
+            val folded = buildString(token.length) {
+                for (ch in token) {
+                    val h = HOMOGLYPH_MAP[ch] ?: ch
+                    when {
+                        h in WILDCARD_MASK_CHARS -> append('*')
+                        h in OBFUSCATION_SYMBOL_MAP -> append(OBFUSCATION_SYMBOL_MAP[h])
+                        h in LEET_MAP -> append(LEET_MAP[h])
+                        h == '_' || h == '.' || h == '-' -> {
+                            // Keep separator awareness separately; strip for collapsed check
+                        }
+                        h.isLetter() -> append(h)
+                    }
+                }
+            }
+            if (folded.length < 3) continue
+
+            // Exact match after de-obfuscation (e.g. "n_a_k_e_d" -> "naked", "n4k3d" -> "naked", "p0rn" -> "porn")
+            if (!folded.contains('*')) {
+                val collapsedRepeats = REPEATED_LETTER_RUN_REGEX.replace(folded) { it.value.substring(0, 1) }
+                val matchedExact = MASKED_EXPLICIT_ROOTS.firstOrNull { root ->
+                    root == folded || root == collapsedRepeats
+                }
+                if (matchedExact != null) {
+                    hits.add(matchedExact)
+                    continue
+                }
+            } else {
+                // Wildcard match: each '*' matches 1..2 letters (e.g. "nak*d" -> "naked", "b**bs" -> "boobs")
+                val letterCount = folded.count { it.isLetter() }
+                if (letterCount >= 2) {
+                    val matchedWild = MASKED_EXPLICIT_ROOTS.firstOrNull { root ->
+                        matchesWildcardRoot(folded, root)
+                    }
+                    if (matchedWild != null) {
+                        hits.add(matchedWild)
+                    }
+                }
+            }
+        }
+        return hits
+    }
+
+    /**
+     * Pure-Kotlin DP wildcard matcher where each `*` matches 1..2 characters in [root]
+     * (never matching empty so `a*z` won't accidentally match short unrelated words).
+     */
+    private fun matchesWildcardRoot(pattern: String, root: String): Boolean {
+        val m = pattern.length
+        val n = root.length
+        if (n < m || n > m + pattern.count { it == '*' }) return false
+        val dp = Array(m + 1) { BooleanArray(n + 1) }
+        dp[0][0] = true
+        for (i in 1..m) {
+            val pc = pattern[i - 1]
+            for (j in 1..n) {
+                if (pc == '*') {
+                    // Match 1 char or 2 chars in root
+                    val match1 = dp[i - 1][j - 1]
+                    val match2 = j >= 2 && dp[i - 1][j - 2]
+                    dp[i][j] = match1 || match2
+                } else if (pc == root[j - 1]) {
+                    dp[i][j] = dp[i - 1][j - 1]
+                }
+            }
+        }
+        return dp[m][n]
     }
 
     internal fun normalizeUnicodeForMatching(raw: String): String {

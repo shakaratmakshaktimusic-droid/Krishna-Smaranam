@@ -23,6 +23,9 @@
     <!-- Optional overlay fallback & BAL exemption (TYPE_ACCESSIBILITY_OVERLAY is primary) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- On-demand user-initiated voice input only (requested at runtime when user taps Speak; never continuous) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- Package visibility without QUERY_ALL_PACKAGES: discover launchable apps, launcher, dialer, browsers & IMEs -->
     <queries>
         <intent>
@@ -43,6 +46,9 @@
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 
@@ -148,6 +154,23 @@
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".companion.CompanionNotificationActionReceiver"
+            android:exported="false" />
+
+        <activity
+            android:name=".companion.CompanionVoiceReplyActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:theme="@style/Theme.MyApplication" />
+
+        <service
+            android:name=".companion.MonthlyThreatResearchJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
     </application>
 

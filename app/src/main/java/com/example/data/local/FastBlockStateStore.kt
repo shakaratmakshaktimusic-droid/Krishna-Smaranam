@@ -525,6 +525,32 @@ class FastBlockStateStore(context: Context) {
         prefs.edit().putLong(KEY_COMPANION_LAST_NUDGE_MS, timestampMs.coerceAtLeast(0L)).apply()
     }
 
+    fun getReasoningBackendMode(): com.example.companion.ReasoningBackendMode =
+        com.example.companion.ReasoningBackendMode.fromId(
+            prefs.getString(
+                KEY_COMPANION_REASONING_MODE,
+                com.example.companion.ReasoningBackendMode.HYBRID_LOCAL_DECIDES.id
+            )
+        )
+
+    fun setReasoningBackendMode(mode: com.example.companion.ReasoningBackendMode) {
+        prefs.edit().putString(KEY_COMPANION_REASONING_MODE, mode.id).apply()
+    }
+
+    fun isCompanionBubbleEnabled(): Boolean =
+        prefs.getBoolean(KEY_COMPANION_BUBBLE_ENABLED, false)
+
+    fun setCompanionBubbleEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_COMPANION_BUBBLE_ENABLED, enabled).apply()
+    }
+
+    fun isCompanionVoiceSpokenEnabled(): Boolean =
+        prefs.getBoolean(KEY_COMPANION_VOICE_SPOKEN, true)
+
+    fun setCompanionVoiceSpokenEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_COMPANION_VOICE_SPOKEN, enabled).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "freedom_fast_block_state_v3"
         private const val KEY_IS_ACTIVE = "is_active"
@@ -591,5 +617,8 @@ class FastBlockStateStore(context: Context) {
         private const val KEY_COMPANION_ONLINE_RESEARCH = "companion_online_research"
         private const val KEY_COMPANION_BATTERY_THROTTLE = "companion_battery_throttle"
         private const val KEY_COMPANION_LAST_NUDGE_MS = "companion_last_nudge_ms"
+        private const val KEY_COMPANION_REASONING_MODE = "companion_reasoning_mode_v1"
+        private const val KEY_COMPANION_BUBBLE_ENABLED = "companion_bubble_enabled_v1"
+        private const val KEY_COMPANION_VOICE_SPOKEN = "companion_voice_spoken_v1"
     }
 }

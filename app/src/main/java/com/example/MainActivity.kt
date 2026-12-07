@@ -107,6 +107,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // CRITICAL: Initialize Firebase App Check BEFORE setContent or any ViewModel / Firebase AI access.
+        com.example.companion.configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -202,6 +204,26 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
                         memoriesFlow = viewModel.companionMemories,
                         researchReportFlow = viewModel.researchReport,
                         isResearchingFlow = viewModel.isResearching,
+                        turnsFlow = viewModel.companionTurns,
+                        liveCaptionFlow = viewModel.companionLiveCaption,
+                        reasoningModeFlow = viewModel.companionReasoningMode,
+                        wisdomCardFlow = viewModel.companionWisdomCard,
+                        bubbleEnabledFlow = viewModel.companionBubbleEnabled,
+                        voiceSpokenEnabledFlow = viewModel.companionVoiceSpokenEnabled,
+                        systemIntegrityFlow = viewModel.systemIntegrity,
+                        hasMicPermission = { viewModel.hasCompanionMicPermission() },
+                        onConversationActiveChanged = { viewModel.setCompanionConversationActive(it) },
+                        onSendMessage = { viewModel.sendCompanionMessage(it) },
+                        onStartVoiceListening = { onPartial, onError ->
+                            viewModel.startCompanionVoiceListening(onPartial, onError)
+                        },
+                        onStopVoiceListening = { viewModel.stopCompanionVoiceListening() },
+                        onStopSpeaking = { viewModel.stopCompanionSpeaking() },
+                        onSpeakWisdomAloud = { viewModel.speakCurrentSituationalWisdom() },
+                        onToggleVoiceSpoken = { viewModel.setCompanionVoiceSpokenEnabled(it) },
+                        onToggleBubble = { viewModel.setCompanionBubbleEnabled(it) },
+                        onSendActionableNotification = { viewModel.sendCompanionActionableNotification() },
+                        onRunMonthlySyncNow = { viewModel.triggerMonthlyThreatResearchNow() },
                         onRunResearch = { viewModel.runCompanionResearch(it) },
                         onFeedback = { helpful, kind -> viewModel.recordCompanionFeedback(helpful, kind) },
                         onApproveAction = { action ->

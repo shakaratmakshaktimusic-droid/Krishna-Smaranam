@@ -116,6 +116,23 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = emptyList()
         )
+    val companionTurns: StateFlow<List<com.example.companion.CompanionTurn>> =
+        intelligenceCoordinator.conversationTurns
+    val companionLiveCaption: StateFlow<com.example.companion.LiveCaptionState> =
+        intelligenceCoordinator.liveCaption
+    val companionReasoningMode: StateFlow<com.example.companion.ReasoningBackendMode> =
+        intelligenceCoordinator.reasoningMode
+    val companionWisdomCard: StateFlow<com.example.companion.SituationalSpiritualWisdomEngine.SituationalWisdomCard> =
+        intelligenceCoordinator.currentWisdomCard
+
+    private val _companionBubbleEnabled = MutableStateFlow(fastStore.isCompanionBubbleEnabled())
+    val companionBubbleEnabled: StateFlow<Boolean> = _companionBubbleEnabled.asStateFlow()
+
+    private val _companionVoiceSpokenEnabled = MutableStateFlow(fastStore.isCompanionVoiceSpokenEnabled())
+    val companionVoiceSpokenEnabled: StateFlow<Boolean> = _companionVoiceSpokenEnabled.asStateFlow()
+
+    private val _systemIntegrity = MutableStateFlow(intelligenceCoordinator.buildSystemIntegrityDiagnostics())
+    val systemIntegrity: StateFlow<com.example.companion.SystemIntegrityDiagnostics> = _systemIntegrity.asStateFlow()
 
     private val _researchReport = MutableStateFlow<com.example.companion.ResearchReport?>(null)
     val researchReport: StateFlow<com.example.companion.ResearchReport?> = _researchReport.asStateFlow()
@@ -1030,6 +1047,99 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshCompanionPulse(force: Boolean = false) {
         intelligenceCoordinator.refreshPulseAsync(force = force)
+        _systemIntegrity.value = intelligenceCoordinator.buildSystemIntegrityDiagnostics()
+        container.companionBubbleOverlayManager.syncWithPreference()
+    }
+
+    fun hasCompanionMicPermission(): Boolean = container.companionVoiceEngine.hasRecordAudioPermission()
+
+    fun setCompanionConversationActive(active: Boolean) {
+        intelligenceCoordinator.setConversationActive(active)
+        if (active) {
+            container.companionNotificationController.cancelActiveCompanionNotification()
+        }
+    }
+
+    fun sendCompanionMessage(text: String) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            val reply = intelligenceCoordinator.converse(cleaned)
+            container.companionVoiceEngine.speakWithCaption(
+                message = reply.text,
+                allowSpokenAudio = _companionVoiceSpokenEnabled.value
+            )
+            _systemIntegrity.value = intelligenceCoordinator.buildSystemIntegrityDiagnostics()
+        }
+    }
+
+    fun startCompanionVoiceListening(
+        onPartial: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        container.companionVoiceEngine.beginSingleTurnListening(
+            onPartialTranscript = onPartial,
+            onFinalTranscript = { transcript -> sendCompanionMessage(transcript) },
+            onFailure = onError
+        )
+    }
+
+    fun stopCompanionVoiceListening() {
+        container.companionVoiceEngine.cancelListening()
+    }
+
+    fun stopCompanionSpeaking() {
+        container.companionVoiceEngine.stopSpeaking()
+    }
+
+    fun speakCurrentSituationalWisdom() {
+        val card = companionWisdomCard.value
+        container.companionVoiceEngine.speakWithCaption(
+            message = card.spokenMessage,
+            allowSpokenAudio = _companionVoiceSpokenEnabled.value
+        )
+    }
+
+    fun setCompanionVoiceSpokenEnabled(enabled: Boolean) {
+        fastStore.setCompanionVoiceSpokenEnabled(enabled)
+        _companionVoiceSpokenEnabled.value = enabled
+        if (!enabled) {
+            container.companionVoiceEngine.stopSpeaking()
+        }
+    }
+
+    fun setCompanionBubbleEnabled(enabled: Boolean) {
+        val applied = container.companionBubbleOverlayManager.setBubbleEnabled(enabled)
+        _companionBubbleEnabled.value = enabled && container.companionBubbleOverlayManager.canShowOverlay()
+        _messages.tryEmit(
+            when {
+                !enabled -> "Floating companion bubble turned off."
+                applied -> "Floating companion bubble is now active."
+                else -> "Grant Display Over Other Apps permission to show the floating bubble."
+            }
+        )
+    }
+
+    fun sendCompanionActionableNotification() {
+        val card = companionWisdomCard.value
+        val posted = container.companionNotificationController.postReplyCaptionNotification(
+            replyText = "${card.spokenMessage} (${card.scriptureCitation})",
+            backendLabel = companionReasoningMode.value.label
+        )
+        _messages.tryEmit(
+            if (posted) "Actionable companion notification posted to your shade."
+            else "Enable notification permission in Android Settings to use Quick Shade replies."
+        )
+    }
+
+    fun triggerMonthlyThreatResearchNow() {
+        viewModelScope.launch {
+            val result = intelligenceCoordinator.runMonthlyThreatResearchNow()
+            _systemIntegrity.value = intelligenceCoordinator.buildSystemIntegrityDiagnostics()
+            _messages.tryEmit(
+                result?.summary ?: "Local evasion signatures are active and protected."
+            )
+        }
     }
 
     fun recordCompanionFeedback(helpful: Boolean, kind: com.example.companion.CompanionInterventionKind) {

@@ -1,11 +1,17 @@
 package com.example.blocker
 
 import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.FreedomApplication
 import com.example.domain.BlockDecisionEngine
+import com.example.domain.InAppAdultFilterEngine
 import com.example.domain.YouTubeClientRegistry
 import com.example.domain.YouTubeStudyEngine
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,11 +21,12 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * 1. Suppresses distracting notifications from non-allowlisted apps while a Freedom focus
  *    session is active and "Disable Notifications" is enabled.
- * 2. Privacy-preserving background media verification for all 5 supported YouTube clients
- *    (Official YouTube, Morphe, ReVanced/RVX, NewPipe, LibreTube): allows background audio &
- *    media controls ONLY for verified approved/subscribed channels, and stops unapproved,
- *    unknown, or uncertain background playback using strictly notification metadata (zero audio
- *    recording, zero microphone usage).
+ * 2. Real `MediaSessionManager` playback termination across all 5 supported YouTube clients
+ *    (Official YouTube, Morphe, ReVanced/RVX, NewPipe, LibreTube):
+ *      - Immediately terminates ANY adult/visual/semantic-blocked or quarantined playback via
+ *        `MediaController.transportControls.stop()` + `pause()` even when YouTube Study Mode is off!
+ *      - Enforces Study Mode background audio allowlisting using strictly notification metadata
+ *        (zero audio recording, zero microphone usage).
  */
 class FreedomNotificationListenerService : NotificationListenerService() {
 
@@ -56,28 +63,98 @@ class FreedomNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    /**
+     * Hard-terminates every active OS [MediaController] session owned by [targetPackage]
+     * using [MediaSessionManager.getActiveSessions], sends transport Pause/Stop actions on
+     * any active transport notifications, and removes lingering media notifications.
+     */
+    fun terminateMediaSessionsForPackageInternal(targetPackage: String): Boolean {
+        var terminatedAny = false
+        val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+        if (msm != null) {
+            val component = ComponentName(this, FreedomNotificationListenerService::class.java)
+            val controllers: List<MediaController> = runCatching {
+                msm.getActiveSessions(component)
+            }.getOrDefault(emptyList())
+            for (controller in controllers) {
+                if (controller.packageName != targetPackage) continue
+                val state = controller.playbackState?.state
+                val isActiveOrBuffering = state == null ||
+                    state == PlaybackState.STATE_PLAYING ||
+                    state == PlaybackState.STATE_BUFFERING ||
+                    state == PlaybackState.STATE_FAST_FORWARDING ||
+                    state == PlaybackState.STATE_REWINDING ||
+                    state == PlaybackState.STATE_PAUSED
+                if (isActiveOrBuffering) {
+                    runCatching { controller.transportControls.pause() }
+                    runCatching { controller.transportControls.stop() }
+                    terminatedAny = true
+                }
+            }
+        }
+
+        // Also dismiss and click Pause/Stop/Close on any active transport notification from targetPackage
+        val active = runCatching { activeNotifications }.getOrNull().orEmpty()
+        for (sbn in active) {
+            if (sbn.packageName != targetPackage) continue
+            val notification = sbn.notification ?: continue
+            if (isMediaTransportNotification(notification)) {
+                triggerTransportStopActions(notification)
+                runCatching { cancelNotification(sbn.key) }
+                terminatedAny = true
+            }
+        }
+        return terminatedAny
+    }
+
     private fun enforceYouTubeBackgroundAudioPolicy(sbn: StatusBarNotification) {
         val container = (applicationContext as? FreedomApplication)?.container ?: return
-        val contentConfig = container.fastStore.readContentProtectionConfig()
-        if (!contentConfig.youtubeStudyModeEnabled) return
-
         val pkg = sbn.packageName ?: return
         val appLabel = container.installedAppsProvider.getAppLabel(pkg)
         if (YouTubeClientRegistry.identifyClient(pkg, appLabel) == null) return
 
         val notification = sbn.notification ?: return
-        val extras = notification.extras ?: return
-        val isMediaStyle = notification.category == Notification.CATEGORY_TRANSPORT ||
-            extras.containsKey(Notification.EXTRA_MEDIA_SESSION) ||
-            (notification.actions?.any { act ->
-                val t = act.title?.toString()?.lowercase().orEmpty()
-                t.contains("pause") || t.contains("play") || t.contains("stop") || t.contains("close")
-            } == true)
-        if (!isMediaStyle) return
+        if (!isMediaTransportNotification(notification)) return
 
+        val extras = notification.extras ?: return
         val mediaTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
         val mediaSubtitle = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
             ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
+
+        // 1. ALWAYS-ON Hard Kill for Quarantined / Adult / Explicit Background Playback
+        //    (Active even when YouTube Study Mode is OFF so blocked videos NEVER leak to background audio!)
+        val nowMs = SystemClock.elapsedRealtime()
+        val inHardKillWindow = BlockedPlaybackQuarantine.isPackageInHardKillWindow(pkg, nowMs)
+        val quarantineReason = BlockedPlaybackQuarantine.findQuarantineReason(
+            packageName = pkg,
+            title = mediaTitle,
+            nowElapsedMs = nowMs
+        )
+        val adultMediaTitleFlagged = !mediaTitle.isNullOrBlank() &&
+            InAppAdultFilterEngine.evaluateActiveContent(
+                urlOrQuery = mediaTitle,
+                visibleSnippets = listOfNotNull(mediaSubtitle)
+            ).isFlagged
+
+        if (inHardKillWindow || quarantineReason != null || adultMediaTitleFlagged) {
+            if (adultMediaTitleFlagged && quarantineReason == null) {
+                BlockedPlaybackQuarantine.recordBlockedPlayback(
+                    packageName = pkg,
+                    title = mediaTitle,
+                    reason = "Explicit background playback stopped",
+                    nowElapsedMs = nowMs
+                )
+            }
+            terminateMediaSessionsForPackageInternal(pkg)
+            triggerTransportStopActions(notification)
+            runCatching { cancelNotification(sbn.key) }
+            FreedomAccessibilityService.requestStopUnapprovedYouTubeAudio(pkg)
+            return
+        }
+
+        // 2. YouTube Study Mode background audio allowlist verification
+        val contentConfig = container.fastStore.readContentProtectionConfig()
+        if (!contentConfig.youtubeStudyModeEnabled) return
 
         val approved = container.fastStore.readApprovedChannelsSnapshot()
         val hasApprovedSession = FreedomAccessibilityService.isApprovedYouTubeSessionActive(pkg)
@@ -91,15 +168,29 @@ class FreedomNotificationListenerService : NotificationListenerService() {
         )
         if (!shouldBlock) return
 
-        // Attempt clean Pause/Stop/Close via the notification's own transport action first
+        terminateMediaSessionsForPackageInternal(pkg)
+        triggerTransportStopActions(notification)
+        runCatching { cancelNotification(sbn.key) }
+        FreedomAccessibilityService.requestStopUnapprovedYouTubeAudio(pkg)
+    }
+
+    private fun isMediaTransportNotification(notification: Notification): Boolean {
+        val extras = notification.extras ?: return false
+        return notification.category == Notification.CATEGORY_TRANSPORT ||
+            extras.containsKey(Notification.EXTRA_MEDIA_SESSION) ||
+            (notification.actions?.any { act ->
+                val t = act.title?.toString()?.lowercase().orEmpty()
+                t.contains("pause") || t.contains("play") || t.contains("stop") || t.contains("close")
+            } == true)
+    }
+
+    private fun triggerTransportStopActions(notification: Notification) {
         notification.actions?.forEach { action ->
             val title = action.title?.toString()?.lowercase().orEmpty()
             if (title.contains("pause") || title.contains("stop") || title.contains("close")) {
                 runCatching { action.actionIntent?.send() }
             }
         }
-        runCatching { cancelNotification(sbn.key) }
-        FreedomAccessibilityService.requestStopUnapprovedYouTubeAudio(pkg)
     }
 
     private fun shouldSuppress(pkg: String): Boolean {
@@ -123,6 +214,14 @@ class FreedomNotificationListenerService : NotificationListenerService() {
 
         fun sweepNow() {
             instance?.sweepBlockedNotificationsIfActive()
+        }
+
+        /**
+         * Invokes real OS [MediaSessionManager] `stop()` + `pause()` on [targetPackage] whenever
+         * Notification Access is granted. Returns true if an active session or transport was stopped.
+         */
+        fun terminateMediaSessionForPackage(targetPackage: String): Boolean {
+            return instance?.terminateMediaSessionsForPackageInternal(targetPackage) == true
         }
     }
 }
