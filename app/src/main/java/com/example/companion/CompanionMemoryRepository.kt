@@ -50,14 +50,19 @@ class CompanionMemoryRepository(
         dao.getAllLearnedPreferences()
 
     suspend fun getAllHourlyBehaviorProfiles(): List<HourlyBehaviorProfileEntity> {
-        return dao.getAllHourlyBehaviorProfiles().map { profile ->
+        val profiles = dao.getAllHourlyBehaviorProfiles()
+        val sanitized = ArrayList<HourlyBehaviorProfileEntity>(profiles.size)
+        for (profile in profiles) {
             val safeCsv = sanitizeTriggerChainCsv(profile.triggerChainCountsCsv)
             if (safeCsv != profile.triggerChainCountsCsv) {
-                profile.copy(triggerChainCountsCsv = safeCsv).also { dao.upsertHourlyBehaviorProfile(it) }
+                val updated = profile.copy(triggerChainCountsCsv = safeCsv)
+                dao.upsertHourlyBehaviorProfile(updated)
+                sanitized += updated
             } else {
-                profile
+                sanitized += profile
             }
         }
+        return sanitized
     }
 
     suspend fun saveUserMemory(
