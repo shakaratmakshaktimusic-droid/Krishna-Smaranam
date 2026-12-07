@@ -1,7 +1,9 @@
 package com.example.companion
 
 import android.util.Log
+import android.content.Context
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -31,9 +33,10 @@ import kotlinx.coroutines.withTimeout
  *  - Streams tokens via `sendMessageStream` so live voice captions stay responsive.
  *  - Surfaces authentic configuration/App Check/network errors honestly without mock fallbacks.
  */
-class FirebaseAiLogicSpecialist : OptionalCloudSpecialist {
+class FirebaseAiLogicSpecialist(context: Context) : OptionalCloudSpecialist {
 
-    override val isApprovedAndEnabled: Boolean = true
+    // Firebase AI remains unavailable until a real Firebase project configuration is installed.
+    override val isApprovedAndEnabled: Boolean = FirebaseApp.getApps(context.applicationContext).isNotEmpty()
 
     @Volatile
     private var lastModelUsed: String = PRIMARY_MODEL_NAME
@@ -42,8 +45,12 @@ class FirebaseAiLogicSpecialist : OptionalCloudSpecialist {
     private var lastErrorMessage: String? = null
 
     override val statusDetail: String
-        get() = lastErrorMessage?.let { "Firebase AI Logic ($lastModelUsed · last note: $it)" }
-            ?: "Firebase AI Logic ready ($PRIMARY_MODEL_NAME + $FALLBACK_MODEL_NAME failover)"
+        get() = if (!isApprovedAndEnabled) {
+            "Disabled until Firebase project configuration is present; local reasoning remains active."
+        } else {
+            lastErrorMessage?.let { "Firebase AI Logic ($lastModelUsed · last note: $it)" }
+                ?: "Firebase AI Logic ready ($PRIMARY_MODEL_NAME + $FALLBACK_MODEL_NAME failover)"
+        }
 
     private val systemPrompt: Content by lazy {
         content {
