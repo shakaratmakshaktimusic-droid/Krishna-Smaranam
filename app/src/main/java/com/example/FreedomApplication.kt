@@ -84,7 +84,7 @@ class FreedomContainer(app: Application) {
             }
         )
     val firebaseAiSpecialist: com.example.companion.FirebaseAiLogicSpecialist =
-        com.example.companion.FirebaseAiLogicSpecialist()
+        com.example.companion.FirebaseAiLogicSpecialist(app)
     val preLoadContentInspector: com.example.companion.PreLoadContentInspector =
         com.example.companion.PreLoadContentInspector(
             semanticIntentEngine = semanticIntentEngine,
