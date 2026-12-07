@@ -21,12 +21,27 @@ class LocalVoiceController(context: Context) {
     private var recognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady = false
+    private var offlineVoiceAvailable = false
 
     init {
         textToSpeech = TextToSpeech(appContext) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
+            if (status == TextToSpeech.SUCCESS) {
+                val preferredLanguage = Locale.getDefault().language
+                val offlineVoice = textToSpeech?.voices?.firstOrNull { voice ->
+                    voice.locale.language == preferredLanguage &&
+                        !voice.features.contains(TextToSpeech.Engine.KEY_FEATURE_NETWORK_SYNTHESIS)
+                }
+                if (offlineVoice != null) {
+                    textToSpeech?.voice = offlineVoice
+                    offlineVoiceAvailable = true
+                }
+            }
+            ttsReady = status == TextToSpeech.SUCCESS && offlineVoiceAvailable
         }
     }
+
+    val isOfflineSpeechAvailable: Boolean
+        get() = ttsReady && offlineVoiceAvailable
 
     val isOnDeviceRecognitionAvailable: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -92,14 +107,15 @@ class LocalVoiceController(context: Context) {
         recognizer = null
     }
 
-    fun speak(text: String) {
-        if (!ttsReady || text.isBlank()) return
+    fun speak(text: String): Boolean {
+        if (!isOfflineSpeechAvailable || text.isBlank()) return false
         textToSpeech?.speak(
             text.take(MAX_SPOKEN_CHARS),
             TextToSpeech.QUEUE_FLUSH,
             null,
             "smaranam-${System.currentTimeMillis()}"
         )
+        return true
     }
 
     fun shutdown() {
