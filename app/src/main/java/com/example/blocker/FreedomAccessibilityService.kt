@@ -2180,6 +2180,19 @@ class FreedomAccessibilityService : AccessibilityService() {
                 } else {
                     null
                 }
+
+                // Share only the semantic verdict with the companion coordinator. The query,
+                // URL, and inferred intent remain inside the deterministic protection pipeline.
+                semanticQueryEval?.let { evaluation ->
+                    container.companionCore.onProtectionEvaluated(
+                        signal = when (evaluation.verdict) {
+                            AiVerdict.UNSAFE -> CompanionProtectionSignal.BLOCK_CONFIRMED
+                            AiVerdict.SAFE -> CompanionProtectionSignal.SAFE_CONTENT
+                            AiVerdict.UNCERTAIN -> CompanionProtectionSignal.BORDERLINE_UNCERTAIN
+                        },
+                        elapsedRealtimeMs = SystemClock.elapsedRealtime()
+                    )
+                }
                 val semanticAllowsBenignContext = semanticQueryEval != null &&
                     semanticQueryEval.verdict == AiVerdict.SAFE &&
                     (semanticQueryEval.intent == SemanticIntent.SPIRITUAL_SELF_IMPROVEMENT ||
