@@ -234,6 +234,9 @@ class FirebaseAiLogicSpecialist(context: Context) : OptionalCloudSpecialist {
         private val PHONE_REGEX = Regex("\\+?\\d[\\d\\s().-]{8,16}\\d")
         private val PACKAGE_ID_REGEX = Regex("\\b(?:com|org|net|in|io)\\.[a-z0-9_]+(?:\\.[a-z0-9_]+){1,4}\\b")
         private val PRIVATE_URL_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+        private val SENSITIVE_URL_PARAMETER_REGEX = Regex(
+            "(?i)(?:[?&]|%3[fF]|%26)(?:password|passwd|pwd|otp|one_time_password|access_token|refresh_token|token|auth|authorization|session|sessionid|api_key|apikey|secret|pin|cvv|card_number|account_number|upi_id|aadhaar|pan|ssn)=([^&#]+)"
+        )
 
         /**
          * Returns true if [raw] contains high-sensitivity secrets (OTPs, passwords/PINs,
@@ -248,7 +251,8 @@ class FirebaseAiLogicSpecialist(context: Context) : OptionalCloudSpecialist {
                 CARD_OR_ACCOUNT_REGEX.containsMatchIn(trimmed) ||
                 AADHAAR_REGEX.containsMatchIn(trimmed) ||
                 PAN_REGEX.containsMatchIn(trimmed) ||
-                API_KEY_OR_TOKEN_REGEX.containsMatchIn(trimmed)
+                API_KEY_OR_TOKEN_REGEX.containsMatchIn(trimmed) ||
+                SENSITIVE_URL_PARAMETER_REGEX.containsMatchIn(trimmed)
         }
 
         /**
