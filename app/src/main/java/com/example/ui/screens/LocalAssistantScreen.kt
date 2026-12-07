@@ -24,20 +24,26 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.assistant.LocalAssistantViewModel
+import com.example.assistant.LocalVoiceController
 
 @Composable
 fun LocalAssistantScreen(
@@ -45,7 +51,27 @@ fun LocalAssistantScreen(
 ) {
     val state by assistantViewModel.state.collectAsStateWithLifecycle()
     var input by rememberSaveable { mutableStateOf("") }
+    var voiceError by rememberSaveable { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+    val context = LocalContext.current
+    val voiceController = remember(context) { LocalVoiceController(context) }
+    val microphonePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            voiceError = null
+            voiceController.startListening(
+                onResult = { phrase -> input = phrase },
+                onFailure = { message -> voiceError = message }
+            )
+        } else {
+            voiceError = "Microphone permission was not granted."
+        }
+    }
+
+    DisposableEffect(voiceController) {
+        onDispose { voiceController.shutdown() }
+    }
 
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.text) {
         if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
@@ -139,6 +165,13 @@ fun LocalAssistantScreen(
 
         if (state.ready) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                val lastAnswer = state.messages.lastOrNull { !it.isUser }?.text.orEmpty()
+                TextButton(
+                    onClick = { voiceController.speak(lastAnswer) },
+                    enabled = lastAnswer.isNotBlank() && !state.busy
+                ) {
+                    Text("Read aloud")
+                }
                 TextButton(onClick = assistantViewModel::clearConversation, enabled = !state.busy) {
                     Text("New conversation")
                 }
@@ -203,6 +236,18 @@ fun LocalAssistantScreen(
                 )
                 Button(
                     onClick = {
+                        if (voiceController.isOnDeviceRecognitionAvailable) {
+                            microphonePermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            voiceError = "On-device speech recognition is unavailable. No online fallback will be used."
+                        }
+                    },
+                    enabled = !state.busy
+                ) {
+                    Text("Mic")
+                }
+                Button(
+                    onClick = {
                         assistantViewModel.sendMessage(input)
                         input = ""
                     },
@@ -210,6 +255,9 @@ fun LocalAssistantScreen(
                 ) {
                     Text("Send")
                 }
+            }
+            voiceError?.let { message ->
+                Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         } else {
             Spacer(Modifier.height(16.dp))
