@@ -528,8 +528,8 @@ class PreLoadContentInspector(
             return@withContext storeCacheAndEvent(
                 cacheKey,
                 PreLoadVerdict(
-                    url = normalizedUrl,
-                    overallVerdict = AiVerdict.UNSAFE,
+                    target = normalizedUrl,
+                    verdict = AiVerdict.UNSAFE,
                     reason = "Wikipedia and Wikimedia family sources are globally excluded by Smaranam policy",
                     elapsedMs = SystemClock.elapsedRealtime() - startMs,
                     cachedAtElapsedMs = SystemClock.elapsedRealtime()
