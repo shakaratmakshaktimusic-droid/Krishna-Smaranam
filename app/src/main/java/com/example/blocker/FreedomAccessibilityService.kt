@@ -189,6 +189,10 @@ class FreedomAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastApprovedYouTubeWasLive: Boolean = false
 
+    // Approval is bound to the exact verified video, never merely to the YouTube package.
+    @Volatile
+    private var lastApprovedYouTubeVideoId: String = ""
+
     @Volatile
     private var lastApprovedYouTubeTimeMs: Long = 0L
 
@@ -1707,8 +1711,18 @@ class FreedomAccessibilityService : AccessibilityService() {
                     win.bounds.height() in 120..(screenHeight * 0.72f).toInt()
                 if (win.isPip || isFloatingPopupPlayer) {
                     if (contentConfig.youtubeStudyModeEnabled) {
+                        // Inspect the PiP/floating player's own live accessibility tree. A previous
+                        // approved video in the same app is NOT approval for a newly opened video.
+                        val pipSnapshot = YouTubeAccessibilityInspector.inspect(
+                            root = root,
+                            client = ytClient,
+                            screenWidth = screenWidth,
+                            screenHeight = screenHeight
+                        )
+                        val exactApprovedVideoMatches = lastApprovedYouTubeVideoId.isNotBlank() &&
+                            pipSnapshot.activeVideoId == lastApprovedYouTubeVideoId
                         val pipLiveDisallowed = lastApprovedYouTubeWasLive && !contentConfig.youtubeAllowLiveFromApproved
-                        if (!isRecentApprovedYouTubeWatch(pkg) || pipLiveDisallowed) {
+                        if (!isRecentApprovedYouTubeWatch(pkg) || !exactApprovedVideoMatches || pipLiveDisallowed) {
                             stopBackgroundYouTubePlayback(pkg, sessionId, notify = false)
                             closeYouTubePipWindow(
                                 pkg = pkg,
@@ -1827,6 +1841,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                         lastApprovedYouTubePkg = ""
                         lastApprovedYouTubeSessionKey = ""
                         lastApprovedYouTubeWasLive = false
+                        lastApprovedYouTubeVideoId = ""
                     }
 
                     // Kick off at most ONE non-blocking IO lookup if a canonical videoId needs verification
@@ -1915,6 +1930,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                             lastApprovedYouTubePkg = pkg
                             lastApprovedYouTubeSessionKey = resolution?.sessionKey.orEmpty()
                             lastApprovedYouTubeWasLive = ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.LIVE_PLAYER
+                            lastApprovedYouTubeVideoId = ytSnapshot.activeVideoId.orEmpty()
                             lastApprovedYouTubeTimeMs = nowElapsedMs
                             if (lastUnverifiedYouTubePkg == pkg) lastUnverifiedYouTubePkg = ""
                         } else if (continuedApprovedSession) {
