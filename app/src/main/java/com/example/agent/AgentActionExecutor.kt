@@ -111,17 +111,27 @@ class AgentActionExecutor(
 
     private suspend fun executeOpenSettings(step: AgentStep): StepExecutionResult {
         val action = step.targetSettingsAction.ifBlank { Settings.ACTION_SETTINGS }
-        val opened = startSettingsIntent(action) || startSettingsIntent(Settings.ACTION_SETTINGS)
-        if (!opened) {
+        if (startSettingsIntent(action)) {
+            delay(550L)
             return StepExecutionResult(
-                status = AgentStepStatus.FAILED,
-                verificationNote = "Android could not open ${step.targetText}."
+                status = AgentStepStatus.VERIFIED_SUCCESS,
+                verificationNote = "Opened ${step.targetText}."
             )
         }
-        delay(550L)
+
+        if (action != Settings.ACTION_SETTINGS && startSettingsIntent(Settings.ACTION_SETTINGS)) {
+            delay(550L)
+            return StepExecutionResult(
+                status = AgentStepStatus.NEEDS_MANUAL_FALLBACK,
+                verificationNote = "Android opened general Settings, but did not open the specific ${step.targetText} panel.",
+                manualFallbackLabel = "Find ${step.targetText} in Settings",
+                manualFallbackAction = Settings.ACTION_SETTINGS
+            )
+        }
+
         return StepExecutionResult(
-            status = AgentStepStatus.VERIFIED_SUCCESS,
-            verificationNote = "Opened ${step.targetText}."
+            status = AgentStepStatus.FAILED,
+            verificationNote = "Android could not open ${step.targetText}."
         )
     }
 
@@ -282,23 +292,40 @@ class AgentActionExecutor(
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return StepExecutionResult(AgentStepStatus.FAILED, "AudioManager unavailable.")
         val maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val desiredIndex = if (step.booleanParam) {
-            0
-        } else {
-            ((step.numericParam.coerceIn(0, 100) / 100f) * maxMusic).toInt().coerceIn(0, maxMusic)
-        }
-        runCatching {
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, desiredIndex, 0)
+        val requestedPercent = if (step.booleanParam) 0 else step.numericParam.coerceIn(0, 100)
+        val desiredIndex = ((requestedPercent / 100f) * maxMusic).toInt().coerceIn(0, maxMusic)
+
+        val setResult = runCatching {
             if (step.booleanParam) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+            } else {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, desiredIndex, 0)
             }
         }
+        if (setResult.isFailure) {
+            return StepExecutionResult(
+                status = AgentStepStatus.FAILED,
+                verificationNote = "Android did not allow the requested media-volume change."
+            )
+        }
+
         val actual = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         val pct = ((actual.toFloat() / maxMusic.toFloat()) * 100f).toInt()
-        return StepExecutionResult(
-            status = AgentStepStatus.VERIFIED_SUCCESS,
-            verificationNote = "OS-verified media volume is now $pct% ($actual/$maxMusic)."
-        )
+        return if (actual == desiredIndex) {
+            StepExecutionResult(
+                status = AgentStepStatus.VERIFIED_SUCCESS,
+                verificationNote = "OS-verified media volume is now $pct% ($actual/$maxMusic)."
+            )
+        } else {
+            StepExecutionResult(
+                status = AgentStepStatus.NEEDS_MANUAL_FALLBACK,
+                verificationNote = "Requested media volume was $requestedPercent%, but Android reports $pct%.",
+                manualFallbackLabel = "Open Sound Settings",
+                manualFallbackAction = Settings.ACTION_SOUND_SETTINGS
+            )
+        }
     }
 
     private fun executeReadNotifications(): StepExecutionResult {
