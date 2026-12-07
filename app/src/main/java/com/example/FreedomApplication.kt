@@ -71,7 +71,9 @@ class FreedomContainer(app: Application) {
     val localConversationalEngine: LocalConversationalEngine =
         LocalConversationalEngine()
     val optionalLocalLlmBridge: OptionalLocalLlmBridge =
-        OptionalLocalLlmBridge(app)
+        OptionalLocalLlmBridge(app).apply {
+            refreshFromStoredPath(fastStore.getOptionalLocalModelPath())
+        }
     val devotionalVisualFetcher: DevotionalVisualFetcher =
         DevotionalVisualFetcher(
             context = app,
