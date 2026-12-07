@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.companion.FirebaseAiLogicSpecialist
 import com.example.companion.SafeHttpsFetcher
 import com.example.data.sync.FilterListSyncEngine
 import com.example.domain.BlockDecisionEngine
@@ -459,6 +460,7 @@ class FreedomEngineUnitTest {
     fun safeHttpsFetcher_rejectsSensitiveCredentialParametersBeforeNetwork() {
         assertTrue(SafeHttpsFetcher.containsSensitiveUrlData("https://example.com/page?otp=123456"))
         assertTrue(SafeHttpsFetcher.containsSensitiveUrlData("https://example.com/?access_token=secret"))
+        assertTrue(FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets("https://example.com/?access_token=secret"))
         assertFalse(SafeHttpsFetcher.containsSensitiveUrlData("https://example.com/page?utm_source=study"))
     }
 
