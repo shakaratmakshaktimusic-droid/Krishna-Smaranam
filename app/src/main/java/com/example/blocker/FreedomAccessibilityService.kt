@@ -1719,8 +1719,10 @@ class FreedomAccessibilityService : AccessibilityService() {
                             screenWidth = screenWidth,
                             screenHeight = screenHeight
                         )
-                        val exactApprovedVideoMatches = lastApprovedYouTubeVideoId.isNotBlank() &&
-                            pipSnapshot.activeVideoId == lastApprovedYouTubeVideoId
+                        val exactApprovedVideoMatches = YouTubeSessionApproval.matchesExactVideo(
+                            approvedVideoId = lastApprovedYouTubeVideoId,
+                            observedVideoId = pipSnapshot.activeVideoId
+                        )
                         val pipLiveDisallowed = lastApprovedYouTubeWasLive && !contentConfig.youtubeAllowLiveFromApproved
                         if (!isRecentApprovedYouTubeWatch(pkg) || !exactApprovedVideoMatches || pipLiveDisallowed) {
                             stopBackgroundYouTubePlayback(pkg, sessionId, notify = false)
@@ -1853,8 +1855,10 @@ class FreedomAccessibilityService : AccessibilityService() {
                         lastApprovedYouTubeSessionKey.isNotEmpty() &&
                         resolution?.sessionKey == lastApprovedYouTubeSessionKey
                     val withinShortHeaderlessGrace = (nowElapsedMs - lastApprovedYouTubeTimeMs) in 0L..12_000L
-                    val exactApprovedVideoMatches = lastApprovedYouTubeVideoId.isNotBlank() &&
-                        ytSnapshot.activeVideoId == lastApprovedYouTubeVideoId
+                    val exactApprovedVideoMatches = YouTubeSessionApproval.matchesExactVideo(
+                        approvedVideoId = lastApprovedYouTubeVideoId,
+                        observedVideoId = ytSnapshot.activeVideoId
+                    )
                     val sameApprovedSession = isRecentApprovedYouTubeWatch(pkg) && (
                         (hasMatchingSessionKey &&
                             (ytSnapshot.activeVideoId.isNullOrBlank() || exactApprovedVideoMatches)) ||
