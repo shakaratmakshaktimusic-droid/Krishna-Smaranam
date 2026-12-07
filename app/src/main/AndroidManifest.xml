@@ -4,6 +4,8 @@
 
     <!-- Used exclusively to download open-source categorized website filter list updates over HTTPS -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Requested only when the user explicitly taps the companion microphone. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Real-time session monitoring, block alert notifications & background process termination -->
