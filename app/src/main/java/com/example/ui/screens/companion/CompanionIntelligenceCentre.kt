@@ -192,7 +192,7 @@ fun CompanionIntelligenceCentre(
                         }
                     }
 
-                    // Optional On-Device .litertlm Model Slot (Zero APK Bloat)
+                    // Optional On-Device .litertlm Model Slot (No Model Weights Bundled)
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = g.glassSurfaceElevated,
@@ -204,7 +204,7 @@ fun CompanionIntelligenceCentre(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Optional Local .litertlm Model Slot",
+                                text = "Optional Local .litertlm Model (Imported Separately)",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = g.textPrimary
                             )
