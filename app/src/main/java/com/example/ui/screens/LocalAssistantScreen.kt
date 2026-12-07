@@ -167,7 +167,10 @@ fun LocalAssistantScreen(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 val lastAnswer = state.messages.lastOrNull { !it.isUser }?.text.orEmpty()
                 TextButton(
-                    onClick = { voiceController.speak(lastAnswer) },
+                    onClick = {
+                        voiceError = if (voiceController.speak(lastAnswer)) null
+                        else "No offline text-to-speech voice is installed. No online voice was used."
+                    },
                     enabled = lastAnswer.isNotBlank() && !state.busy
                 ) {
                     Text("Read aloud")
