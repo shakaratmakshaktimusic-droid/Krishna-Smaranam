@@ -71,6 +71,20 @@ class CompanionResearchAgent(
             )
         }
 
+        if (FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(query)) {
+            return@withContext ResearchReport(
+                query = "[Sensitive query omitted]",
+                isBlockedBySafetyPolicy = true,
+                safetyReason = "Passwords, OTPs, financial credentials, and identity details are never sent to external research sources.",
+                executiveSummary = "This request appears to contain sensitive personal information. No web, YouTube, or cloud research was performed.",
+                uncertaintyAndLimits = "Blocked locally before any network request; the sensitive query is not saved.",
+                specialistsUsed = setOf(
+                    SpecialistRole.RESEARCH_AGENT,
+                    SpecialistRole.DETERMINISTIC_PROTECTION
+                )
+            )
+        }
+
         val specialistsUsed = LinkedHashSet<SpecialistRole>().apply {
             add(SpecialistRole.RESEARCH_AGENT)
             add(SpecialistRole.LANGUAGE_SEMANTIC)
