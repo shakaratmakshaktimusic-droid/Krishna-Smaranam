@@ -394,7 +394,7 @@ object YouTubeAccessibilityInspector {
                         val textVideoId = extractCanonicalIdsFromText(text).first
                         val descVideoId = extractCanonicalIdsFromText(desc).first
                         listOfNotNull(textVideoId, descVideoId)
-                            .filter(YouTubeStudyEngine::isValidVideoId)
+                            .filter { YouTubeStudyEngine.isValidVideoId(it) }
                             .forEach(candidateVideoIds::add)
                     }
                 }
