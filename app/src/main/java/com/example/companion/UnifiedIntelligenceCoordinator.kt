@@ -699,10 +699,15 @@ class UnifiedIntelligenceCoordinator(
             )
         }
 
+        val historyText = if (FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(trimmed)) {
+            "[Sensitive content omitted]"
+        } else {
+            trimmed
+        }
         val userTurn = CompanionTurn(
             id = UUID.randomUUID().toString(),
             isUser = true,
-            text = trimmed,
+            text = historyText,
             backendLabel = "You",
             entryPoint = entryPoint
         )
