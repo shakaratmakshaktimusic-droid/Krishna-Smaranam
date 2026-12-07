@@ -87,7 +87,7 @@ class AgentActionExecutor(
                 verificationNote = "Android could not launch ${step.targetText}."
             )
         }
-        // Stage 6 Verification: confirm foreground package if Accessibility is active
+        // Stage 6 Verification: only report verified success when foreground is confirmed.
         return if (AgentAccessibilityBridge.isServiceConnected()) {
             val confirmed = AgentAccessibilityBridge.waitForForegroundPackage(pkg, timeoutMs = 2_400L)
             if (confirmed) {
@@ -97,14 +97,16 @@ class AgentActionExecutor(
                 )
             } else {
                 StepExecutionResult(
-                    status = AgentStepStatus.VERIFIED_SUCCESS,
-                    verificationNote = "Launched ${step.targetText} (foreground handoff in progress)."
+                    status = AgentStepStatus.NEEDS_MANUAL_FALLBACK,
+                    verificationNote = "Android accepted the launch request for ${step.targetText}, but the foreground app could not be verified.",
+                    manualFallbackLabel = "Check whether ${step.targetText} opened"
                 )
             }
         } else {
             StepExecutionResult(
-                status = AgentStepStatus.VERIFIED_SUCCESS,
-                verificationNote = "Launched ${step.targetText} via Android Intent."
+                status = AgentStepStatus.NEEDS_MANUAL_FALLBACK,
+                verificationNote = "Android accepted the launch request for ${step.targetText}, but foreground verification requires the Accessibility service.",
+                manualFallbackLabel = "Check whether ${step.targetText} opened"
             )
         }
     }
