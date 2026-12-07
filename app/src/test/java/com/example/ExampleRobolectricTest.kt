@@ -11,6 +11,8 @@ import com.example.data.local.BlocklistProfileEntity
 import com.example.data.local.CustomBlockedWebsiteEntity
 import com.example.data.local.FastBlockStateStore
 import com.example.data.local.FreedomDatabase
+import com.example.companion.FirebaseAiLogicSpecialist
+import com.example.companion.OptionalLocalLlmBridge
 import com.example.data.local.ScheduleEntity
 import com.example.domain.DndMode
 import com.example.domain.DomainBlockMatcher
@@ -20,6 +22,7 @@ import com.example.domain.SettingsWaitStateMachine
 import com.example.domain.ThemeMode
 import com.example.domain.WebsiteCategory
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,6 +34,37 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class ExampleRobolectricTest {
+
+    @Test
+    fun optionalLocalModelBridge_registersOnlyImportedLitertlmAndKeepsItUnloaded() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val modelDir = File(context.filesDir, "local_models").apply { mkdirs() }
+        val modelFile = File(modelDir, "unit-test-model.litertlm").apply {
+            writeBytes(ByteArray(2_048) { 7 })
+        }
+        val invalidFile = File(context.filesDir, "invalid-model.bin").apply {
+            writeBytes(ByteArray(2_048) { 3 })
+        }
+
+        val bridge = OptionalLocalLlmBridge(context)
+        val installed = bridge.refreshFromStoredPath(modelFile.absolutePath)
+        assertTrue(installed.isModelInstalled)
+        assertFalse(installed.isLoadedInRam)
+        assertEquals(modelFile.name, installed.modelFileName)
+
+        val invalid = bridge.refreshFromStoredPath(invalidFile.absolutePath)
+        assertFalse(invalid.isModelInstalled)
+
+        assertTrue(bridge.removeInstalledModel())
+        assertFalse(modelFile.exists())
+    }
+
+    @Test
+    fun firebaseAi_isUnavailableWithoutProjectConfiguration() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val specialist = FirebaseAiLogicSpecialist(context)
+        assertFalse(specialist.isApprovedAndEnabled)
+    }
 
     @Test
     fun appResources_matchSmaranamName() {
