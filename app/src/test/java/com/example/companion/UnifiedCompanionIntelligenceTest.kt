@@ -7,6 +7,10 @@ import com.example.data.local.BlockEventEntity
 import com.example.data.local.BlocklistAllowedAppEntity
 import com.example.data.local.BlocklistProfileEntity
 import com.example.data.local.CompanionMemoryEntity
+import com.example.data.local.CompanionLearnedPreferenceEntity
+import com.example.data.local.CompanionConversationTurnEntity
+import com.example.data.local.AgentTaskExecutionEntity
+import com.example.data.local.HourlyBehaviorProfileEntity
 import com.example.data.local.CustomBlockedWebsiteEntity
 import com.example.data.local.DailyBehavioralSummaryEntity
 import com.example.data.local.FilterFeedStatusEntity
@@ -500,6 +504,96 @@ class UnifiedCompanionIntelligenceTest {
         override suspend fun clearAllCompanionMemories() {
             memories.clear()
             memoriesState.value = emptyList()
+        }
+
+        private val hourlyProfiles = LinkedHashMap<String, HourlyBehaviorProfileEntity>()
+        private val hourlyProfilesState = MutableStateFlow<List<HourlyBehaviorProfileEntity>>(emptyList())
+
+        override fun observeHourlyBehaviorProfiles(): Flow<List<HourlyBehaviorProfileEntity>> =
+            hourlyProfilesState
+
+        override suspend fun getAllHourlyBehaviorProfiles(): List<HourlyBehaviorProfileEntity> =
+            hourlyProfiles.values.sortedWith(compareBy<HourlyBehaviorProfileEntity> { it.isWeekend }.thenBy { it.hourOfDay })
+
+        override suspend fun getHourlyBehaviorProfile(slotKey: String): HourlyBehaviorProfileEntity? =
+            hourlyProfiles[slotKey]
+
+        override suspend fun upsertHourlyBehaviorProfile(profile: HourlyBehaviorProfileEntity) {
+            hourlyProfiles[profile.hourSlotKey] = profile
+            hourlyProfilesState.value = getAllHourlyBehaviorProfiles()
+        }
+
+        override suspend fun clearHourlyBehaviorProfiles() {
+            hourlyProfiles.clear()
+            hourlyProfilesState.value = emptyList()
+        }
+
+        private val conversationTurns = LinkedHashMap<Long, CompanionConversationTurnEntity>()
+        private val conversationTurnsState = MutableStateFlow<List<CompanionConversationTurnEntity>>(emptyList())
+        private val agentTasks = LinkedHashMap<String, AgentTaskExecutionEntity>()
+        private val agentTasksState = MutableStateFlow<List<AgentTaskExecutionEntity>>(emptyList())
+        private val learnedPreferences = LinkedHashMap<String, CompanionLearnedPreferenceEntity>()
+        private val learnedPreferencesState = MutableStateFlow<List<CompanionLearnedPreferenceEntity>>(emptyList())
+
+        override fun observeConversationTurns(): Flow<List<CompanionConversationTurnEntity>> = conversationTurnsState
+        override suspend fun getRecentConversationTurns(): List<CompanionConversationTurnEntity> =
+            conversationTurns.values.sortedWith(compareBy<CompanionConversationTurnEntity> { it.timestampMs }.thenBy { it.id }).take(200)
+
+        override suspend fun insertConversationTurn(turn: CompanionConversationTurnEntity): Long {
+            val id = if (turn.id > 0L) turn.id else idGen.getAndIncrement()
+            conversationTurns[id] = turn.copy(id = id)
+            conversationTurnsState.value = conversationTurns.values.sortedByDescending { it.timestampMs }.take(200)
+            return id
+        }
+
+        override suspend fun clearConversationTurns() {
+            conversationTurns.clear()
+            conversationTurnsState.value = emptyList()
+        }
+
+        override suspend fun pruneExcessConversationTurns() {
+            val keep = conversationTurns.values.sortedByDescending { it.timestampMs }.take(200).map { it.id }.toSet()
+            conversationTurns.keys.retainAll(keep)
+            conversationTurnsState.value = conversationTurns.values.sortedByDescending { it.timestampMs }
+        }
+
+        override fun observeAgentTaskExecutions(): Flow<List<AgentTaskExecutionEntity>> = agentTasksState
+        override suspend fun getRecentAgentTaskExecutions(): List<AgentTaskExecutionEntity> =
+            agentTasks.values.sortedByDescending { it.updatedAtMs }.take(100)
+
+        override suspend fun upsertAgentTaskExecution(task: AgentTaskExecutionEntity) {
+            agentTasks[task.taskId] = task
+            agentTasksState.value = getRecentAgentTaskExecutions()
+        }
+
+        override suspend fun clearAgentTaskExecutions() {
+            agentTasks.clear()
+            agentTasksState.value = emptyList()
+        }
+
+        override suspend fun pruneExcessAgentTaskExecutions() {
+            val keep = agentTasks.values.sortedByDescending { it.updatedAtMs }.take(100).map { it.taskId }.toSet()
+            agentTasks.keys.retainAll(keep)
+            agentTasksState.value = getRecentAgentTaskExecutions()
+        }
+
+        override fun observeLearnedPreferences(): Flow<List<CompanionLearnedPreferenceEntity>> = learnedPreferencesState
+        override suspend fun getAllLearnedPreferences(): List<CompanionLearnedPreferenceEntity> =
+            learnedPreferences.values.sortedByDescending { it.updatedAtMs }.take(80)
+
+        override suspend fun upsertLearnedPreference(pref: CompanionLearnedPreferenceEntity) {
+            learnedPreferences[pref.prefKey] = pref
+            learnedPreferencesState.value = getAllLearnedPreferences()
+        }
+
+        override suspend fun deleteLearnedPreference(prefKey: String) {
+            learnedPreferences.remove(prefKey)
+            learnedPreferencesState.value = getAllLearnedPreferences()
+        }
+
+        override suspend fun clearLearnedPreferences() {
+            learnedPreferences.clear()
+            learnedPreferencesState.value = emptyList()
         }
 
         override suspend fun pruneOldestUnpinnedMemories(excessCount: Int) {
