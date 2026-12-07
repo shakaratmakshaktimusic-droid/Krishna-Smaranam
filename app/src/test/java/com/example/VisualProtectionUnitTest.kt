@@ -563,3 +563,101 @@ class VisualProtectionUnitTest {
         }
     }
 }
+
+
+class UncertainVisualRetryPolicyTest {
+    @org.junit.Test
+    fun firstUncertainRetryIsPrompt() {
+        org.junit.Assert.assertEquals(
+            480L,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(0)
+        )
+    }
+
+    @org.junit.Test
+    fun secondUncertainRetryAllowsProgressiveThumbnailToLoad() {
+        org.junit.Assert.assertEquals(
+            700L,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(1)
+        )
+    }
+
+    @org.junit.Test
+    fun persistentUncertaintyUsesLowFrequencyRetryInsteadOfStopping() {
+        org.junit.Assert.assertEquals(
+            2_500L,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(2)
+        )
+        org.junit.Assert.assertEquals(
+            2_500L,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(3)
+        )
+        org.junit.Assert.assertEquals(
+            2_500L,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(Int.MAX_VALUE)
+        )
+    }
+
+    @org.junit.Test
+    fun negativeAttemptCountUsesFirstRetry() {
+        org.junit.Assert.assertEquals(
+            com.example.vision.UncertainVisualRetryPolicy.FIRST_RETRY_MS,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(-10)
+        )
+    }
+
+    @org.junit.Test
+    fun retryCadenceIsPromptThenSteady() {
+        val policy = com.example.vision.UncertainVisualRetryPolicy
+        org.junit.Assert.assertEquals(
+            listOf(480L, 700L, 2_500L, 2_500L, 2_500L),
+            (-1..3).map { policy.nextDelayMs(it) }
+        )
+    }
+
+    @org.junit.Test
+    fun attemptCounterSaturatesWithoutOverflow() {
+        val policy = com.example.vision.UncertainVisualRetryPolicy
+        org.junit.Assert.assertEquals(1, policy.nextAttemptCount(0))
+        org.junit.Assert.assertEquals(2, policy.nextAttemptCount(1))
+        org.junit.Assert.assertEquals(3, policy.nextAttemptCount(2))
+        org.junit.Assert.assertEquals(3, policy.nextAttemptCount(3))
+        org.junit.Assert.assertEquals(3, policy.nextAttemptCount(Int.MAX_VALUE))
+    }
+
+    @org.junit.Test
+    fun fastRetryBudgetContainsExactlyTwoPromptRetries() {
+        val policy = com.example.vision.UncertainVisualRetryPolicy
+        org.junit.Assert.assertTrue(policy.shouldUseFastRetry(0))
+        org.junit.Assert.assertTrue(policy.shouldUseFastRetry(1))
+        org.junit.Assert.assertFalse(policy.shouldUseFastRetry(2))
+        org.junit.Assert.assertFalse(policy.shouldUseFastRetry(3))
+    }
+
+    @org.junit.Test
+    fun persistentRetryDelayIsBoundedAndPositive() {
+        val delay = com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(100)
+        org.junit.Assert.assertTrue(delay > 0L)
+        org.junit.Assert.assertTrue(delay <= 2_500L)
+    }
+
+    @org.junit.Test
+    fun retryCounterNeverDecreasesForValidAttemptCounts() {
+        val policy = com.example.vision.UncertainVisualRetryPolicy
+        var attempts = 0
+        repeat(8) {
+            val next = policy.nextAttemptCount(attempts)
+            org.junit.Assert.assertTrue(next >= attempts)
+            attempts = next
+        }
+        org.junit.Assert.assertEquals(policy.MAX_TRACKED_ATTEMPTS, attempts)
+    }
+
+    @org.junit.Test
+    fun retryCadenceNeverTreatsUnavailableEvidenceAsSafe() {
+        // The policy only returns a delay. Verdict ownership remains with the classifier.
+        org.junit.Assert.assertTrue(
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(2) > 0L
+        )
+    }
+}

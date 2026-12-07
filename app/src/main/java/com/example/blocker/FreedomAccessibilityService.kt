@@ -49,6 +49,7 @@ import com.example.vision.toAiVerdict
 import com.example.vision.MediaProjectionBurstService
 import com.example.vision.MultimodalCaptionAndContextFusion
 import com.example.vision.TemporalVisualRiskTracker
+import com.example.vision.UncertainVisualRetryPolicy
 import com.example.vision.VisualAnalysisContext
 import com.example.vision.VisualCategory
 import com.example.vision.VisualDecision
@@ -3518,12 +3519,24 @@ class FreedomAccessibilityService : AccessibilityService() {
                 if (result is VisualFrameAnalysisResult.SkippedStatic) {
                     // Static frame whose previous verdict was NOT confirmed SAFE -> force up to 2
                     // fresh scans (never fails open / never cached SAFE, and never spins infinitely!).
-                    if (uncertainStaticRecheckCount < 2) {
-                        uncertainStaticRecheckCount++
+                    if (UncertainVisualRetryPolicy.shouldUseFastRetry(uncertainStaticRecheckCount)) {
+                        uncertainStaticRecheckCount = UncertainVisualRetryPolicy.nextAttemptCount(uncertainStaticRecheckCount)
                         tabRevalidationState.onForegroundTransition(pkg, forceVisualBypass = true)
                         container.visualClassifier.invalidateFrameCache(pkg)
                         mainHandler.removeCallbacks(visualRecheckRunnable)
-                        mainHandler.postDelayed(visualRecheckRunnable, delayMs.coerceAtMost(480L))
+                        mainHandler.postDelayed(
+                            visualRecheckRunnable,
+                            UncertainVisualRetryPolicy.nextDelayMs(uncertainStaticRecheckCount)
+                        )
+                    } else if (analysisContext.isImageSearchOrPreview && activeVisualForegroundPkg == pkg) {
+                        // Keep unverified previews under periodic reinspection. Two fast retries
+                        // are followed by a low-frequency retry; UNCERTAIN is never cached as SAFE.
+                        uncertainStaticRecheckCount = UncertainVisualRetryPolicy.nextAttemptCount(uncertainStaticRecheckCount)
+                        mainHandler.removeCallbacks(visualRecheckRunnable)
+                        mainHandler.postDelayed(
+                            visualRecheckRunnable,
+                            UncertainVisualRetryPolicy.nextDelayMs(uncertainStaticRecheckCount)
+                        )
                     } else if (isVideoLikely && activeVisualForegroundPkg == pkg) {
                         val nextVideoDelayMs = AdaptiveVisualScheduler.requiredIntervalMs(
                             isBurstEscalated = false,
@@ -3544,7 +3557,19 @@ class FreedomAccessibilityService : AccessibilityService() {
                     if (uncertainStaticRecheckCount < 2) {
                         uncertainStaticRecheckCount++
                         mainHandler.removeCallbacks(visualRecheckRunnable)
-                        mainHandler.postDelayed(visualRecheckRunnable, delayMs.coerceAtMost(700L))
+                        mainHandler.postDelayed(
+                            visualRecheckRunnable,
+                            UncertainVisualRetryPolicy.nextDelayMs(uncertainStaticRecheckCount)
+                        )
+                    } else {
+                        // Do not permanently abandon an image preview whose pixels could not be
+                        // inspected. Back off to a 2.5s cadence until content changes or is verified.
+                        uncertainStaticRecheckCount = 3
+                        mainHandler.removeCallbacks(visualRecheckRunnable)
+                        mainHandler.postDelayed(
+                            visualRecheckRunnable,
+                            UncertainVisualRetryPolicy.nextDelayMs(uncertainStaticRecheckCount)
+                        )
                     }
                 } else if (isVideoLikely && activeVisualForegroundPkg == pkg) {
                     val nextVideoDelayMs = AdaptiveVisualScheduler.requiredIntervalMs(
