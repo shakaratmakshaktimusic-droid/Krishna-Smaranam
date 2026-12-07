@@ -81,4 +81,10 @@ Test on real Android devices and supported apps:
 
 ## Current implementation note
 
-The existing enforcement code already coalesces some follow-up scans, but its shared throttled recheck helper removed and re-posted the pending callback on every retry. Under a continuous stream of retries this can postpone the scan indefinitely. The experimental branch now replaces that behaviour with a non-resetting gate and a unit test. This is a targeted reliability fix, not yet proof that every YouTube/PiP/browser bypass is resolved.
+The experimental branch now:
+- Uses non-resetting gates for throttled enforcement, content-transition, and eviction rechecks so rapid attempts cannot starve verification.
+- Extracts canonical public video IDs exposed by visible YouTube candidate cards and best-effort prefetches channel metadata for a small bounded set when the user has configured a YouTube Data API key. Metadata is stored in the existing local cache; unresolved channels remain unapproved.
+- Pre-scans up to nine visible YouTube thumbnail/image regions on feed, search-result, and playlist surfaces with the existing on-device visual classifier.
+- Continues using the existing Google/browser visible-image-region scan and local semantic checks.
+
+This is an incremental preflight improvement, not proof that every target app exposes enough metadata for pre-activation blocking. Android AccessibilityService does not provide a universal, guaranteed way to intercept every third-party app's tap before that app acts. For candidates that load too quickly or expose no stable identifiers, the system must use immediate, bounded post-transition verification without failing open. Physical-device tests on YouTube, Google, Chrome and Vivo PiP/freeform windows remain essential.
