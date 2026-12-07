@@ -35,8 +35,12 @@ import kotlinx.coroutines.withTimeout
  */
 class FirebaseAiLogicSpecialist(context: Context) : OptionalCloudSpecialist {
 
-    // Firebase AI remains unavailable until a real Firebase project configuration is installed.
-    override val isApprovedAndEnabled: Boolean = FirebaseApp.getApps(context.applicationContext).isNotEmpty()
+    private val appContext = context.applicationContext
+
+    // Check at request time so a project initialized by App Check is recognized, but never assume
+    // Firebase is available when the project configuration is absent.
+    override val isApprovedAndEnabled: Boolean
+        get() = runCatching { FirebaseApp.getApps(appContext).isNotEmpty() }.getOrDefault(false)
 
     @Volatile
     private var lastModelUsed: String = PRIMARY_MODEL_NAME
