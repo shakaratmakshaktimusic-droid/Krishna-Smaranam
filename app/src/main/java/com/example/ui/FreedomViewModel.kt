@@ -587,8 +587,8 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             devotionalVisualsOnlineEnabled = cfg.devotionalVisualsOnlineEnabled,
             outboundTelemetry = cfg.outboundTelemetry,
             accessibilityReady = perms.accessibilityServiceConnected,
-            notificationAccessReady = perms.notificationListenerEnabled,
-            dndAccessReady = perms.dndPolicyAccessGranted,
+            notificationAccessReady = perms.notificationListenerGranted,
+            dndAccessReady = perms.dndPolicyGranted,
             micPermissionReady = container.companionVoiceEngine.hasRecordAudioPermission(),
             statusBanner = cfg.statusBanner
         )
