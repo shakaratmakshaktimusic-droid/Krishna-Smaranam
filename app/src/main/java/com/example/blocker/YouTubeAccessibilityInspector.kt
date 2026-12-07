@@ -223,6 +223,10 @@ object YouTubeAccessibilityInspector {
         queue.add(root to 0)
         var visited = 0
         val bounds = Rect()
+        val rootBounds = Rect()
+        root.getBoundsInScreen(rootBounds)
+        val isCompactPlayerWindow = rootBounds.width() in 1..(screenWidth * 0.92f).toInt() ||
+            rootBounds.height() in 1..(screenHeight * 0.84f).toInt()
 
         val watchHeaderMaxY = (screenHeight * 0.72f).toInt()
         val miniPlayerMinY = (screenHeight * 0.58f).toInt()
@@ -582,7 +586,9 @@ object YouTubeAccessibilityInspector {
                 val candidateCid = cidFromText ?: cidFromDesc
                 if (candidateVid != null || candidateCid != null) {
                     node.getBoundsInScreen(bounds)
-                    if (bounds.top < watchHeaderMaxY || hasShortsContainer || hasWatchPlayer) {
+                    if (bounds.top < watchHeaderMaxY || hasShortsContainer || hasWatchPlayer ||
+                        hasMiniPlayer || isCompactPlayerWindow
+                    ) {
                         if (activeVideoId == null && candidateVid != null) activeVideoId = candidateVid
                         if (activeChannelId == null && candidateCid != null) activeChannelId = candidateCid
                     }
