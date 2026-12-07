@@ -481,6 +481,80 @@ class UnifiedCompanionIntelligenceTest {
         assertTrue(repo.getAllMemories().isEmpty())
     }
 
+    @Test
+    fun behavioralRhythmLearner_buildsBoundedLocalUsageFocusAndRiskSnapshot() {
+        val profiles = listOf(
+            HourlyBehaviorProfileEntity(
+                hourSlotKey = "WD_08",
+                isWeekend = false,
+                hourOfDay = 8,
+                activeUsageMinutes = 110,
+                focusMinutes = 75,
+                triggerChainCountsCsv = "FOCUS_SESSION=2"
+            ),
+            HourlyBehaviorProfileEntity(
+                hourSlotKey = "WE_09",
+                isWeekend = true,
+                hourOfDay = 9,
+                activeUsageMinutes = 90,
+                focusMinutes = 60
+            ),
+            HourlyBehaviorProfileEntity(
+                hourSlotKey = "WD_21",
+                isWeekend = false,
+                hourOfDay = 21,
+                activeUsageMinutes = 80,
+                preLoadBlocks = 2,
+                distractionPauses = 1,
+                rapidScrollBursts = 1,
+                triggerChainCountsCsv = "GOOGLE_SEARCH_PRELOAD=3"
+            ),
+            HourlyBehaviorProfileEntity(
+                hourSlotKey = "WE_21",
+                isWeekend = true,
+                hourOfDay = 21,
+                activeUsageMinutes = 40,
+                preLoadBlocks = 1,
+                attachmentAlerts = 1,
+                triggerChainCountsCsv = "GOOGLE_SEARCH_PRELOAD=2"
+            )
+        )
+
+        val snapshot = BehavioralRhythmLearner.calculateSnapshot(
+            profiles = profiles,
+            currentHour = 21,
+            continuousNonStudyMinutes = 0,
+            attachmentThresholdMinutes = 25,
+            learningEnabled = true
+        )
+
+        assertEquals(AdaptiveVigilancePosture.HEIGHTENED_VIGILANCE, snapshot.posture)
+        assertTrue(8 in snapshot.peakFocusHours)
+        assertTrue(9 in snapshot.peakFocusHours)
+        assertTrue(21 in snapshot.highRiskHours)
+        assertEquals("GOOGLE_SEARCH_PRELOAD" to 5, snapshot.topTriggerChains.first())
+
+        val attachmentSnapshot = BehavioralRhythmLearner.calculateSnapshot(
+            profiles = profiles,
+            currentHour = 9,
+            continuousNonStudyMinutes = 30,
+            attachmentThresholdMinutes = 25,
+            learningEnabled = true
+        )
+        assertEquals(AdaptiveVigilancePosture.ATTACHMENT_ALERT, attachmentSnapshot.posture)
+
+        val disabledSnapshot = BehavioralRhythmLearner.calculateSnapshot(
+            profiles = profiles,
+            currentHour = 21,
+            continuousNonStudyMinutes = 60,
+            attachmentThresholdMinutes = 25,
+            learningEnabled = false
+        )
+        assertFalse(disabledSnapshot.learningEnabled)
+        assertEquals(AdaptiveVigilancePosture.CALM, disabledSnapshot.posture)
+        assertTrue(disabledSnapshot.highRiskHours.isEmpty())
+    }
+
     /**
      * Minimal in-memory [FreedomDao] implementing the Companion Memory & Behavioral Summary methods
      * for fast, deterministic pure-JVM unit tests.
