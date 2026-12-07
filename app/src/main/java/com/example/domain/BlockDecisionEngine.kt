@@ -317,8 +317,17 @@ object BlockDecisionEngine {
             }
         }
 
-        // 4. Highest-Precedence Website Allowlist check (before Full Browsing Block & Categories!)
+        // Global encyclopedia exclusion is evaluated BEFORE user allowlists and all other exemptions.
         val hasExtractedHost = !window.extractedHost.isNullOrBlank()
+        if (hasExtractedHost && DomainBlockMatcher.isBannedReferenceHost(window.extractedHost)) {
+            return Decision.BlockWebsite(
+                packageName = pkg,
+                categoryTitle = "Restricted Reference Source",
+                isMultiWindowOrPip = window.isMultiWindowOrPip
+            )
+        }
+
+        // 4. Highest-Precedence Website Allowlist check (before Full Browsing Block & Categories!)
         val isExplicitlyAllowedWebsite = hasExtractedHost &&
             DomainBlockMatcher.isAllowedByWebsiteAllowlist(
                 candidateHost = window.extractedHost,
