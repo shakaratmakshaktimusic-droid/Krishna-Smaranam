@@ -9,7 +9,6 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
 import java.util.Locale
 
@@ -35,18 +34,18 @@ class LocalVoiceController(context: Context) {
 
     fun startListening(
         onResult: (String) -> Unit,
-        onError: (String) -> Unit
+        onFailure: (String) -> Unit
     ): Boolean {
         if (ContextCompat.checkSelfPermission(
                 appContext,
                 Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            onError("Microphone permission is required.")
+            onFailure("Microphone permission is required.")
             return false
         }
         if (!isOnDeviceRecognitionAvailable) {
-            onError("On-device speech recognition is unavailable on this phone. No online fallback was used.")
+            onFailure("On-device speech recognition is unavailable on this phone. No online fallback was used.")
             return false
         }
 
@@ -62,7 +61,7 @@ class LocalVoiceController(context: Context) {
                 override fun onPartialResults(partialResults: android.os.Bundle?) = Unit
 
                 override fun onError(error: Int) {
-                    onError("Speech recognition stopped (code $error).")
+                    onFailure("Speech recognition stopped (code $error).")
                 }
 
                 override fun onResults(results: android.os.Bundle?) {
@@ -71,7 +70,7 @@ class LocalVoiceController(context: Context) {
                         ?.firstOrNull()
                         .orEmpty()
                     if (phrase.isNotBlank()) onResult(phrase)
-                    else onError("I couldn't hear a clear phrase. Please try again.")
+                    else onFailure("I couldn't hear a clear phrase. Please try again.")
                 }
             })
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
