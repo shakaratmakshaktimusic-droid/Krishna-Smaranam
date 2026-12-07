@@ -50,6 +50,17 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
+      - name: Build installable debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Upload debug APK for device testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: smaranam-local-assistant-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
       # GitHub Secrets are unavailable to forked pull requests. PRs run tests only.
       # Pushes to main and manual builds must use the permanent release key.
       - name: Validate and restore permanent release signing key
