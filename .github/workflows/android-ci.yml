@@ -50,7 +50,21 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
-      # GitHub Secrets are unavailable to forked pull requests. PRs run tests only.
+      - name: Build installable debug APK
+        id: debug_apk
+        if: always()
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Upload debug APK for device testing
+        if: always() && steps.debug_apk.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: smaranam-local-assistant-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      # GitHub Secrets are unavailable to forked pull requests. PRs run tests and the debug APK build.
       # Pushes to main and manual builds must use the permanent release key.
       - name: Validate and restore permanent release signing key
         if: github.event_name != 'pull_request'

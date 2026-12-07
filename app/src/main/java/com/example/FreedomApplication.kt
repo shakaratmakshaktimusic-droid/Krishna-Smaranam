@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import android.content.ComponentCallbacks2
 import com.example.blocker.FreedomMonitorService
+import com.example.assistant.CompanionCore
 import com.example.blocker.PermissionStatusChecker
 import com.example.blocker.SessionAlarmScheduler
 import com.example.data.local.FastBlockStateStore
@@ -17,6 +18,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class FreedomContainer(app: Application) {
+    // Shared in-process coordinator for privacy-safe signals from all Smaranam capabilities.
+    val companionCore: CompanionCore = CompanionCore()
+    val companionActivityClassifier: com.example.assistant.CompanionActivityClassifier =
+        com.example.assistant.CompanionActivityClassifier()
     val database: FreedomDatabase = FreedomDatabase.getInstance(app)
     val fastStore: FastBlockStateStore = FastBlockStateStore(app)
     val domainIndex: CompactDomainIndex = CompactDomainIndex()

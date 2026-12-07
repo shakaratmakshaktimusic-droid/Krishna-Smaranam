@@ -40,6 +40,7 @@ object YouTubeAccessibilityInspector {
         val activeSearchQuery: String? = null,
         val allVisibleSnippets: List<String> = emptyList(),
         val visibleCardSnippets: List<String> = emptyList(),
+        val candidateVideoIds: List<String> = emptyList(),
         val isSubscribedToActiveChannel: Boolean = false,
         val isSubscriptionsListScreen: Boolean = false,
         val subscriptionListCandidates: List<YouTubeSubscriptionSyncEngine.SubscriptionCaptureCandidate> = emptyList()
@@ -216,11 +217,16 @@ object YouTubeAccessibilityInspector {
         val seenSubscriptionKeys = HashSet<String>(32)
         val snippets = ArrayList<String>(84)
         val visibleCardSnippets = ArrayList<String>(32)
+        val candidateVideoIds = LinkedHashSet<String>(12)
 
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         queue.add(root to 0)
         var visited = 0
         val bounds = Rect()
+        val rootBounds = Rect()
+        root.getBoundsInScreen(rootBounds)
+        val isCompactPlayerWindow = rootBounds.width() in 1..(screenWidth * 0.92f).toInt() ||
+            rootBounds.height() in 1..(screenHeight * 0.84f).toInt()
 
         val watchHeaderMaxY = (screenHeight * 0.72f).toInt()
         val miniPlayerMinY = (screenHeight * 0.58f).toInt()
@@ -387,6 +393,13 @@ object YouTubeAccessibilityInspector {
                         ) {
                             visibleCardSnippets.add(desc)
                         }
+                        // Extract only canonical public video IDs exposed by the card's own
+                        // accessible text/description. Never infer IDs from titles or handles.
+                        val textVideoId = extractCanonicalIdsFromText(text).first
+                        val descVideoId = extractCanonicalIdsFromText(desc).first
+                        listOfNotNull(textVideoId, descVideoId)
+                            .filter { YouTubeStudyEngine.isValidVideoId(it) }
+                            .forEach(candidateVideoIds::add)
                     }
                 }
             }
@@ -573,7 +586,9 @@ object YouTubeAccessibilityInspector {
                 val candidateCid = cidFromText ?: cidFromDesc
                 if (candidateVid != null || candidateCid != null) {
                     node.getBoundsInScreen(bounds)
-                    if (bounds.top < watchHeaderMaxY || hasShortsContainer || hasWatchPlayer) {
+                    if (bounds.top < watchHeaderMaxY || hasShortsContainer || hasWatchPlayer ||
+                        hasMiniPlayer || isCompactPlayerWindow
+                    ) {
                         if (activeVideoId == null && candidateVid != null) activeVideoId = candidateVid
                         if (activeChannelId == null && candidateCid != null) activeChannelId = candidateCid
                     }
@@ -812,6 +827,7 @@ object YouTubeAccessibilityInspector {
             activeSearchQuery = resolvedSearchQuery,
             allVisibleSnippets = dedupedSnippets,
             visibleCardSnippets = dedupedCards,
+            candidateVideoIds = candidateVideoIds.take(12),
             isSubscribedToActiveChannel = isSubscribedToActiveChannel,
             isSubscriptionsListScreen = isSubscriptionsListScreen,
             subscriptionListCandidates = if (isSubscriptionsListScreen || (collectSubscriptionRows && hasSubscriptionsSelectedTab)) {

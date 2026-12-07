@@ -28,6 +28,9 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.example.FreedomApplication
+import com.example.assistant.CompanionProtectionSignal
+import com.example.assistant.CompanionIntervention
+import com.example.assistant.CompanionNudgeNotifier
 import com.example.domain.BlockDecisionEngine
 import com.example.domain.ContentProtectionConfig
 import com.example.domain.DomainBlockMatcher
@@ -93,6 +96,18 @@ class FreedomAccessibilityService : AccessibilityService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var overlayManager: FreedomOverlayManager
+
+    // Re-evaluate elapsed activity time even when the foreground app does not change.
+    private val companionEvaluationRunnable = object : Runnable {
+        override fun run() {
+            val appContainer = (applicationContext as? FreedomApplication)?.container
+            val decision = appContainer?.companionCore?.evaluate(SystemClock.elapsedRealtime())
+            if (decision != null && decision.intervention != CompanionIntervention.NONE) {
+                CompanionNudgeNotifier.show(this@FreedomAccessibilityService, decision)
+            }
+            mainHandler.postDelayed(this, COMPANION_EVALUATION_INTERVAL_MS)
+        }
+    }
 
     // Per-target throttling prevents one busy package from suppressing enforcement for another.
     private val lastEnforcementTimesMs = ConcurrentHashMap<String, Long>()
@@ -174,6 +189,10 @@ class FreedomAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastApprovedYouTubeWasLive: Boolean = false
 
+    // Approval is bound to the exact verified video, never merely to the YouTube package.
+    @Volatile
+    private var lastApprovedYouTubeVideoId: String = ""
+
     @Volatile
     private var lastApprovedYouTubeTimeMs: Long = 0L
 
@@ -210,6 +229,55 @@ class FreedomAccessibilityService : AccessibilityService() {
 
     private val ytVerificationTracker = YouTubeChannelVerificationTracker()
 
+    // RAM-only cooldown for public YouTube video-ID metadata prefetches from visible candidate cards.
+    private val recentCandidateVideoPrefetch = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Prefetches only canonical public video IDs already exposed by visible YouTube cards.
+     * Results are written to the existing local verified-video cache so a later tap can use
+     * metadata already resolved in the background. No title, search query, URL, screenshot,
+     * accessibility tree, or personal browsing history is sent to a remote service.
+     */
+    private fun prefetchVisibleYouTubeCandidates(videoIds: List<String>) {
+        val container = (applicationContext as? FreedomApplication)?.container ?: return
+        if (container.fastStore.readContentProtectionConfig().youtubeDataApiKey.isBlank()) return
+
+        val now = SystemClock.elapsedRealtime()
+        val candidates = videoIds.asSequence()
+            .filter { YouTubeStudyEngine.isValidVideoId(it) }
+            .distinct()
+            .take(4)
+            .filter { videoId ->
+                val previous = recentCandidateVideoPrefetch[videoId]
+                if (previous != null && now - previous < CANDIDATE_PREFETCH_COOLDOWN_MS) {
+                    false
+                } else {
+                    recentCandidateVideoPrefetch[videoId] = now
+                    true
+                }
+            }
+            .toList()
+
+        if (candidates.isEmpty()) return
+        if (recentCandidateVideoPrefetch.size > 128) {
+            val cutoff = now - CANDIDATE_PREFETCH_CACHE_TTL_MS
+            recentCandidateVideoPrefetch.entries.removeAll { it.value < cutoff }
+        }
+
+        serviceScope.launch(Dispatchers.IO) {
+            for (videoId in candidates) {
+                try {
+                    withTimeoutOrNull(CANDIDATE_PREFETCH_TIMEOUT_MS) {
+                        container.repository.verifyAndCacheDirectVideoChannel(videoId)
+                    }
+                } catch (_: Exception) {
+                    // A failed prefetch is never treated as approval. The active playback path
+                    // performs its normal verification and conservative decision on demand.
+                }
+            }
+        }
+    }
+
     @Volatile
     private var persistentFloatingShieldActive: Boolean = false
 
@@ -229,7 +297,11 @@ class FreedomAccessibilityService : AccessibilityService() {
     // Coalesced single-shot follow-up recheck used whenever a short anti-double-action debounce
     // suppresses a duplicate Back/Home press so NO repeated attempt (#1..#50+) across Apps,
     // Websites, Searches, Images, Videos, or YouTube can EVER be silently dropped!
+    private val throttledRecheckGate = ProtectionRecheckGate()
     private val throttledEnforcementRecheckRunnable = Runnable {
+        // Release the gate BEFORE scanning. A retry arriving during the scan can then
+        // request one trailing pass instead of being lost.
+        throttledRecheckGate.beginRun()
         recheckActiveWindowsNow()
     }
 
@@ -244,8 +316,14 @@ class FreedomAccessibilityService : AccessibilityService() {
     private var lastAudioFocusPauseMs: Long = 0L
 
     private fun scheduleThrottledRecheck(delayMs: Long) {
-        mainHandler.removeCallbacks(throttledEnforcementRecheckRunnable)
-        mainHandler.postDelayed(throttledEnforcementRecheckRunnable, delayMs.coerceIn(220L, 650L))
+        // Do not remove/reschedule an already pending scan: a continuous stream of retries
+        // would otherwise keep pushing the deadline forward and starve protection forever.
+        if (throttledRecheckGate.request()) {
+            mainHandler.postDelayed(
+                throttledEnforcementRecheckRunnable,
+                delayMs.coerceIn(220L, 650L)
+            )
+        }
     }
 
     private fun showThrottledBlockedAlert(pkg: String, message: String) {
@@ -334,16 +412,33 @@ class FreedomAccessibilityService : AccessibilityService() {
         recheckActiveWindowsNow()
     }
 
+    private val trailingContentRecheckGate = ProtectionRecheckGate()
     private val trailingContentRecheckRunnable = Runnable {
+        trailingContentRecheckGate.beginRun()
         recheckActiveWindowsNow()
+    }
+
+    private fun scheduleTrailingContentRecheck(delayMs: Long) {
+        // Schedule on the leading edge: rapid clicks/content events must not starve the scan.
+        if (trailingContentRecheckGate.request()) {
+            mainHandler.postDelayed(trailingContentRecheckRunnable, delayMs.coerceIn(100L, 700L))
+        }
     }
 
     private val screenshotRetryRunnable = Runnable {
         recheckActiveWindowsNow()
     }
 
+    private val evictionRecheckGate = ProtectionRecheckGate()
     private val evictionFollowUpRecheckRunnable = Runnable {
+        evictionRecheckGate.beginRun()
         recheckActiveWindowsNow()
+    }
+
+    private fun scheduleEvictionFollowUpRecheck(delayMs: Long) {
+        if (evictionRecheckGate.request()) {
+            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, delayMs.coerceIn(220L, 650L))
+        }
     }
 
     private val visualIdleUnloadRunnable = Runnable {
@@ -385,8 +480,10 @@ class FreedomAccessibilityService : AccessibilityService() {
                     mainHandler.removeCallbacks(visualRecheckRunnable)
                     mainHandler.removeCallbacks(delayedImageRecheckRunnable)
                     mainHandler.removeCallbacks(trailingContentRecheckRunnable)
+                    trailingContentRecheckGate.cancel()
                     mainHandler.removeCallbacks(screenshotRetryRunnable)
                     mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
+                    evictionRecheckGate.cancel()
                     mainHandler.removeCallbacks(visualIdleUnloadRunnable)
                     if (::overlayManager.isInitialized) {
                         overlayManager.dismissTransientInspectionVeil()
@@ -414,8 +511,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                         lastVisualContentKey = ""
                         delayedImageRecheckPendingKey = ""
                         container.visualClassifier.invalidateFrameCache()
-                        mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-                        mainHandler.postDelayed(trailingContentRecheckRunnable, 180L)
+                        scheduleTrailingContentRecheck(180L)
                     }
                     val transitionDue = nextWall > 0L && nowWall >= nextWall
                     val activeJustExpired = snapshot.isActive && !snapshot.isStillActive(nowWall, nowElapsed)
@@ -504,6 +600,8 @@ class FreedomAccessibilityService : AccessibilityService() {
         // Immediately reconcile schedules & arm transition timer even if OS restarted
         // the AccessibilityService in the background without opening Smaranam.
         requestScheduleReconciliation(force = true)
+        mainHandler.removeCallbacks(companionEvaluationRunnable)
+        mainHandler.postDelayed(companionEvaluationRunnable, COMPANION_EVALUATION_INTERVAL_MS)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -514,6 +612,23 @@ class FreedomAccessibilityService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
 
         val container = (applicationContext as? FreedomApplication)?.container
+
+        // Feed only foreground-package transitions to the companion coordinator. No view text,
+        // URLs, accessibility nodes, screenshots, or image data are shared with this layer.
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            if (!eventPkg.isNullOrBlank()) {
+                container?.let { appContainer ->
+                    appContainer.companionCore.onForegroundAppChanged(
+                        packageName = eventPkg,
+                        elapsedRealtimeMs = now,
+                        category = appContainer.companionActivityClassifier.classify(eventPkg)
+                    )
+                }
+            }
+        }
+
         val dynamicBrowsers = container
             ?.installedAppsProvider
             ?.getInstalledBrowserPackages()
@@ -538,8 +653,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             delayedImageRecheckPendingKey = ""
             container?.visualClassifier?.invalidateFrameCache(eventPkg.orEmpty())
             // Schedule a brief follow-up scan after click/tab selection finishes rendering
-            mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-            mainHandler.postDelayed(trailingContentRecheckRunnable, 160L)
+            scheduleTrailingContentRecheck(160L)
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
@@ -562,8 +676,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             val minInterval = if (isPriorityEvent) 110L else 220L
             if (!tabRevalidationState.shouldAllowContentEvent(eventPkg, now, minInterval)) {
                 if (isPriorityEvent) {
-                    mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-                    mainHandler.postDelayed(trailingContentRecheckRunnable, 115L)
+                    scheduleTrailingContentRecheck(115L)
                 }
                 return
             }
@@ -1597,9 +1710,87 @@ class FreedomAccessibilityService : AccessibilityService() {
                     win.bounds.width() in 160..(screenWidth * 0.88f).toInt() &&
                     win.bounds.height() in 120..(screenHeight * 0.72f).toInt()
                 if (win.isPip || isFloatingPopupPlayer) {
+                    // Inspect the PiP/floating player's own live accessibility tree. A previous
+                    // approved video in the same app is NOT approval for a newly opened video.
+                    val pipSnapshot = YouTubeAccessibilityInspector.inspect(
+                        root = root,
+                        client = ytClient,
+                        screenWidth = screenWidth,
+                        screenHeight = screenHeight
+                    )
+                    val pipSemanticEvidence = buildList {
+                        pipSnapshot.activeVideoTitle?.let(::add)
+                        addAll(pipSnapshot.allVisibleSnippets)
+                    }
+                    val pipSemanticEval = if (pipSemanticEvidence.isNotEmpty()) {
+                        container.semanticIntentEngine.evaluateSurfaceTitleOrPage(
+                            primaryTitle = pipSnapshot.activeVideoTitle,
+                            visibleSnippets = pipSnapshot.allVisibleSnippets,
+                            packageName = pkg,
+                            nowElapsedMs = SystemClock.elapsedRealtime()
+                        )
+                    } else {
+                        null
+                    }
+                    if (pipSemanticEval?.verdict == AiVerdict.UNSAFE) {
+                        stopBackgroundYouTubePlayback(pkg, sessionId, notify = false)
+                        closeYouTubePipWindow(
+                            pkg = pkg,
+                            targetRoot = root,
+                            targetBounds = win.bounds,
+                            allWindows = allWindows,
+                            screenWidth = screenWidth,
+                            screenHeight = screenHeight,
+                            sessionId = sessionId
+                        )
+                        return
+                    }
+
+                    // Run the same on-device visual classifier against the live PiP frame.
+                    // Unsafe results use the dedicated system-safe PiP dismissal path below.
+                    if (contentConfig.visualProtectionEnabled) {
+                        val pipContentKey = TabRevalidationState.buildTabFingerprint(
+                            packageName = pkg,
+                            windowId = root.windowId,
+                            rawUrl = pipSnapshot.activeVideoId,
+                            searchQuery = pipSnapshot.activeVideoTitle,
+                            topVisibleSnippets = pipSnapshot.allVisibleSnippets,
+                            isImageSearchOrPreview = false
+                        )
+                        maybeScheduleOnDeviceVisualInspection(
+                            pkg = pkg,
+                            contentConfig = contentConfig,
+                            isKnownBrowser = false,
+                            isYouTubeClient = true,
+                            isYouTubeWatchOrShorts = true,
+                            ytScreenMode = YouTubeStudyEngine.ScreenMode.MINI_PLAYER,
+                            ytMiniBounds = win.bounds,
+                            contextSnippets = pipSnapshot.allVisibleSnippets,
+                            sessionId = sessionId,
+                            screenWidth = screenWidth,
+                            screenHeight = screenHeight,
+                            isNativeThirdPartyApp = false,
+                            contentTransitionKey = pipContentKey,
+                            accessibilityImageRegions = BrowserUrlExtractor.collectVisibleImageRegions(
+                                root = root,
+                                screenWidth = screenWidth,
+                                screenHeight = screenHeight,
+                                maxRegions = 1
+                            ),
+                            semanticEvaluation = pipSemanticEval,
+                            videoPlayerBounds = pipSnapshot.videoPlayerBounds ?: win.bounds,
+                            activeMediaTitle = pipSnapshot.activeVideoTitle,
+                            isPictureInPictureWindow = win.isPip
+                        )
+                    }
+
                     if (contentConfig.youtubeStudyModeEnabled) {
+                        val exactApprovedVideoMatches = YouTubeSessionApproval.matchesExactVideo(
+                            approvedVideoId = lastApprovedYouTubeVideoId,
+                            observedVideoId = pipSnapshot.activeVideoId
+                        )
                         val pipLiveDisallowed = lastApprovedYouTubeWasLive && !contentConfig.youtubeAllowLiveFromApproved
-                        if (!isRecentApprovedYouTubeWatch(pkg) || pipLiveDisallowed) {
+                        if (!isRecentApprovedYouTubeWatch(pkg) || !exactApprovedVideoMatches || pipLiveDisallowed) {
                             stopBackgroundYouTubePlayback(pkg, sessionId, notify = false)
                             closeYouTubePipWindow(
                                 pkg = pkg,
@@ -1629,6 +1820,12 @@ class FreedomAccessibilityService : AccessibilityService() {
                     screenHeight = screenHeight,
                     collectSubscriptionRows = guidedScanActive
                 )
+
+                // Resolve public channel metadata for a few visible candidates before they are tapped.
+                // This is best-effort enrichment only; unknown or unresolved channels stay unapproved.
+                if (contentConfig.youtubeStudyModeEnabled && ytSnapshot.candidateVideoIds.isNotEmpty()) {
+                    prefetchVisibleYouTubeCandidates(ytSnapshot.candidateVideoIds)
+                }
 
                 // Automatic YouTube Subscription Sync (Guided "Subscriptions -> All" Scan & Live "Subscribed" detection).
                 // Strictly paused whenever a Locked Mode session is active to prevent bypasses.
@@ -1706,12 +1903,12 @@ class FreedomAccessibilityService : AccessibilityService() {
                     // If the user switched to a different video, IMMEDIATELY invalidate prior approval
                     // so the previous video's identity NEVER carries over to the new video!
                     if (resolution != null && resolution.videoSwitched &&
-                        ytSnapshot.screenMode != YouTubeStudyEngine.ScreenMode.MINI_PLAYER &&
                         lastApprovedYouTubePkg == pkg
                     ) {
                         lastApprovedYouTubePkg = ""
                         lastApprovedYouTubeSessionKey = ""
                         lastApprovedYouTubeWasLive = false
+                        lastApprovedYouTubeVideoId = ""
                     }
 
                     // Kick off at most ONE non-blocking IO lookup if a canonical videoId needs verification
@@ -1724,13 +1921,22 @@ class FreedomAccessibilityService : AccessibilityService() {
                         lastApprovedYouTubeSessionKey.isNotEmpty() &&
                         resolution?.sessionKey == lastApprovedYouTubeSessionKey
                     val withinShortHeaderlessGrace = (nowElapsedMs - lastApprovedYouTubeTimeMs) in 0L..12_000L
-                    val sameApprovedSession = isRecentApprovedYouTubeWatch(pkg) && (
-                        hasMatchingSessionKey ||
-                            (resolution?.sessionKey.isNullOrBlank() &&
-                                (ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.MINI_PLAYER ||
-                                    ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.LIVE_PLAYER) &&
-                                withinShortHeaderlessGrace)
-                        )
+                    val exactApprovedVideoMatches = YouTubeSessionApproval.matchesExactVideo(
+                        approvedVideoId = lastApprovedYouTubeVideoId,
+                        observedVideoId = ytSnapshot.activeVideoId
+                    )
+                    val sameApprovedSession = isRecentApprovedYouTubeWatch(pkg) && when (ytSnapshot.screenMode) {
+                        // A mini-player must prove it is the exact video previously approved.
+                        // Package identity or a recent approval timestamp is never enough.
+                        YouTubeStudyEngine.ScreenMode.MINI_PLAYER -> exactApprovedVideoMatches
+                        YouTubeStudyEngine.ScreenMode.LIVE_PLAYER ->
+                            (hasMatchingSessionKey &&
+                                (ytSnapshot.activeVideoId.isNullOrBlank() || exactApprovedVideoMatches)) ||
+                                (resolution?.sessionKey.isNullOrBlank() &&
+                                    withinShortHeaderlessGrace && exactApprovedVideoMatches)
+                        else -> hasMatchingSessionKey &&
+                            (ytSnapshot.activeVideoId.isNullOrBlank() || exactApprovedVideoMatches)
+                    }
 
                     // Track how long WATCH_PLAYER has stayed UNKNOWN without attribution so newly
                     // opened screens get a brief 1.6s Litho hydration grace, after which persistent
@@ -1747,8 +1953,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                         if (firstUnknownYouTubeWatchPkg != pkg || firstUnknownYouTubeWatchSinceMs == 0L) {
                             firstUnknownYouTubeWatchPkg = pkg
                             firstUnknownYouTubeWatchSinceMs = nowElapsedMs
-                            mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-                            mainHandler.postDelayed(trailingContentRecheckRunnable, 600L)
+                            scheduleTrailingContentRecheck(600L)
                             false
                         } else {
                             (nowElapsedMs - firstUnknownYouTubeWatchSinceMs) >= 1_600L
@@ -1801,6 +2006,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                             lastApprovedYouTubePkg = pkg
                             lastApprovedYouTubeSessionKey = resolution?.sessionKey.orEmpty()
                             lastApprovedYouTubeWasLive = ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.LIVE_PLAYER
+                            lastApprovedYouTubeVideoId = ytSnapshot.activeVideoId.orEmpty()
                             lastApprovedYouTubeTimeMs = nowElapsedMs
                             if (lastUnverifiedYouTubePkg == pkg) lastUnverifiedYouTubePkg = ""
                         } else if (continuedApprovedSession) {
@@ -1812,6 +2018,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                                 lastApprovedYouTubePkg = ""
                                 lastApprovedYouTubeSessionKey = ""
                                 lastApprovedYouTubeWasLive = false
+                                lastApprovedYouTubeVideoId = ""
                             }
                             lastUnverifiedYouTubePkg = pkg
                             lastUnverifiedYouTubeTimeMs = nowElapsedMs
@@ -1826,6 +2033,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                                 lastApprovedYouTubePkg = ""
                                 lastApprovedYouTubeSessionKey = ""
                                 lastApprovedYouTubeWasLive = false
+                                lastApprovedYouTubeVideoId = ""
                             }
                             enforceYouTubeInAppVideoCut(
                                 blockedPackage = pkg,
@@ -1980,6 +2188,22 @@ class FreedomAccessibilityService : AccessibilityService() {
                     topVisibleSnippets = ytSnapshot.allVisibleSnippets,
                     isImageSearchOrPreview = ytIsWatchOrShorts
                 )
+                // Preflight visible YouTube candidate cards while they are still on the feed,
+                // search-results or playlist surface. Inspect only visible thumbnail regions;
+                // the analysis stays on-device and never clicks a candidate automatically.
+                val ytCandidateGrid = ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH ||
+                    ytSnapshot.isSearchResultsScreen ||
+                    ytSnapshot.isPlaylistScreen
+                val ytThumbnailRegions = if (ytCandidateGrid) {
+                    BrowserUrlExtractor.collectVisibleImageRegions(
+                        root = root,
+                        screenWidth = screenWidth,
+                        screenHeight = screenHeight,
+                        maxRegions = 9
+                    )
+                } else {
+                    emptyList()
+                }
                 maybeScheduleOnDeviceVisualInspection(
                     pkg = pkg,
                     contentConfig = contentConfig,
@@ -1993,7 +2217,9 @@ class FreedomAccessibilityService : AccessibilityService() {
                     screenWidth = screenWidth,
                     screenHeight = screenHeight,
                     isNativeThirdPartyApp = false,
+                    isImageSearchOrPreview = ytCandidateGrid,
                     contentTransitionKey = ytContentKey,
+                    accessibilityImageRegions = ytThumbnailRegions,
                     semanticEvaluation = ytSemanticEval,
                     videoPlayerBounds = ytSnapshot.videoPlayerBounds,
                     isPortraitWatchLayout = (ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.WATCH_PLAYER ||
@@ -2145,6 +2371,19 @@ class FreedomAccessibilityService : AccessibilityService() {
                     )
                 } else {
                     null
+                }
+
+                // Share only the semantic verdict with the companion coordinator. The query,
+                // URL, and inferred intent remain inside the deterministic protection pipeline.
+                semanticQueryEval?.let { evaluation ->
+                    container.companionCore.onProtectionEvaluated(
+                        signal = when (evaluation.verdict) {
+                            AiVerdict.UNSAFE -> CompanionProtectionSignal.BLOCK_CONFIRMED
+                            AiVerdict.SAFE -> CompanionProtectionSignal.SAFE_CONTENT
+                            AiVerdict.UNCERTAIN -> CompanionProtectionSignal.BORDERLINE_UNCERTAIN
+                        },
+                        elapsedRealtimeMs = SystemClock.elapsedRealtime()
+                    )
                 }
                 val semanticAllowsBenignContext = semanticQueryEval != null &&
                     semanticQueryEval.verdict == AiVerdict.SAFE &&
@@ -2593,7 +2832,8 @@ class FreedomAccessibilityService : AccessibilityService() {
         rawUrl: String? = null,
         videoPlayerBounds: Rect? = null,
         isPortraitWatchLayout: Boolean = false,
-        activeMediaTitle: String? = null
+        activeMediaTitle: String? = null,
+        isPictureInPictureWindow: Boolean = false
     ) {
         if (!contentConfig.visualProtectionEnabled) return
         val container = (applicationContext as? FreedomApplication)?.container ?: return
@@ -2769,7 +3009,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                             semanticEvaluation = semanticEvaluation,
                             videoPlayerBounds = scaledVideoBounds,
                             isPortraitWatchLayout = isPortraitWatchLayout,
-                            activeMediaTitle = activeMediaTitle
+                            activeMediaTitle = activeMediaTitle,
+                            isPictureInPictureWindow = isPictureInPictureWindow
                         )
                     } else {
                         scheduleScreenshotFailureRetry(pkg, captureEpoch, showVeil, isImageSearchOrPreview)
@@ -2898,7 +3139,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                                         semanticEvaluation = semanticEvaluation,
                                         videoPlayerBounds = scaledVideoBounds,
                                         isPortraitWatchLayout = isPortraitWatchLayout,
-                                        activeMediaTitle = activeMediaTitle
+                                        activeMediaTitle = activeMediaTitle,
+                                        isPictureInPictureWindow = isPictureInPictureWindow
                                     )
                                 } finally {
                                     try {
@@ -2984,7 +3226,8 @@ class FreedomAccessibilityService : AccessibilityService() {
         semanticEvaluation: SemanticEvaluationResult? = null,
         videoPlayerBounds: VisualRegionAnalyzer.PixelRect? = null,
         isPortraitWatchLayout: Boolean = false,
-        activeMediaTitle: String? = null
+        activeMediaTitle: String? = null,
+        isPictureInPictureWindow: Boolean = false
     ) {
         val container = (applicationContext as? FreedomApplication)?.container ?: run {
             if (veilShown && !tabRevalidationState.isEpochStale(captureEpoch)) {
@@ -3101,6 +3344,19 @@ class FreedomAccessibilityService : AccessibilityService() {
             blockCategory = (decision as? VisualDecision.BlockImmediate)?.category
         )
 
+        // The companion receives only the final abstract protection outcome. It never receives
+        // the inspected frame, accessibility text, page title, URL, or semantic input text.
+        if (effectiveVerdict != AiVerdict.SAFE) {
+            container.companionCore.onProtectionEvaluated(
+                signal = if (effectiveVerdict == AiVerdict.UNSAFE) {
+                    CompanionProtectionSignal.BLOCK_CONFIRMED
+                } else {
+                    CompanionProtectionSignal.BORDERLINE_UNCERTAIN
+                },
+                elapsedRealtimeMs = nowElapsed
+            )
+        }
+
         // Record perceptual fingerprint verdict in bounded RAM cache:
         // - UNSAFE hashes (full frame + dominant tile) are persisted in RAM so retries NEVER bypass!
         // - SAFE hashes are cached ONLY when non-blurred & verified; UNCERTAIN is NEVER cached.
@@ -3144,7 +3400,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                         sessionId = sessionId,
                         screenWidth = screenWidth,
                         screenHeight = screenHeight,
-                        isNativeThirdPartyApp = isNativeThirdPartyApp
+                        isNativeThirdPartyApp = isNativeThirdPartyApp,
+                        isPictureInPictureWindow = isPictureInPictureWindow
                     )
                     overlayManager.dismissTransientInspectionVeil()
                 }
@@ -3249,8 +3506,13 @@ class FreedomAccessibilityService : AccessibilityService() {
         sessionId: Long,
         screenWidth: Int,
         screenHeight: Int,
-        isNativeThirdPartyApp: Boolean
+        isNativeThirdPartyApp: Boolean,
+        isPictureInPictureWindow: Boolean = false
     ) {
+        if (isYouTubeClient && isPictureInPictureWindow) {
+            closeCurrentYouTubePipWindow(pkg, sessionId, screenWidth, screenHeight)
+            return
+        }
         if (isYouTubeClient) {
             val cutAction = when (ytScreenMode) {
                 YouTubeStudyEngine.ScreenMode.WATCH_PLAYER,
@@ -3286,6 +3548,45 @@ class FreedomAccessibilityService : AccessibilityService() {
             sessionId = sessionId,
             isNativeThirdPartyApp = isNativeThirdPartyApp
         )
+    }
+
+    private fun closeCurrentYouTubePipWindow(
+        pkg: String,
+        sessionId: Long,
+        screenWidth: Int,
+        screenHeight: Int
+    ) {
+        val allWindows = runCatching { windows }.getOrNull().orEmpty()
+        val targetWindow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            allWindows.firstOrNull { window ->
+                if (!window.isInPictureInPictureMode) return@firstOrNull false
+                val root = runCatching { window.root }.getOrNull()
+                root?.packageName?.toString() == pkg
+            }
+        } else {
+            null
+        }
+        val targetRoot = targetWindow?.let { runCatching { it.root }.getOrNull() }
+        if (targetWindow != null && targetRoot != null) {
+            val bounds = Rect()
+            targetWindow.getBoundsInScreen(bounds)
+            closeYouTubePipWindow(
+                pkg = pkg,
+                targetRoot = targetRoot,
+                targetBounds = bounds,
+                allWindows = allWindows,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight,
+                sessionId = sessionId
+            )
+        } else {
+            // If the OEM hides the PiP window from Accessibility enumeration, fail closed:
+            // stop audio and evict the client rather than leaving an unsafe floating player alive.
+            stopBackgroundYouTubePlayback(pkg, sessionId, notify = false)
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            scheduleBackgroundProcessKill(pkg)
+            scheduleThrottledRecheck(420L)
+        }
     }
 
     private fun requestTransientAudioPauseForVisualBlock() {
@@ -3670,8 +3971,7 @@ class FreedomAccessibilityService : AccessibilityService() {
         val throttleMs = 320L
         if (shouldThrottle(key, throttleMs)) {
             // Even when debouncing duplicate Back presses within 320ms, NEVER drop verification!
-            mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
-            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 360L)
+            scheduleEvictionFollowUpRecheck(360L)
             return
         }
 
@@ -3694,8 +3994,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             // Always schedule ONE bounded follow-up recheck after eviction (both browsers AND
             // Google App, regardless of retry count) so repeated attempts 10x/20x/50x can never
             // land back on the unsafe tab/thumbnail without immediate re-verification.
-            mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
-            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 420L)
+            scheduleEvictionFollowUpRecheck(420L)
         }
 
         showThrottledBlockedAlert(blockedPackage, notificationText)
@@ -3764,6 +4063,11 @@ class FreedomAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         mainHandler.removeCallbacks(floatingWatchdogRunnable)
         mainHandler.removeCallbacks(throttledEnforcementRecheckRunnable)
+        mainHandler.removeCallbacks(trailingContentRecheckRunnable)
+        mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
+        throttledRecheckGate.cancel()
+        trailingContentRecheckGate.cancel()
+        evictionRecheckGate.cancel()
         mainHandler.removeCallbacks(visualRecheckRunnable)
         mainHandler.removeCallbacks(delayedImageRecheckRunnable)
         mainHandler.removeCallbacks(visualIdleUnloadRunnable)
@@ -3776,6 +4080,9 @@ class FreedomAccessibilityService : AccessibilityService() {
         super.onDestroy()
         unregisterTimeAndScreenReceiver()
         mainHandler.removeCallbacksAndMessages(null)
+        throttledRecheckGate.cancel()
+        trailingContentRecheckGate.cancel()
+        evictionRecheckGate.cancel()
         ytVerificationTracker.clearAllCache()
         (applicationContext as? FreedomApplication)?.container?.let { container ->
             container.visualDecisionEngine.reset()
@@ -3791,6 +4098,11 @@ class FreedomAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val COMPANION_EVALUATION_INTERVAL_MS = 60_000L
+        private const val CANDIDATE_PREFETCH_COOLDOWN_MS = 30_000L
+        private const val CANDIDATE_PREFETCH_CACHE_TTL_MS = 10 * 60_000L
+        private const val CANDIDATE_PREFETCH_TIMEOUT_MS = 5_000L
+
         @Volatile
         private var instance: FreedomAccessibilityService? = null
 
