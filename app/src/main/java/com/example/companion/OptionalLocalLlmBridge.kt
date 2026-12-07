@@ -165,6 +165,7 @@ class OptionalLocalLlmBridge(
         if (cleanPrompt.isBlank()) return null
 
         val modelFile = installedModelFile ?: return null
+        idleUnloadJob?.cancel()
         if (!isDeviceEligible()) {
             updateStatus(
                 statusForInstalledFile(
