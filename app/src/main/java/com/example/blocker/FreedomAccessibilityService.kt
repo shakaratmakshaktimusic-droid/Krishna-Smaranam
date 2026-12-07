@@ -28,6 +28,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.example.FreedomApplication
+import com.example.assistant.CompanionProtectionSignal
 import com.example.domain.BlockDecisionEngine
 import com.example.domain.ContentProtectionConfig
 import com.example.domain.DomainBlockMatcher
@@ -3114,6 +3115,19 @@ class FreedomAccessibilityService : AccessibilityService() {
             verdict = effectiveVerdict,
             blockCategory = (decision as? VisualDecision.BlockImmediate)?.category
         )
+
+        // The companion receives only the final abstract protection outcome. It never receives
+        // the inspected frame, accessibility text, page title, URL, or semantic input text.
+        if (effectiveVerdict != AiVerdict.SAFE) {
+            container.companionCore.onProtectionEvaluated(
+                signal = if (effectiveVerdict == AiVerdict.UNSAFE) {
+                    CompanionProtectionSignal.BLOCK_CONFIRMED
+                } else {
+                    CompanionProtectionSignal.BORDERLINE_UNCERTAIN
+                },
+                elapsedRealtimeMs = nowElapsed
+            )
+        }
 
         // Record perceptual fingerprint verdict in bounded RAM cache:
         // - UNSAFE hashes (full frame + dominant tile) are persisted in RAM so retries NEVER bypass!
