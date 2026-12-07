@@ -92,14 +92,14 @@ class GeminiLiveVoiceSessionManager(
             onError(msg)
             return
         }
-        if (coordinator.reasoningMode.value == ReasoningBackendMode.LOCAL_ONLY) {
-            val msg = "You are in Local AI Only mode. Say 'switch to Hybrid' or 'switch to Firebase AI' to use Gemini Live Voice."
+        if (!coordinator.optionalCloudAvailable) {
+            val msg = "Gemini Live is unavailable until Firebase project configuration is installed. Local voice remains available."
             _lastError.value = msg
             _sessionState.value = LiveVoiceSessionState.ERROR
             coordinator.updateLiveVoiceState(
                 active = false,
                 connecting = false,
-                voiceEngineLabel = "Local AI Only",
+                voiceEngineLabel = "Local AI",
                 captionText = msg
             )
             onError(msg)
