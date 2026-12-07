@@ -312,7 +312,9 @@ class UnifiedCompanionIntelligenceTest {
         """.trimIndent()
 
         val wikipediaRequests = AtomicInteger(0)
+        val externalRequests = AtomicInteger(0)
         val fakeHttp: (String, Int) -> String? = { url, _ ->
+            externalRequests.incrementAndGet()
             when {
                 url.contains("youtube.com/watch") -> sampleYouTubeHtml
                 url.contains("captions.example") -> sampleCaptionsXml
@@ -358,6 +360,12 @@ class UnifiedCompanionIntelligenceTest {
                 it.sourceName.contains("wikimedia", ignoreCase = true)
         })
         assertEquals(0, wikipediaRequests.get())
+
+        val requestsBeforeSensitiveQuery = externalRequests.get()
+        val sensitiveReport = agent.research("My OTP is 123456", onlineResearchAllowed = true)
+        assertTrue(sensitiveReport.isBlockedBySafetyPolicy)
+        assertEquals("[Sensitive query omitted]", sensitiveReport.query)
+        assertEquals(requestsBeforeSensitiveQuery, externalRequests.get())
     }
 
     // -------------------------------------------------------------------------
