@@ -903,8 +903,9 @@ class UnifiedIntelligenceCoordinator(
 
         // Optional imported LiteRT-LM is a local phrasing layer only. It cannot execute agent
         // actions, replace verified verse retrieval, or receive sensitive credentials.
+        val localLlmBridge = optionalLocalLlmBridge
         val optionalLocalResponse = if (
-            optionalLocalLlmBridge != null &&
+            localLlmBridge != null &&
             localResult.memoryToSave == null &&
             localResult.requestedActionProposal == null &&
             localResult.matchedVerse == null &&
@@ -915,7 +916,7 @@ class UnifiedIntelligenceCoordinator(
                 appendLine("Trusted local answer: ${localResult.spokenAndDisplayedText}")
                 appendLine("Rephrase the trusted local answer without adding facts, advice, quotations, or new scripture references.")
             }
-            runCatching { optionalLocalLlmBridge.generateIfAvailable(prompt) }.getOrNull()
+            runCatching { localLlmBridge.generateIfAvailable(prompt) }.getOrNull()
                 ?.takeIf { generated ->
                     generated.isNotBlank() &&
                         !FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(generated) &&
