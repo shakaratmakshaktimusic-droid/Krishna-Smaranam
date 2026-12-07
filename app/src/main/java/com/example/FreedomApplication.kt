@@ -20,6 +20,8 @@ import kotlinx.coroutines.launch
 class FreedomContainer(app: Application) {
     // Shared in-process coordinator for privacy-safe signals from all Smaranam capabilities.
     val companionCore: CompanionCore = CompanionCore()
+    val companionActivityClassifier: com.example.assistant.CompanionActivityClassifier =
+        com.example.assistant.CompanionActivityClassifier()
     val database: FreedomDatabase = FreedomDatabase.getInstance(app)
     val fastStore: FastBlockStateStore = FastBlockStateStore(app)
     val domainIndex: CompactDomainIndex = CompactDomainIndex()
