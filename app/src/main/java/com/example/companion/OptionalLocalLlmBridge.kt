@@ -169,13 +169,9 @@ class OptionalLocalLlmBridge(
 
         val modelFile = installedModelFile ?: return null
         idleUnloadJob?.cancel()
-        if (!isDeviceEligible()) {
-            updateStatus(
-                statusForInstalledFile(
-                    modelFile,
-                    suffix = "Not loaded: optional local LLM requires 6 GB+ RAM and adequate free memory."
-                )
-            )
+        val ineligibilityReason = deviceIneligibilityReason(modelFile)
+        if (ineligibilityReason != null) {
+            updateStatus(statusForInstalledFile(modelFile, suffix = ineligibilityReason))
             return null
         }
 
@@ -196,6 +192,15 @@ class OptionalLocalLlmBridge(
                 lastUsedElapsedMs = SystemClock.elapsedRealtime()
                 scheduleIdleUnload()
                 generated.ifBlank { null }
+            } catch (memory: OutOfMemoryError) {
+                closeModelResources()
+                updateStatus(
+                    statusForInstalledFile(
+                        modelFile,
+                        suffix = "Insufficient memory; Built-in Local AI Core will respond."
+                    )
+                )
+                null
             } catch (timeout: TimeoutCancellationException) {
                 closeModelResources()
                 updateStatus(
@@ -320,12 +325,22 @@ class OptionalLocalLlmBridge(
         lastUsedElapsedMs = 0L
     }
 
-    private fun isDeviceEligible(): Boolean {
+    private fun deviceIneligibilityReason(file: File): String? {
         val snapshot = runCatching { DeviceResourceProfiler.captureSnapshot(context) }.getOrNull()
-            ?: return false
-        return snapshot.totalRamMb >= MIN_TOTAL_RAM_MB &&
-            snapshot.availableRamMb >= MIN_AVAILABLE_RAM_MB &&
-            !snapshot.isLowRamDevice
+            ?: return "Device memory status unavailable; Built-in Local AI Core will respond."
+        if (snapshot.isLowRamDevice || snapshot.totalRamMb < MIN_TOTAL_RAM_MB) {
+            return "Optional local LLM requires at least 6 GB RAM; Built-in Local AI Core remains active."
+        }
+
+        val modelSizeMb = (file.length() / BYTES_PER_MB).toInt().coerceAtLeast(1)
+        val requiredAvailableRamMb = maxOf(
+            MIN_AVAILABLE_RAM_MB,
+            modelSizeMb * MODEL_MEMORY_MULTIPLIER + MODEL_RUNTIME_HEADROOM_MB
+        )
+        if (snapshot.availableRamMb < requiredAvailableRamMb) {
+            return "Not loaded: this model needs about $requiredAvailableRamMb MB free RAM."
+        }
+        return null
     }
 
     private fun statusForInstalledFile(
@@ -357,8 +372,11 @@ class OptionalLocalLlmBridge(
 
     companion object {
         private const val MIN_MODEL_FILE_BYTES = 1_024L
+        private const val BYTES_PER_MB = 1_048_576L
         private const val MIN_TOTAL_RAM_MB = 6_144
         private const val MIN_AVAILABLE_RAM_MB = 1_536
+        private const val MODEL_MEMORY_MULTIPLIER = 2
+        private const val MODEL_RUNTIME_HEADROOM_MB = 512
         private const val IDLE_UNLOAD_MS = 90_000L
         private const val GENERATION_TIMEOUT_MS = 60_000L
         private const val MAX_PROMPT_CHARS = 4_000
