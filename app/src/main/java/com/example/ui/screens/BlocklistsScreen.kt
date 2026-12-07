@@ -1001,7 +1001,7 @@ private fun AllowedWebsitesView(
         ) {
             item {
                 Text(
-                    text = "Put any domain or URL here (for example wikipedia.org or youtube.com/@channel) to keep it accessible even when filter categories or full browsing block are active.",
+                    text = "Put any domain or URL here (for example vedabase.io or youtube.com/@channel) to keep it accessible even when filter categories or full browsing block are active.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = g.textSecondary
                 )

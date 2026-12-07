@@ -223,5 +223,45 @@ class FreedomNotificationListenerService : NotificationListenerService() {
         fun terminateMediaSessionForPackage(targetPackage: String): Boolean {
             return instance?.terminateMediaSessionsForPackageInternal(targetPackage) == true
         }
+
+        /**
+         * Privacy-safe local summary of active notifications (counts grouped by app label —
+         * never leaks OTP codes or private message bodies outside the device).
+         */
+        fun summarizeActiveNotificationsSafe(context: Context): Pair<Int, String> {
+            val svc = instance ?: return -1 to "Notification Access is not enabled yet."
+            val active = runCatching { svc.activeNotifications }.getOrNull().orEmpty()
+                .filter { !it.isOngoing && it.packageName != context.packageName }
+            if (active.isEmpty()) {
+                return 0 to "Your notification shade is completely clear right now."
+            }
+            val pm = context.packageManager
+            val grouped = active.groupingBy { sbn ->
+                runCatching {
+                    val info = pm.getApplicationInfo(sbn.packageName, 0)
+                    pm.getApplicationLabel(info).toString()
+                }.getOrDefault(sbn.packageName)
+            }.eachCount().entries.sortedByDescending { it.value }
+            val top = grouped.take(5).joinToString(", ") { "${it.key} (${it.value})" }
+            return active.size to "You have ${active.size} active notification(s): $top."
+        }
+
+        /**
+         * Clears non-ongoing, dismissible notifications (preserving Smaranam's own status notification
+         * and ongoing system/call notifications).
+         */
+        fun clearNonEssentialNotifications(context: Context): Int {
+            val svc = instance ?: return -1
+            val active = runCatching { svc.activeNotifications }.getOrNull().orEmpty()
+            var cleared = 0
+            for (sbn in active) {
+                if (sbn.isOngoing || !sbn.isClearable) continue
+                if (sbn.packageName == context.packageName) continue
+                if (runCatching { svc.cancelNotification(sbn.key) }.isSuccess) {
+                    cleared++
+                }
+            }
+            return cleared
+        }
     }
 }

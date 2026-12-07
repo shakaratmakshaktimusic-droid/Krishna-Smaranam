@@ -1,10 +1,22 @@
 package com.example
 
 import android.app.Application
-import android.content.ComponentCallbacks2
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.example.agent.AgentActionExecutor
+import com.example.agent.AgentNluEngine
+import com.example.agent.AgentOrchestrator
+import com.example.agent.AgentPlanningEngine
 import com.example.blocker.FreedomMonitorService
 import com.example.blocker.PermissionStatusChecker
 import com.example.blocker.SessionAlarmScheduler
+import com.example.companion.BehavioralRhythmLearner
+import com.example.companion.CompanionAutoInvoker
+import com.example.companion.DevotionalVisualFetcher
+import com.example.companion.LocalConversationalEngine
+import com.example.companion.OptionalLocalLlmBridge
+import com.example.companion.PreLoadNetworkPolicy
 import com.example.data.local.FastBlockStateStore
 import com.example.data.local.FreedomDatabase
 import com.example.data.repository.FreedomRepository
@@ -17,6 +29,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class FreedomContainer(app: Application) {
+    private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val database: FreedomDatabase = FreedomDatabase.getInstance(app)
     val fastStore: FastBlockStateStore = FastBlockStateStore(app)
     val domainIndex: CompactDomainIndex = CompactDomainIndex()
@@ -52,12 +66,36 @@ class FreedomContainer(app: Application) {
         com.example.vision.TemporalVisualRiskTracker()
     val companionMemoryRepository: com.example.companion.CompanionMemoryRepository =
         com.example.companion.CompanionMemoryRepository(database.freedomDao())
+    val behavioralRhythmLearner: BehavioralRhythmLearner =
+        BehavioralRhythmLearner(companionMemoryRepository, fastStore)
+    val localConversationalEngine: LocalConversationalEngine =
+        LocalConversationalEngine()
+    val optionalLocalLlmBridge: OptionalLocalLlmBridge =
+        OptionalLocalLlmBridge(app)
+    val devotionalVisualFetcher: DevotionalVisualFetcher =
+        DevotionalVisualFetcher(
+            context = app,
+            visualClassifier = visualClassifier,
+            onOnlineImageFetched = {
+                fastStore.recordOutboundTelemetry(
+                    todayKey = com.example.companion.CompanionMemoryRepository.todayIsoDateKey(),
+                    addDevotionalImage = 1
+                )
+            }
+        )
     val firebaseAiSpecialist: com.example.companion.FirebaseAiLogicSpecialist =
         com.example.companion.FirebaseAiLogicSpecialist()
     val preLoadContentInspector: com.example.companion.PreLoadContentInspector =
         com.example.companion.PreLoadContentInspector(
             semanticIntentEngine = semanticIntentEngine,
-            visualClassifier = visualClassifier
+            visualClassifier = visualClassifier,
+            isNetworkAllowed = { isPreLoadNetworkPermitted(app, fastStore.getPreLoadNetworkPolicy()) },
+            onPreLoadNetworkCall = {
+                fastStore.recordOutboundTelemetry(
+                    todayKey = com.example.companion.CompanionMemoryRepository.todayIsoDateKey(),
+                    addPreLoad = 1
+                )
+            }
         )
     val intelligenceCoordinator: com.example.companion.UnifiedIntelligenceCoordinator =
         com.example.companion.UnifiedIntelligenceCoordinator(
@@ -67,7 +105,11 @@ class FreedomContainer(app: Application) {
             semanticIntentEngine = semanticIntentEngine,
             visualClassifier = visualClassifier,
             cloudSpecialist = firebaseAiSpecialist,
-            preLoadInspector = preLoadContentInspector
+            preLoadInspector = preLoadContentInspector,
+            localConversationalEngine = localConversationalEngine,
+            behavioralRhythmLearner = behavioralRhythmLearner,
+            devotionalVisualFetcher = devotionalVisualFetcher,
+            optionalLocalLlmBridge = optionalLocalLlmBridge
         )
     val companionVoiceEngine: com.example.companion.CompanionVoiceEngine =
         com.example.companion.CompanionVoiceEngine(app, intelligenceCoordinator)
@@ -75,21 +117,81 @@ class FreedomContainer(app: Application) {
         com.example.companion.GeminiLiveVoiceSessionManager(app, intelligenceCoordinator)
     val companionNotificationController: com.example.companion.CompanionNotificationController =
         com.example.companion.CompanionNotificationController(app, intelligenceCoordinator)
-    val companionBubbleOverlayManager: com.example.companion.CompanionBubbleOverlayManager =
-        com.example.companion.CompanionBubbleOverlayManager(
+    val companionAutoInvoker: CompanionAutoInvoker =
+        CompanionAutoInvoker(
             appContext = app,
-            fastStore = fastStore,
-            coordinator = intelligenceCoordinator,
-            voiceEngine = companionVoiceEngine
+            stateStore = fastStore,
+            voiceEngine = companionVoiceEngine,
+            notificationController = companionNotificationController,
+            isConversationActiveProvider = { intelligenceCoordinator.isConversationActive.value }
+        )
+    val agentActionExecutor: AgentActionExecutor =
+        AgentActionExecutor(
+            context = app,
+            installedAppsProvider = installedAppsProvider,
+            preLoadContentInspector = preLoadContentInspector,
+            onStartFocusSession = { durationMinutes, label, strictMode, isSeva ->
+                runCatching {
+                    val profiles = database.freedomDao().getAllBlocklists()
+                    val profileId = profiles.firstOrNull()?.id ?: 1L
+                    repository.startImmediateSession(
+                        label = label,
+                        blocklistId = profileId,
+                        durationMinutes = durationMinutes,
+                        strictMode = strictMode
+                    )
+                    intelligenceCoordinator.onFocusSessionStateChanged(active = true, strictMode = strictMode)
+                    if (isSeva) {
+                        behavioralRhythmLearner.onPracticalSevaActivated()
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+        )
+    val agentOrchestrator: AgentOrchestrator =
+        AgentOrchestrator(
+            nluEngine = AgentNluEngine(),
+            planningEngine = AgentPlanningEngine(),
+            executor = agentActionExecutor,
+            installedAppsProvider = installedAppsProvider,
+            memoryRepository = companionMemoryRepository,
+            scope = containerScope
         )
 
     init {
+        intelligenceCoordinator.agentOrchestrator = agentOrchestrator
+        companionVoiceEngine.setLocalVoiceTuning(
+            speechRate = fastStore.getLocalVoiceSpeechRate(),
+            pitch = fastStore.getLocalVoicePitch()
+        )
         repository.onSessionCompleted = { durationMinutes, strictMode, blockedAttempts ->
             intelligenceCoordinator.onFocusSessionCompleted(
                 durationMinutes = durationMinutes,
                 strictMode = strictMode,
                 blockedAttempts = blockedAttempts
             )
+            containerScope.launch {
+                val rhythm = behavioralRhythmLearner.onFocusCompleted(durationMinutes)
+                companionAutoInvoker.invokeIfPermitted(
+                    trigger = CompanionAutoInvoker.AutoInvokeTrigger.FOCUS_SESSION_COMPLETE,
+                    activeBucket = intelligenceCoordinator.sharedContext.value.activeBucket,
+                    rhythmSnapshot = rhythm
+                )
+            }
+        }
+    }
+
+    private fun isPreLoadNetworkPermitted(context: Context, policy: PreLoadNetworkPolicy): Boolean {
+        return when (policy) {
+            PreLoadNetworkPolicy.OFF -> false
+            PreLoadNetworkPolicy.AUTO -> true
+            PreLoadNetworkPolicy.WIFI_ONLY -> runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val active = cm?.activeNetwork ?: return@runCatching false
+                val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            }.getOrDefault(false)
         }
     }
 }
@@ -108,7 +210,6 @@ class FreedomApplication : Application() {
         container = FreedomContainer(this)
         container.companionNotificationController.ensureChannel()
         container.intelligenceCoordinator.initializeAsync()
-        container.companionBubbleOverlayManager.syncWithPreference()
         com.example.companion.MonthlyThreatResearchSync.scheduleMonthlyJob(this)
         appScope.launch {
             container.repository.initialize()
@@ -122,6 +223,7 @@ class FreedomApplication : Application() {
         if (shouldUnloadModels) {
             com.example.diagnostics.ProtectionLatencyProfiler.recordMemoryPressureEvent()
             container.semanticIntentEngine.clearContext()
+            container.optionalLocalLlmBridge.unloadModel("System low memory")
             container.intelligenceCoordinator.onScreenOffOrMemoryPressure()
             appScope.launch {
                 container.visualClassifier.releaseIdleModels(force = true)

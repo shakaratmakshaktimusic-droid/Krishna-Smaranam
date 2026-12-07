@@ -83,13 +83,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Android-wide actionable notification bridge for Krishna-Smaranam.
+ * Android-wide actionable notification bridge for Krishna-Smaranam Agentic OS.
  *
  * Capabilities:
  *  - Inline typed reply directly from the notification shade (`RemoteInput`).
- *  - One-tap "Speak" action opening [CompanionVoiceReplyActivity] for voice dialogue & live captions.
+ *  - One-tap "Speak" action opening [CompanionVoiceReplyActivity] for unified voice dialogue.
+ *  - One-tap "Detach · Seva" action starting a 30m practical detachment focus shield immediately.
+ *  - One-tap "Quiet 2h" action silencing spoken auto-invocations for 2 hours.
  *  - Strict active-conversation suppression: NEVER posts proactive alerts while the user is
- *    actively conversing in the workspace, voice sheet, or floating bubble.
+ *    actively conversing in the Companion tab or voice sheet.
  */
 class CompanionNotificationController(
     private val appContext: Context,
@@ -128,6 +130,21 @@ class CompanionNotificationController(
         )
     }
 
+    fun postAutoInvokeGuidanceNotification(
+        headline: String,
+        body: String,
+        citation: String
+    ): Boolean {
+        if (coordinator.isConversationActive.value) return false
+        return postCompanionNotification(
+            title = headline,
+            captionBody = body,
+            subText = citation,
+            isOngoingCaption = false,
+            includeSevaAndQuietActions = true
+        )
+    }
+
     /**
      * Updates the reviewable live-caption notification after an inline notification reply so the
      * user can always read back what Smaranam spoke.
@@ -140,7 +157,8 @@ class CompanionNotificationController(
             title = "Krishna-Smaranam · $backendLabel",
             captionBody = replyText,
             subText = "Spoken caption (reviewable)",
-            isOngoingCaption = false
+            isOngoingCaption = false,
+            includeSevaAndQuietActions = false
         )
     }
 
@@ -152,7 +170,8 @@ class CompanionNotificationController(
         title: String,
         captionBody: String,
         subText: String,
-        isOngoingCaption: Boolean
+        isOngoingCaption: Boolean,
+        includeSevaAndQuietActions: Boolean = false
     ): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
@@ -166,6 +185,7 @@ class CompanionNotificationController(
 
         val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_OPEN_TAB, "COMPANION")
         }
         val contentPi = PendingIntent.getActivity(
             appContext,
@@ -175,7 +195,7 @@ class CompanionNotificationController(
         )
 
         val remoteInput = RemoteInput.Builder(KEY_INLINE_TEXT_REPLY)
-            .setLabel("Reply or say 'switch to Firebase AI'…")
+            .setLabel("Reply or give a command…")
             .build()
         val replyIntent = Intent(appContext, CompanionNotificationActionReceiver::class.java).apply {
             action = ACTION_INLINE_REPLY
@@ -195,6 +215,7 @@ class CompanionNotificationController(
         val voiceIntent = Intent(appContext, CompanionVoiceReplyActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(CompanionVoiceReplyActivity.EXTRA_AUTO_LISTEN, true)
+            putExtra(CompanionVoiceReplyActivity.EXTRA_ENTRY_POINT, "NOTIFICATION")
         }
         val voicePi = PendingIntent.getActivity(
             appContext,
@@ -208,20 +229,37 @@ class CompanionNotificationController(
             voicePi
         ).build()
 
-        val stopVoiceIntent = Intent(appContext, CompanionNotificationActionReceiver::class.java).apply {
-            action = ACTION_STOP_SPEAKING
+        val thirdAction = if (includeSevaAndQuietActions) {
+            val sevaIntent = Intent(appContext, CompanionNotificationActionReceiver::class.java).apply {
+                action = ACTION_START_SEVA_DETACH
+            }
+            val sevaPi = PendingIntent.getBroadcast(
+                appContext,
+                REQ_SEVA_DETACH,
+                sevaIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            NotificationCompat.Action.Builder(
+                R.drawable.ic_launcher_foreground,
+                "Detach · 30m",
+                sevaPi
+            ).build()
+        } else {
+            val stopVoiceIntent = Intent(appContext, CompanionNotificationActionReceiver::class.java).apply {
+                action = ACTION_STOP_SPEAKING
+            }
+            val stopVoicePi = PendingIntent.getBroadcast(
+                appContext,
+                REQ_STOP_VOICE,
+                stopVoiceIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            NotificationCompat.Action.Builder(
+                R.drawable.ic_launcher_foreground,
+                "Quiet 2h",
+                stopVoicePi
+            ).build()
         }
-        val stopVoicePi = PendingIntent.getBroadcast(
-            appContext,
-            REQ_STOP_VOICE,
-            stopVoiceIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val stopAction = NotificationCompat.Action.Builder(
-            R.drawable.ic_launcher_foreground,
-            "Mute",
-            stopVoicePi
-        ).build()
 
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
@@ -235,7 +273,7 @@ class CompanionNotificationController(
             .setOnlyAlertOnce(true)
             .addAction(inlineReplyAction)
             .addAction(speakAction)
-            .addAction(stopAction)
+            .addAction(thirdAction)
             .build()
 
         return runCatching {
@@ -250,11 +288,13 @@ class CompanionNotificationController(
         const val KEY_INLINE_TEXT_REPLY = "key_companion_inline_reply"
         const val ACTION_INLINE_REPLY = "com.example.companion.ACTION_INLINE_REPLY"
         const val ACTION_STOP_SPEAKING = "com.example.companion.ACTION_STOP_SPEAKING"
+        const val ACTION_START_SEVA_DETACH = "com.example.companion.ACTION_START_SEVA_DETACH"
 
         private const val REQ_OPEN_APP = 4201
         private const val REQ_INLINE_REPLY = 4202
         private const val REQ_VOICE_REPLY = 4203
         private const val REQ_STOP_VOICE = 4204
+        private const val REQ_SEVA_DETACH = 4205
     }
 }
 
@@ -267,7 +307,28 @@ class CompanionNotificationActionReceiver : BroadcastReceiver() {
 
         when (action) {
             CompanionNotificationController.ACTION_STOP_SPEAKING -> {
-                container.companionVoiceEngine.stopSpeaking()
+                container.companionAutoInvoker.muteForHours(2)
+            }
+
+            CompanionNotificationController.ACTION_START_SEVA_DETACH -> {
+                val pending = goAsync()
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    try {
+                        container.repository.startImmediateSession(
+                            label = "Practical Seva · Phone Away",
+                            blocklistId = 1L,
+                            durationMinutes = 30,
+                            strictMode = true
+                        )
+                        container.behavioralRhythmLearner.resetContinuousAttachmentTimer()
+                        container.companionNotificationController.postReplyCaptionNotification(
+                            replyText = "30-minute Practical Seva shield started. Put the phone down peacefully and remember Krishna.",
+                            backendLabel = "Practical Seva"
+                        )
+                    } finally {
+                        pending.finish()
+                    }
+                }
             }
 
             CompanionNotificationController.ACTION_INLINE_REPLY -> {
@@ -282,7 +343,10 @@ class CompanionNotificationActionReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
-                        val turn = container.intelligenceCoordinator.converse(typedText)
+                        val turn = container.intelligenceCoordinator.converse(
+                            userInput = typedText,
+                            entryPoint = "NOTIFICATION"
+                        )
                         val allowVoice = container.fastStore.isCompanionVoiceSpokenEnabled()
                         container.companionVoiceEngine.speakWithCaption(
                             message = turn.text,
@@ -302,9 +366,9 @@ class CompanionNotificationActionReceiver : BroadcastReceiver() {
 }
 
 /**
- * Compact Android-wide Voice & Live-Caption Dialogue Surface accessible from notification
- * "Speak" actions or the optional floating bubble while using any other app.
- * Suppresses proactive notifications for the entire duration of the active conversation.
+ * Compact Android-wide Voice & Agentic Presence Surface accessible from Quick Settings Tile,
+ * Notification "Speak", Launcher Shortcuts, or System Assist (`ACTION_ASSIST`) while using any app.
+ * Shares the exact same persistent Companion session and suppresses proactive alerts while open.
  */
 class CompanionVoiceReplyActivity : ComponentActivity() {
 
@@ -321,7 +385,10 @@ class CompanionVoiceReplyActivity : ComponentActivity() {
 
         container.intelligenceCoordinator.setConversationActive(true)
         container.companionNotificationController.cancelActiveCompanionNotification()
-        val autoListen = intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, false) == true
+        val autoListen = intent?.getBooleanExtra(EXTRA_AUTO_LISTEN, true) == true ||
+            intent?.action == Intent.ACTION_ASSIST
+        val entryPoint = intent?.getStringExtra(EXTRA_ENTRY_POINT)
+            ?: if (intent?.action == Intent.ACTION_ASSIST) "SYSTEM_ASSIST" else "VOICE_GATEWAY"
 
         setContent {
             FreedomTheme(themeMode = container.fastStore.getThemeMode()) {
@@ -331,6 +398,7 @@ class CompanionVoiceReplyActivity : ComponentActivity() {
                     liveVoiceManager = container.geminiLiveVoiceManager,
                     allowVoiceOutput = container.fastStore.isCompanionVoiceSpokenEnabled(),
                     autoListenOnLaunch = autoListen,
+                    entryPoint = entryPoint,
                     onClose = { finish() }
                 )
             }
@@ -348,6 +416,7 @@ class CompanionVoiceReplyActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_AUTO_LISTEN = "extra_auto_listen"
+        const val EXTRA_ENTRY_POINT = "extra_entry_point"
     }
 }
 
@@ -358,6 +427,7 @@ private fun CompanionVoiceSheetContent(
     liveVoiceManager: GeminiLiveVoiceSessionManager,
     allowVoiceOutput: Boolean,
     autoListenOnLaunch: Boolean,
+    entryPoint: String,
     onClose: () -> Unit
 ) {
     val g = FreedomGlass.colors
@@ -377,13 +447,13 @@ private fun CompanionVoiceSheetContent(
         inputText = ""
         voiceStatusNote = null
         scope.launch {
-            val reply = coordinator.converse(clean)
+            val reply = coordinator.converse(clean, entryPoint = entryPoint)
             voiceEngine.speakWithCaption(reply.text, allowSpokenAudio = allowVoiceOutput)
         }
     }
 
     fun startVoiceCapture() {
-        voiceStatusNote = "Listening…"
+        voiceStatusNote = "Listening locally…"
         voiceEngine.beginSingleTurnListening(
             onPartialTranscript = { partial -> inputText = partial },
             onFinalTranscript = { heard ->
@@ -412,24 +482,14 @@ private fun CompanionVoiceSheetContent(
             }
         } else {
             pendingLiveStart = false
-            voiceStatusNote = "Microphone permission declined — you can type your message below."
+            voiceStatusNote = "Microphone permission declined — you can type your command below."
         }
     }
 
     LaunchedEffect(autoListenOnLaunch) {
         if (autoListenOnLaunch) {
-            if (mode != ReasoningBackendMode.LOCAL_ONLY) {
-                if (voiceEngine.hasRecordAudioPermission()) {
-                    liveVoiceManager.startLiveVoiceSession(
-                        persona = persona,
-                        onBeforeStart = { voiceEngine.stopSpeaking() },
-                        onError = { err -> voiceStatusNote = err }
-                    )
-                } else {
-                    pendingLiveStart = true
-                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            } else if (voiceEngine.hasRecordAudioPermission()) {
+            // Local-First Default: always start fast on-device speech capture in LOCAL_ONLY mode
+            if (voiceEngine.hasRecordAudioPermission()) {
                 startVoiceCapture()
             } else {
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)

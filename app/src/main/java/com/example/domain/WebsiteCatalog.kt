@@ -273,12 +273,12 @@ object WebsiteCatalog {
      * the lightweight unknown-site auto-classifier to prevent false positives.
      */
     val CLASSIFIER_SAFE_DOMAINS: Set<String> = setOf(
-        "wikipedia.org", "wikimedia.org", "wiktionary.org", "github.com", "gitlab.com",
+        "github.com", "gitlab.com", "vedabase.io", "mayapur.com", "iskconnews.org", "krishna.com",
         "stackoverflow.com", "stackexchange.com", "developer.android.com", "kotlinlang.org",
         "docs.google.com", "drive.google.com", "calendar.google.com", "mail.google.com",
         "notion.so", "khanacademy.org", "coursera.org", "edx.org", "mit.edu", "stanford.edu",
-        "harvard.edu", "nih.gov", "cdc.gov", "who.int", "mayoclinic.org", "webmd.com",
-        "britannica.com", "archive.org", "wolframalpha.com", "desmos.com", "overleaf.com"
+        "harvard.edu", "nih.gov", "cdc.gov", "who.int", "mayoclinic.org",
+        "wolframalpha.com", "desmos.com", "overleaf.com"
     )
 
     val CLASSIFIER_SAFE_TLDS: Set<String> = setOf(".edu", ".gov", ".ac.uk", ".ac.in", ".edu.au")

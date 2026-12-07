@@ -48,7 +48,7 @@ object MonthlyThreatResearchSync {
         "krishna", "radha", "prabhupada", "premanand", "amarendra", "bhagavatam",
         "bhagavad", "gita", "chaitanya", "upadesamrita", "vrindavan", "iskcon",
         "vedabase", "brahmacharya", "chhaava", "sambhaji", "narasimha", "mahavatar",
-        "panchayat", "kama-vasana", "kaam vasna", "wikipedia", "youtube", "github"
+        "panchayat", "kama-vasana", "kaam vasna", "youtube", "github"
     )
 
     // Curated obfuscation/slang evasion signatures validated against sacred guards before registration

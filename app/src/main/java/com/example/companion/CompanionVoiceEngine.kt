@@ -6,9 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -87,6 +89,19 @@ class CompanionVoiceEngine(
 
     private var activeSpeechJob: Job? = null
     private var activeAudioTrack: AudioTrack? = null
+    private var activeAudioFocusRequest: AudioFocusRequest? = null
+
+    @Volatile
+    private var localSpeechRate: Float = 0.96f
+
+    @Volatile
+    private var localSpeechPitch: Float = 0.98f
+
+    @Volatile
+    private var lastSpokenTextForResume: String = ""
+
+    private val _isPaused = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val isPaused: kotlinx.coroutines.flow.StateFlow<Boolean> = _isPaused
 
     // Lazy cached Gemini TTS models keyed by persona voiceId
     private val primaryTtsModels = HashMap<String, GenerativeModel>()
@@ -102,6 +117,68 @@ class CompanionVoiceEngine(
         val pcmBytes: ByteArray,
         val sampleRateHz: Int
     )
+
+    fun setLocalVoiceTuning(speechRate: Float, pitch: Float) {
+        localSpeechRate = speechRate.coerceIn(0.65f, 1.35f)
+        localSpeechPitch = pitch.coerceIn(0.75f, 1.25f)
+        mainHandler.post {
+            synchronized(ttsLock) {
+                fallbackTts?.setSpeechRate(localSpeechRate)
+                fallbackTts?.setPitch(localSpeechPitch)
+            }
+        }
+    }
+
+    /**
+     * JARVIS-style transient ducked local voice invocation: briefly ducks background audio
+     * (`AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`), speaks concisely using the fast offline local neural
+     * voice (zero cloud latency), and abandons audio focus cleanly on completion.
+     */
+    fun speakDuckedAutoInvoke(message: String) {
+        val text = message.trim().take(360)
+        if (text.isEmpty()) return
+        if (coordinator.liveCaption.value.isLiveVoiceActive || shouldStaySilentForSystemState()) return
+        requestTransientDuckingFocus()
+        lastSpokenTextForResume = text
+        _isPaused.value = false
+        stopPlaybackOnly(abandonFocus = false)
+        speakWithLocalFallback(text)
+    }
+
+    fun pauseSpeaking() {
+        val track = synchronized(audioLock) { activeAudioTrack }
+        if (track != null && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+            runCatching { track.pause() }
+            _isPaused.value = true
+            coordinator.updateCaptionSpeaking(speaking = false)
+            return
+        }
+        if (coordinator.liveCaption.value.isSpeaking) {
+            _isPaused.value = true
+            mainHandler.post {
+                synchronized(ttsLock) {
+                    runCatching { fallbackTts?.stop() }
+                }
+            }
+            coordinator.updateCaptionSpeaking(speaking = false)
+        }
+    }
+
+    fun resumeSpeaking() {
+        if (!_isPaused.value) return
+        val track = synchronized(audioLock) { activeAudioTrack }
+        if (track != null && track.playState == AudioTrack.PLAYSTATE_PAUSED) {
+            _isPaused.value = false
+            runCatching { track.play() }
+            coordinator.updateCaptionSpeaking(speaking = true)
+            return
+        }
+        val textToResume = lastSpokenTextForResume
+        _isPaused.value = false
+        if (textToResume.isNotBlank()) {
+            speakWithCaption(textToResume, allowSpokenAudio = true)
+        }
+    }
 
     fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(
@@ -141,6 +218,8 @@ class CompanionVoiceEngine(
             return
         }
 
+        lastSpokenTextForResume = text
+        _isPaused.value = false
         // Cancel any previous playback immediately for crisp responsiveness
         stopPlaybackOnly()
 
@@ -187,11 +266,12 @@ class CompanionVoiceEngine(
     }
 
     fun stopSpeaking() {
-        stopPlaybackOnly()
+        _isPaused.value = false
+        stopPlaybackOnly(abandonFocus = true)
         coordinator.updateCaptionSpeaking(speaking = false)
     }
 
-    private fun stopPlaybackOnly() {
+    private fun stopPlaybackOnly(abandonFocus: Boolean = true) {
         val job = activeSpeechJob
         activeSpeechJob = null
         job?.cancel()
@@ -211,11 +291,41 @@ class CompanionVoiceEngine(
             }
         }
 
+        if (abandonFocus) {
+            abandonTransientDuckingFocus()
+        }
+
         mainHandler.post {
             synchronized(ttsLock) {
                 queuedFallbackSpeech = null
                 runCatching { fallbackTts?.stop() }
             }
+        }
+    }
+
+    private fun requestTransientDuckingFocus() {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener {}
+                .build()
+            activeAudioFocusRequest = req
+            runCatching { am.requestAudioFocus(req) }
+        }
+    }
+
+    private fun abandonTransientDuckingFocus() {
+        val req = activeAudioFocusRequest ?: return
+        activeAudioFocusRequest = null
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { am.abandonAudioFocusRequest(req) }
         }
     }
 
@@ -531,23 +641,26 @@ class CompanionVoiceEngine(
             }
         }
 
-        engine.setSpeechRate(0.96f)
-        engine.setPitch(0.98f)
+        engine.setSpeechRate(localSpeechRate)
+        engine.setPitch(localSpeechPitch)
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 coordinator.updateCaptionSpeaking(speaking = true)
             }
 
             override fun onDone(utteranceId: String?) {
+                abandonTransientDuckingFocus()
                 coordinator.updateCaptionSpeaking(speaking = false)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
+                abandonTransientDuckingFocus()
                 coordinator.updateCaptionSpeaking(speaking = false)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
+                abandonTransientDuckingFocus()
                 coordinator.updateCaptionSpeaking(speaking = false)
             }
         })

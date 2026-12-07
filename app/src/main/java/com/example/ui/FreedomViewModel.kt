@@ -129,11 +129,39 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
     val companionWisdomCard: StateFlow<com.example.companion.SituationalSpiritualWisdomEngine.SituationalWisdomCard> =
         intelligenceCoordinator.currentWisdomCard
 
-    private val _companionBubbleEnabled = MutableStateFlow(fastStore.isCompanionBubbleEnabled())
-    val companionBubbleEnabled: StateFlow<Boolean> = _companionBubbleEnabled.asStateFlow()
-
     private val _companionVoiceSpokenEnabled = MutableStateFlow(fastStore.isCompanionVoiceSpokenEnabled())
     val companionVoiceSpokenEnabled: StateFlow<Boolean> = _companionVoiceSpokenEnabled.asStateFlow()
+
+    private val _localVoiceRate = MutableStateFlow(fastStore.getLocalVoiceSpeechRate())
+    private val _localVoicePitch = MutableStateFlow(fastStore.getLocalVoicePitch())
+    private val _deviceProfileOverride = MutableStateFlow(fastStore.getDevicePerformanceProfileOverride())
+    private val _autoInvokeConfig = MutableStateFlow(fastStore.readAutoInvokeConfig())
+    private val _preLoadPolicy = MutableStateFlow(fastStore.getPreLoadNetworkPolicy())
+    private val _googleAppTabGuardEnabled = MutableStateFlow(fastStore.isGoogleAppTabGuardEnabled())
+    private val _devotionalVisualsOnlineEnabled = MutableStateFlow(fastStore.isDevotionalVisualsOnlineEnabled())
+    private val _outboundTelemetry = MutableStateFlow(
+        fastStore.readOutboundTelemetryToday(com.example.companion.CompanionMemoryRepository.todayIsoDateKey())
+    )
+    private val _companionStatusBanner = MutableStateFlow<String?>(null)
+    private val _resourceSnapshot = MutableStateFlow(
+        com.example.companion.DeviceResourceProfiler.captureSnapshot(
+            context = application,
+            overrideProfile = fastStore.getDevicePerformanceProfileOverride()
+        )
+    )
+
+    val companionAgentHistory: StateFlow<List<com.example.data.local.AgentTaskExecutionEntity>> =
+        companionMemoryRepository.agentTasksFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList()
+        )
+    val hourlyBehaviorProfiles: StateFlow<List<com.example.data.local.HourlyBehaviorProfileEntity>> =
+        companionMemoryRepository.hourlyBehaviorFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = emptyList()
+        )
 
     private val _systemIntegrity = MutableStateFlow(intelligenceCoordinator.buildSystemIntegrityDiagnostics())
     val systemIntegrity: StateFlow<com.example.companion.SystemIntegrityDiagnostics> = _systemIntegrity.asStateFlow()
@@ -461,6 +489,165 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             themeMode = repository.getThemeMode(),
             contentProtection = repository.getContentProtectionConfig()
         )
+    )
+
+    private val companionCoreBundleFlow = combine(
+        companionPulse,
+        companionWisdomCard,
+        intelligenceCoordinator.currentDevotionalVisual,
+        companionLiveCaption,
+        container.companionVoiceEngine.isPaused
+    ) { pulse, wisdom, visual, caption, paused ->
+        CompanionCoreBundle(pulse, wisdom, visual, caption, paused)
+    }
+
+    private val companionVoiceBundleFlow = combine(
+        companionReasoningMode,
+        companionVoicePersona,
+        liveVoiceState,
+        _companionVoiceSpokenEnabled,
+        combine(_localVoiceRate, _localVoicePitch) { r, p -> r to p }
+    ) { mode, persona, liveState, spoken, tuning ->
+        CompanionVoiceBundle(mode, persona, liveState, spoken, tuning.first, tuning.second)
+    }
+
+    private val companionActivityBundleFlow = combine(
+        container.agentOrchestrator.activePlan,
+        companionAgentHistory,
+        container.preLoadContentInspector.recentPreLoadEvents,
+        companionTurns,
+        companionMemories
+    ) { plan, history, preLoads, turns, memories ->
+        CompanionActivityBundle(plan, history, preLoads, turns, memories)
+    }
+
+    private val companionRhythmBundleFlow = combine(
+        hourlyBehaviorProfiles,
+        container.behavioralRhythmLearner.snapshot,
+        _resourceSnapshot,
+        _deviceProfileOverride,
+        container.optionalLocalLlmBridge.status
+    ) { hourly, rhythm, resSnap, overrideProfile, modelStatus ->
+        CompanionRhythmBundle(hourly, rhythm, resSnap, overrideProfile, modelStatus)
+    }
+
+    private val companionConfigBundleFlow = combine(
+        _autoInvokeConfig,
+        _preLoadPolicy,
+        _googleAppTabGuardEnabled,
+        _devotionalVisualsOnlineEnabled,
+        combine(_outboundTelemetry, _permissions, _companionStatusBanner) { tel, perms, banner ->
+            Triple(tel, perms, banner)
+        }
+    ) { autoInv, preLoad, googleGuard, darshanOnline, extra ->
+        CompanionConfigBundle(
+            autoInvokeConfig = autoInv,
+            preLoadPolicy = preLoad,
+            googleAppTabGuardEnabled = googleGuard,
+            devotionalVisualsOnlineEnabled = darshanOnline,
+            outboundTelemetry = extra.first,
+            permissions = extra.second,
+            statusBanner = extra.third
+        )
+    }
+
+    val companionOsUiState: StateFlow<com.example.ui.screens.companion.CompanionOsUiState> = combine(
+        companionCoreBundleFlow,
+        companionVoiceBundleFlow,
+        companionActivityBundleFlow,
+        companionRhythmBundleFlow,
+        companionConfigBundleFlow
+    ) { core, voice, act, rhythm, cfg ->
+        val perms = cfg.permissions
+        com.example.ui.screens.companion.CompanionOsUiState(
+            pulse = core.pulse,
+            wisdomCard = core.wisdom,
+            devotionalVisual = core.visual,
+            liveCaption = core.caption,
+            isSpeechPaused = core.paused,
+            reasoningMode = voice.mode,
+            voicePersona = voice.persona,
+            liveVoiceState = voice.liveState,
+            voiceSpokenEnabled = voice.spoken,
+            localVoiceRate = voice.rate,
+            localVoicePitch = voice.pitch,
+            activeAgentPlan = act.plan,
+            agentTaskHistory = act.history,
+            recentPreLoadEvents = act.preLoads,
+            conversationHistory = act.turns,
+            memories = act.memories,
+            hourlyProfiles = rhythm.hourly,
+            rhythmSnapshot = rhythm.rhythm,
+            resourceSnapshot = rhythm.resourceSnapshot,
+            deviceProfileOverride = rhythm.overrideProfile,
+            localModelStatus = rhythm.modelStatus,
+            autoInvokeConfig = cfg.autoInvokeConfig,
+            preLoadPolicy = cfg.preLoadPolicy,
+            googleAppTabGuardEnabled = cfg.googleAppTabGuardEnabled,
+            devotionalVisualsOnlineEnabled = cfg.devotionalVisualsOnlineEnabled,
+            outboundTelemetry = cfg.outboundTelemetry,
+            accessibilityReady = perms.accessibilityServiceConnected,
+            notificationAccessReady = perms.notificationListenerGranted,
+            dndAccessReady = perms.dndPolicyGranted,
+            micPermissionReady = container.companionVoiceEngine.hasRecordAudioPermission(),
+            statusBanner = cfg.statusBanner
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = com.example.ui.screens.companion.CompanionOsUiState(
+            reasoningMode = companionReasoningMode.value,
+            devotionalVisual = intelligenceCoordinator.currentDevotionalVisual.value,
+            resourceSnapshot = _resourceSnapshot.value,
+            autoInvokeConfig = _autoInvokeConfig.value,
+            preLoadPolicy = _preLoadPolicy.value,
+            googleAppTabGuardEnabled = _googleAppTabGuardEnabled.value,
+            devotionalVisualsOnlineEnabled = _devotionalVisualsOnlineEnabled.value,
+            outboundTelemetry = _outboundTelemetry.value
+        )
+    )
+
+    private data class CompanionCoreBundle(
+        val pulse: com.example.companion.CompanionPulse,
+        val wisdom: com.example.companion.SituationalSpiritualWisdomEngine.SituationalWisdomCard,
+        val visual: com.example.companion.DevotionalVisualCard?,
+        val caption: com.example.companion.LiveCaptionState,
+        val paused: Boolean
+    )
+
+    private data class CompanionVoiceBundle(
+        val mode: com.example.companion.ReasoningBackendMode,
+        val persona: com.example.companion.CompanionVoicePersona,
+        val liveState: com.example.companion.LiveVoiceSessionState,
+        val spoken: Boolean,
+        val rate: Float,
+        val pitch: Float
+    )
+
+    private data class CompanionActivityBundle(
+        val plan: com.example.agent.AgentTaskPlan?,
+        val history: List<com.example.data.local.AgentTaskExecutionEntity>,
+        val preLoads: List<com.example.companion.PreLoadEventRecord>,
+        val turns: List<com.example.companion.CompanionTurn>,
+        val memories: List<com.example.data.local.CompanionMemoryEntity>
+    )
+
+    private data class CompanionRhythmBundle(
+        val hourly: List<com.example.data.local.HourlyBehaviorProfileEntity>,
+        val rhythm: com.example.companion.BehavioralRhythmSnapshot,
+        val resourceSnapshot: com.example.companion.DeviceResourceProfiler.DeviceResourceSnapshot,
+        val overrideProfile: com.example.companion.DevicePerformanceProfile,
+        val modelStatus: com.example.companion.OptionalLocalLlmBridge.LocalModelStatus
+    )
+
+    private data class CompanionConfigBundle(
+        val autoInvokeConfig: com.example.companion.AutoInvokeConfig,
+        val preLoadPolicy: com.example.companion.PreLoadNetworkPolicy,
+        val googleAppTabGuardEnabled: Boolean,
+        val devotionalVisualsOnlineEnabled: Boolean,
+        val outboundTelemetry: com.example.companion.OutboundTelemetryCounters,
+        val permissions: GuardPermissionStatus,
+        val statusBanner: String?
     )
 
     init {
@@ -1052,7 +1239,17 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
     fun refreshCompanionPulse(force: Boolean = false) {
         intelligenceCoordinator.refreshPulseAsync(force = force)
         _systemIntegrity.value = intelligenceCoordinator.buildSystemIntegrityDiagnostics()
-        container.companionBubbleOverlayManager.syncWithPreference()
+        _outboundTelemetry.value = fastStore.readOutboundTelemetryToday(
+            com.example.companion.CompanionMemoryRepository.todayIsoDateKey()
+        )
+        _autoInvokeConfig.value = fastStore.readAutoInvokeConfig()
+        _resourceSnapshot.value = com.example.companion.DeviceResourceProfiler.captureSnapshot(
+            context = getApplication(),
+            overrideProfile = _deviceProfileOverride.value
+        )
+        viewModelScope.launch {
+            runCatching { container.behavioralRhythmLearner.refreshSnapshot() }
+        }
     }
 
     fun hasCompanionMicPermission(): Boolean = container.companionVoiceEngine.hasRecordAudioPermission()
@@ -1067,24 +1264,32 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
     fun sendCompanionMessage(text: String) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
+        _companionStatusBanner.value = null
         viewModelScope.launch {
-            val reply = intelligenceCoordinator.converse(cleaned)
+            val reply = intelligenceCoordinator.converse(cleaned, entryPoint = "COMPANION_TAB")
             container.companionVoiceEngine.speakWithCaption(
                 message = reply.text,
                 allowSpokenAudio = _companionVoiceSpokenEnabled.value
+            )
+            _outboundTelemetry.value = fastStore.readOutboundTelemetryToday(
+                com.example.companion.CompanionMemoryRepository.todayIsoDateKey()
             )
             _systemIntegrity.value = intelligenceCoordinator.buildSystemIntegrityDiagnostics()
         }
     }
 
     fun startCompanionVoiceListening(
-        onPartial: (String) -> Unit,
-        onError: (String) -> Unit
+        onPartial: (String) -> Unit = {},
+        onError: (String) -> Unit = { err -> _companionStatusBanner.value = err }
     ) {
+        _companionStatusBanner.value = null
         container.companionVoiceEngine.beginSingleTurnListening(
             onPartialTranscript = onPartial,
             onFinalTranscript = { transcript -> sendCompanionMessage(transcript) },
-            onFailure = onError
+            onFailure = { err ->
+                _companionStatusBanner.value = err
+                onError(err)
+            }
         )
     }
 
@@ -1092,8 +1297,182 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
         container.companionVoiceEngine.cancelListening()
     }
 
+    fun pauseCompanionSpeaking() {
+        container.companionVoiceEngine.pauseSpeaking()
+    }
+
+    fun resumeCompanionSpeaking() {
+        container.companionVoiceEngine.resumeSpeaking()
+    }
+
     fun stopCompanionSpeaking() {
         container.companionVoiceEngine.stopSpeaking()
+    }
+
+    fun setLocalVoiceTuning(speechRate: Float, pitch: Float) {
+        fastStore.setLocalVoiceSpeechRate(speechRate)
+        fastStore.setLocalVoicePitch(pitch)
+        _localVoiceRate.value = fastStore.getLocalVoiceSpeechRate()
+        _localVoicePitch.value = fastStore.getLocalVoicePitch()
+        container.companionVoiceEngine.setLocalVoiceTuning(_localVoiceRate.value, _localVoicePitch.value)
+    }
+
+    fun setCompanionReasoningMode(mode: com.example.companion.ReasoningBackendMode) {
+        intelligenceCoordinator.setReasoningMode(mode)
+        _messages.tryEmit("AI engine switched to ${mode.label}.")
+    }
+
+    fun startPracticalSevaFocus(durationMinutes: Int = 30) {
+        val defaultProfileId = uiState.value.blocklists.firstOrNull()?.id ?: 1L
+        startSessionNow(
+            label = "Practical Seva · Detach",
+            blocklistId = defaultProfileId,
+            durationMinutes = durationMinutes.coerceIn(10, 180),
+            strictMode = false
+        )
+        viewModelScope.launch {
+            runCatching { container.behavioralRhythmLearner.onPracticalSevaActivated() }
+        }
+        _messages.tryEmit("Put the phone down for ${durationMinutes}m of practical seva & Krishna Smaranam.")
+    }
+
+    fun refreshDarshanVisual() {
+        viewModelScope.launch {
+            val card = intelligenceCoordinator.refreshDevotionalVisual(
+                allowOnline = _devotionalVisualsOnlineEnabled.value
+            )
+            _outboundTelemetry.value = fastStore.readOutboundTelemetryToday(
+                com.example.companion.CompanionMemoryRepository.todayIsoDateKey()
+            )
+            if (card != null) {
+                _messages.tryEmit("Darshan updated: ${card.title}")
+            }
+        }
+    }
+
+    fun approveAgentStep() {
+        container.agentOrchestrator.approveWaitingStep()
+    }
+
+    fun cancelAgentTask() {
+        container.agentOrchestrator.cancelActiveTask()
+    }
+
+    fun retryAgentStep(stepId: String) {
+        container.agentOrchestrator.retryFailedOrManualStep(stepId)
+    }
+
+    fun openAgentManualFallback(settingsAction: String) {
+        val opened = container.agentOrchestrator.openManualFallback(settingsAction)
+        if (!opened) {
+            _messages.tryEmit("Could not open that system settings page on this device.")
+        }
+    }
+
+    fun dismissAgentPlan() {
+        container.agentOrchestrator.dismissCompletedPlan()
+    }
+
+    fun toggleCompanionMemoryPin(entity: com.example.data.local.CompanionMemoryEntity) {
+        val category = com.example.companion.MemoryCategory.fromId(entity.category)
+        saveCompanionMemory(
+            id = entity.id,
+            category = category,
+            title = entity.title,
+            content = entity.content,
+            pinned = !entity.pinned
+        )
+    }
+
+    fun clearCompanionConversationHistory() {
+        intelligenceCoordinator.clearConversation()
+        _messages.tryEmit("Local conversation transcript cleared.")
+    }
+
+    suspend fun buildCompanionMemoryExportText(): String = companionMemoryRepository.buildExportText()
+
+    fun setBehavioralLearningEnabled(enabled: Boolean) {
+        fastStore.setBehavioralLearningEnabled(enabled)
+        viewModelScope.launch {
+            runCatching { container.behavioralRhythmLearner.refreshSnapshot() }
+        }
+        _messages.tryEmit(
+            if (enabled) "24-hour local behavioral rhythm learning enabled."
+            else "Local behavioral rhythm learning paused."
+        )
+    }
+
+    fun clearLearnedBehavioralRhythm() {
+        viewModelScope.launch {
+            runCatching { container.behavioralRhythmLearner.clearLearnedRhythm() }
+            _messages.tryEmit("Cleared all locally learned hourly behavioral data.")
+        }
+    }
+
+    fun setDevicePerformanceProfileOverride(profile: com.example.companion.DevicePerformanceProfile) {
+        fastStore.setDevicePerformanceProfileOverride(profile)
+        _deviceProfileOverride.value = profile
+        _resourceSnapshot.value = com.example.companion.DeviceResourceProfiler.captureSnapshot(
+            context = getApplication(),
+            overrideProfile = profile
+        )
+    }
+
+    fun importLocalModelUri(uri: Uri, displayName: String) {
+        viewModelScope.launch {
+            val res = container.optionalLocalLlmBridge.importModelFromUri(uri, displayName)
+            _resourceSnapshot.value = com.example.companion.DeviceResourceProfiler.captureSnapshot(
+                context = getApplication(),
+                overrideProfile = _deviceProfileOverride.value
+            )
+            res.onSuccess { path ->
+                fastStore.setOptionalLocalModelPath(path)
+                val status = container.optionalLocalLlmBridge.status.value
+                _messages.tryEmit("Imported local model ${status.modelFileName} (${status.modelSizeMb} MB).")
+            }.onFailure { err ->
+                _messages.tryEmit(err.message ?: "Could not import local model file.")
+            }
+        }
+    }
+
+    fun unloadLocalModel() {
+        container.optionalLocalLlmBridge.unloadModel("Released by user")
+        _messages.tryEmit("Optional local model unloaded from RAM.")
+    }
+
+    fun removeLocalModel() {
+        viewModelScope.launch {
+            container.optionalLocalLlmBridge.removeInstalledModel()
+            fastStore.setOptionalLocalModelPath("")
+            _messages.tryEmit("Optional local model removed from storage.")
+        }
+    }
+
+    fun updateAutoInvokeConfig(config: com.example.companion.AutoInvokeConfig) {
+        fastStore.writeAutoInvokeConfig(config)
+        _autoInvokeConfig.value = config
+    }
+
+    fun muteAutoInvokeTwoHours() {
+        container.companionAutoInvoker.muteForHours(2)
+        _autoInvokeConfig.value = fastStore.readAutoInvokeConfig()
+        _messages.tryEmit("Auto-invocation quieted for 2 hours.")
+    }
+
+    fun setPreLoadNetworkPolicy(policy: com.example.companion.PreLoadNetworkPolicy) {
+        fastStore.setPreLoadNetworkPolicy(policy)
+        _preLoadPolicy.value = policy
+        _messages.tryEmit("Pre-Load network policy set to ${policy.label}.")
+    }
+
+    fun setGoogleAppTabGuardEnabled(enabled: Boolean) {
+        fastStore.setGoogleAppTabGuardEnabled(enabled)
+        _googleAppTabGuardEnabled.value = enabled
+    }
+
+    fun setDevotionalVisualsOnlineEnabled(enabled: Boolean) {
+        fastStore.setDevotionalVisualsOnlineEnabled(enabled)
+        _devotionalVisualsOnlineEnabled.value = enabled
     }
 
     fun selectCompanionVoicePersona(persona: com.example.companion.CompanionVoicePersona) {
@@ -1144,18 +1523,6 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
         if (!enabled) {
             container.companionVoiceEngine.stopSpeaking()
         }
-    }
-
-    fun setCompanionBubbleEnabled(enabled: Boolean) {
-        val applied = container.companionBubbleOverlayManager.setBubbleEnabled(enabled)
-        _companionBubbleEnabled.value = enabled && container.companionBubbleOverlayManager.canShowOverlay()
-        _messages.tryEmit(
-            when {
-                !enabled -> "Floating companion bubble turned off."
-                applied -> "Floating companion bubble is now active."
-                else -> "Grant Display Over Other Apps permission to show the floating bubble."
-            }
-        )
     }
 
     fun sendCompanionActionableNotification() {

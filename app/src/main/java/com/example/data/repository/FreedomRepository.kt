@@ -237,7 +237,7 @@ class FreedomRepository(
         if (guard is StrictModePolicy.GuardResult.Denied) return guard
 
         val normalized = DomainBlockMatcher.normalizeAllowRule(rawUrl)
-            ?: return StrictModePolicy.GuardResult.Denied("Enter a valid domain or URL (e.g., wikipedia.org or youtube.com/@channel).")
+            ?: return StrictModePolicy.GuardResult.Denied("Enter a valid domain or URL (e.g., vedabase.io or youtube.com/@channel).")
 
         dao.upsertAllowedWebsite(
             AllowedWebsiteEntity(

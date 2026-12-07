@@ -255,4 +255,86 @@ interface FreedomDao {
         """
     )
     suspend fun pruneOldDailyBehavioralSummaries()
+
+    // --- Persistent Companion Conversation Turns (Bounded 200) ---
+    @Query("SELECT * FROM companion_conversation_turns ORDER BY timestampMs DESC, id DESC LIMIT 200")
+    fun observeConversationTurns(): Flow<List<CompanionConversationTurnEntity>>
+
+    @Query("SELECT * FROM companion_conversation_turns ORDER BY timestampMs ASC, id ASC LIMIT 200")
+    suspend fun getRecentConversationTurns(): List<CompanionConversationTurnEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConversationTurn(turn: CompanionConversationTurnEntity): Long
+
+    @Query("DELETE FROM companion_conversation_turns")
+    suspend fun clearConversationTurns()
+
+    @Query(
+        """
+        DELETE FROM companion_conversation_turns
+        WHERE id NOT IN (
+            SELECT id FROM companion_conversation_turns
+            ORDER BY timestampMs DESC, id DESC
+            LIMIT 200
+        )
+        """
+    )
+    suspend fun pruneExcessConversationTurns()
+
+    // --- Agentic Task Execution History (Bounded 100) ---
+    @Query("SELECT * FROM agent_task_executions ORDER BY updatedAtMs DESC LIMIT 100")
+    fun observeAgentTaskExecutions(): Flow<List<AgentTaskExecutionEntity>>
+
+    @Query("SELECT * FROM agent_task_executions ORDER BY updatedAtMs DESC LIMIT 100")
+    suspend fun getRecentAgentTaskExecutions(): List<AgentTaskExecutionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAgentTaskExecution(task: AgentTaskExecutionEntity)
+
+    @Query("DELETE FROM agent_task_executions")
+    suspend fun clearAgentTaskExecutions()
+
+    @Query(
+        """
+        DELETE FROM agent_task_executions
+        WHERE taskId NOT IN (
+            SELECT taskId FROM agent_task_executions
+            ORDER BY updatedAtMs DESC
+            LIMIT 100
+        )
+        """
+    )
+    suspend fun pruneExcessAgentTaskExecutions()
+
+    // --- Structured Learned Preferences (Bounded 80) ---
+    @Query("SELECT * FROM companion_learned_preferences ORDER BY updatedAtMs DESC LIMIT 80")
+    fun observeLearnedPreferences(): Flow<List<CompanionLearnedPreferenceEntity>>
+
+    @Query("SELECT * FROM companion_learned_preferences ORDER BY updatedAtMs DESC LIMIT 80")
+    suspend fun getAllLearnedPreferences(): List<CompanionLearnedPreferenceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLearnedPreference(pref: CompanionLearnedPreferenceEntity)
+
+    @Query("DELETE FROM companion_learned_preferences WHERE prefKey = :prefKey")
+    suspend fun deleteLearnedPreference(prefKey: String)
+
+    @Query("DELETE FROM companion_learned_preferences")
+    suspend fun clearLearnedPreferences()
+
+    // --- 24-Hour Weekday/Weekend Behavioral Rhythm Heatmap (Max 48 rows) ---
+    @Query("SELECT * FROM hourly_behavior_profile ORDER BY isWeekend ASC, hourOfDay ASC")
+    fun observeHourlyBehaviorProfiles(): Flow<List<HourlyBehaviorProfileEntity>>
+
+    @Query("SELECT * FROM hourly_behavior_profile ORDER BY isWeekend ASC, hourOfDay ASC")
+    suspend fun getAllHourlyBehaviorProfiles(): List<HourlyBehaviorProfileEntity>
+
+    @Query("SELECT * FROM hourly_behavior_profile WHERE hourSlotKey = :slotKey LIMIT 1")
+    suspend fun getHourlyBehaviorProfile(slotKey: String): HourlyBehaviorProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHourlyBehaviorProfile(profile: HourlyBehaviorProfileEntity)
+
+    @Query("DELETE FROM hourly_behavior_profile")
+    suspend fun clearHourlyBehaviorProfiles()
 }

@@ -56,9 +56,16 @@ class UnifiedIntelligenceCoordinator(
     private val researchAgent: CompanionResearchAgent = CompanionResearchAgent(semanticIntentEngine),
     private val cloudSpecialist: OptionalCloudSpecialist = DisabledCloudSpecialist,
     private val preLoadInspector: PreLoadContentInspector = PreLoadContentInspector(semanticIntentEngine, visualClassifier),
+    private val localConversationalEngine: LocalConversationalEngine = LocalConversationalEngine(),
+    private val behavioralRhythmLearner: BehavioralRhythmLearner? = null,
+    private val devotionalVisualFetcher: DevotionalVisualFetcher? = null,
+    private val optionalLocalLlmBridge: OptionalLocalLlmBridge? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     private val stateLock = Any()
+
+    @Volatile
+    var agentOrchestrator: com.example.agent.AgentOrchestrator? = null
 
     // Controlled RAM-only shared context blackboard
     private val _sharedContext = MutableStateFlow(SharedIntelligenceContext())
@@ -74,29 +81,38 @@ class UnifiedIntelligenceCoordinator(
     )
     val autonomyConfig: StateFlow<CompanionAutonomyConfig> = _autonomyConfig.asStateFlow()
 
-    // Hybrid conversational reasoning backend mode (switched naturally via voice/text — no cluttered toggle)
+    // Local-first conversational reasoning backend mode (100% LOCAL_ONLY by default — independent of Gemini)
     private val _reasoningMode = MutableStateFlow(
-        fastStore?.getReasoningBackendMode() ?: ReasoningBackendMode.HYBRID_LOCAL_DECIDES
+        fastStore?.getReasoningBackendMode() ?: ReasoningBackendMode.LOCAL_ONLY
     )
     val reasoningMode: StateFlow<ReasoningBackendMode> = _reasoningMode.asStateFlow()
 
-    // Selected natural voice persona for Gemini Live & Gemini 3.8 Neural TTS
+    // Selected natural voice persona for optional Gemini Live Audio
     private val _voicePersona = MutableStateFlow(
         fastStore?.getCompanionVoicePersona() ?: CompanionVoicePersona.CHARON
     )
     val voicePersona: StateFlow<CompanionVoicePersona> = _voicePersona.asStateFlow()
 
-    // Bounded multi-turn conversation history (RAM-only, max 20 turns)
+    // Persisted multi-turn conversation history shared across all 4 entry points
     private val _conversationTurns = MutableStateFlow<List<CompanionTurn>>(emptyList())
     val conversationTurns: StateFlow<List<CompanionTurn>> = _conversationTurns.asStateFlow()
 
-    // Live spoken / reviewable caption state shared across Workspace, Voice Activity, and Floating Bubble
+    // Live spoken / reviewable caption state shared across Companion Presence, Quick Settings & Voice Sheet
     private val _liveCaption = MutableStateFlow(LiveCaptionState())
     val liveCaption: StateFlow<LiveCaptionState> = _liveCaption.asStateFlow()
 
     // Suppresses proactive notifications while an interactive conversation is actively underway
     private val _isConversationActive = MutableStateFlow(false)
     val isConversationActive: StateFlow<Boolean> = _isConversationActive.asStateFlow()
+
+    // Current ISKCON / Gaudiya Vaishnava devotional visual card (offline bundled + optional LiteRT-verified online darshan)
+    private val _currentDevotionalVisual = MutableStateFlow<DevotionalVisualCard?>(
+        devotionalVisualFetcher?.selectCardForContext(
+            Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+            AdaptiveVigilancePosture.CALM
+        )
+    )
+    val currentDevotionalVisual: StateFlow<DevotionalVisualCard?> = _currentDevotionalVisual.asStateFlow()
 
     // Non-random situational spiritual wisdom card synced to current activity & context
     private val _currentWisdomCard = MutableStateFlow(
@@ -149,10 +165,41 @@ class UnifiedIntelligenceCoordinator(
             runCatching {
                 cachedMemories = memoryRepository.getAllMemories()
                 cachedRecentSummaries = memoryRepository.getRecentDailySummaries()
+                val persistedTurns = memoryRepository.getRecentConversationTurns().takeLast(24)
+                if (persistedTurns.isNotEmpty() && _conversationTurns.value.isEmpty()) {
+                    _conversationTurns.value = persistedTurns.map { entity ->
+                        CompanionTurn(
+                            id = entity.id.toString(),
+                            isUser = entity.isUser,
+                            text = entity.text,
+                            backendLabel = entity.backendLabel,
+                            timestampMs = entity.timestampMs,
+                            entryPoint = entity.entryPoint
+                        )
+                    }
+                }
+                val rhythm = behavioralRhythmLearner?.refreshSnapshot() ?: BehavioralRhythmSnapshot()
+                devotionalVisualFetcher?.let { fetcher ->
+                    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                    _currentDevotionalVisual.value = fetcher.selectCardForContext(hour, rhythm.posture)
+                }
                 refreshPowerState()
                 rebuildPulse(force = true)
             }
         }
+    }
+
+    suspend fun refreshDevotionalVisual(allowOnline: Boolean): DevotionalVisualCard? {
+        val fetcher = devotionalVisualFetcher ?: return _currentDevotionalVisual.value
+        val onlineCard = if (allowOnline) fetcher.fetchFreshVerifiedIskconDarshan(true) else null
+        val resolved = onlineCard ?: run {
+            val offline = fetcher.getOfflineBundledCards()
+            val curId = _currentDevotionalVisual.value?.id
+            val nextIdx = (offline.indexOfFirst { it.id == curId } + 1) % offline.size
+            offline[nextIdx]
+        }
+        _currentDevotionalVisual.value = resolved
+        return resolved
     }
 
     /**
@@ -621,26 +668,21 @@ class UnifiedIntelligenceCoordinator(
         _conversationTurns.value = emptyList()
         _liveCaption.value = LiveCaptionState(
             activeBackendLabel = _reasoningMode.value.label,
-            voiceEngineLabel = "Gemini Natural Voice · ${_voicePersona.value.displayName}"
+            voiceEngineLabel = "Local Offline Voice"
         )
+        scope.launch {
+            runCatching { memoryRepository.clearConversationHistory() }
+        }
     }
 
     /**
-     * Unified multi-turn conversational entry point shared by the Companion Workspace,
-     * Actionable Notifications (`RemoteInput`), Voice Reply Activity, and Optional Floating Bubble.
-     *
-     * Routing order:
-     *  1. Tier-1 Safety Guard (local deterministic + semantic — never helps with explicit/bypass queries)
-     *  2. Conversational Backend Switch ("switch to Firebase AI", "use local AI", "hybrid mode")
-     *  3. Pre-load link / YouTube safety verification before opening
-     *  4. Monthly threat-intelligence sync command
-     *  5. Situational spiritual wisdom (Srila Prabhupada, Premanand Maharaj, Amarendra Prabhu, Bhagavatam, Gita)
-     *  6. Local AI Core decides whether Firebase AI Logic is genuinely required (or uses Firebase AI directly
-     *     when user requested it), always sanitizing outbound text and falling back cleanly offline.
+     * Unified multi-turn conversational & agentic entry point shared across all 4 gateways
+     * (Companion Tab, Quick Settings Tile, Actionable Notification, Launcher Shortcuts).
      */
     suspend fun converse(
         userInput: String,
-        onStreamingCaption: ((String) -> Unit)? = null
+        onStreamingCaption: ((String) -> Unit)? = null,
+        entryPoint: String = "COMPANION_TAB"
     ): CompanionTurn {
         val trimmed = userInput.trim()
         if (trimmed.isEmpty()) {
@@ -649,8 +691,9 @@ class UnifiedIntelligenceCoordinator(
                 id = UUID.randomUUID().toString(),
                 isUser = false,
                 text = wisdom.spokenMessage,
-                backendLabel = "Local AI Core",
-                wisdomCard = wisdom
+                backendLabel = "Local AI Core (Offline)",
+                wisdomCard = wisdom,
+                entryPoint = entryPoint
             )
         }
 
@@ -658,13 +701,15 @@ class UnifiedIntelligenceCoordinator(
             id = UUID.randomUUID().toString(),
             isUser = true,
             text = trimmed,
-            backendLabel = "You"
+            backendLabel = "You",
+            entryPoint = entryPoint
         )
         appendTurn(userTurn)
+        persistTurnAsync(userTurn)
         _liveCaption.update {
             it.copy(
                 isThinking = true,
-                currentCaptionText = "Thinking…",
+                currentCaptionText = "Listening & reasoning locally…",
                 updatedAtMs = System.currentTimeMillis()
             )
         }
@@ -672,34 +717,34 @@ class UnifiedIntelligenceCoordinator(
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val growth = _companionPulse.value.growthSummary
 
-        // 1. Conversational backend switch (NO cluttered UI toggle — pure backend switch!)
+        // 1. Conversational backend switch
         val requestedMode = parseBackendSwitchCommand(trimmed)
         if (requestedMode != null) {
             setReasoningMode(requestedMode)
             val replyText = when (requestedMode) {
                 ReasoningBackendMode.FIREBASE_AI_PREFERRED ->
                     if (cloudSpecialist.isApprovedAndEnabled) {
-                        "Switched to Firebase AI Logic for complex conversations. Screenshots, accessibility data, and all protection shields remain 100% local on your device."
+                        "Switched to optional Firebase AI Logic for complex conversations. Screenshots, accessibility data, personal secrets, and all protection shields remain 100% local on your device."
                     } else {
-                        "Preference saved for Firebase AI Logic, though cloud reasoning is currently offline; Local AI Core will assist seamlessly."
+                        "Preference saved for optional Firebase AI Logic, though cloud reasoning is currently offline; Local AI Core will assist seamlessly."
                     }
                 ReasoningBackendMode.LOCAL_ONLY ->
-                    "Switched to Local AI Core. Everything now runs completely offline on your device with zero cloud calls."
+                    "Switched to Local AI Core (100% Offline). Everything runs privately on your device with zero cloud calls."
                 ReasoningBackendMode.HYBRID_LOCAL_DECIDES ->
-                    "Switched to Hybrid mode. Local AI Core handles fast, everyday, and spiritual guidance locally and only calls Firebase AI when deeper reasoning is genuinely needed."
+                    "Switched to Hybrid mode. Local AI Core handles everyday, agentic, and spiritual guidance offline and only calls optional cloud AI when deeper open-ended reasoning is needed."
             }
-            return finalizeAssistantTurn(replyText, "Local AI Core · Backend Switch", null, onStreamingCaption)
+            return finalizeAssistantTurn(replyText, "Local AI Core · Backend Switch", null, onStreamingCaption, entryPoint)
         }
 
-        // 1b. Conversational natural voice persona switch (e.g. "use Aoede voice", "switch voice to Charon")
+        // 1b. Conversational voice persona switch
         val requestedPersona = parseVoicePersonaCommand(trimmed)
         if (requestedPersona != null) {
             setVoicePersona(requestedPersona)
-            val replyText = "Switched natural voice to ${requestedPersona.displayName} (${requestedPersona.styleHint})."
-            return finalizeAssistantTurn(replyText, "Natural Voice · ${requestedPersona.displayName}", null, onStreamingCaption)
+            val replyText = "Switched optional Live Audio persona to ${requestedPersona.displayName} (${requestedPersona.styleHint})."
+            return finalizeAssistantTurn(replyText, "Voice · ${requestedPersona.displayName}", null, onStreamingCaption, entryPoint)
         }
 
-        // 2. Tier-1 Safety Guard (strictly local, before any cloud call or research)
+        // 2. Tier-1 Safety Guard (strictly local, before any agentic action or cloud call)
         val adultCheck = InAppAdultFilterEngine.evaluateQueryOrUrl(trimmed)
         val semCheck = semanticIntentEngine.evaluate(utterance = trimmed, recordInContext = false)
         if (adultCheck.isFlagged || semCheck.verdict == AiVerdict.UNSAFE) {
@@ -707,8 +752,34 @@ class UnifiedIntelligenceCoordinator(
                 SituationalSpiritualWisdomEngine.SpiritualSituation.URGE_OR_BLOCK_RECOVERY
             )
             _currentWisdomCard.value = recoveryCard
+            scope.launch {
+                runCatching { behavioralRhythmLearner?.onRiskOrShieldEvent("COMPANION_QUERY_BLOCK") }
+            }
             val replyText = "I cannot help open or search for that content because Smaranam protects your clarity and purity. ${recoveryCard.spokenMessage}"
-            return finalizeAssistantTurn(replyText, "Local AI Shield", recoveryCard, onStreamingCaption)
+            return finalizeAssistantTurn(replyText, "Local AI Shield", recoveryCard, onStreamingCaption, entryPoint)
+        }
+
+        // 2b. Full 7-Stage Android-Wide Agentic Command Execution (local NLU + real Android APIs)
+        val agentPlan = agentOrchestrator?.tryHandleCommand(trimmed)
+        if (agentPlan != null) {
+            val agentReply = when (agentPlan.status) {
+                com.example.agent.AgentTaskStatus.WAITING_CONFIRMATION -> {
+                    val waitingStep = agentPlan.steps.firstOrNull {
+                        it.status == com.example.agent.AgentStepStatus.WAITING_CONFIRMATION
+                    }
+                    "I prepared your action plan (${agentPlan.steps.size} steps). Please tap Approve to confirm: ${waitingStep?.detail ?: agentPlan.finalSummary}"
+                }
+                com.example.agent.AgentTaskStatus.NEEDS_CLARIFICATION ->
+                    agentPlan.clarificationQuestion.orEmpty().ifBlank { agentPlan.finalSummary }
+                com.example.agent.AgentTaskStatus.COMPLETED ->
+                    agentPlan.finalSummary.ifBlank { "Done — all requested Android actions were verified." }
+                com.example.agent.AgentTaskStatus.PARTIAL_MANUAL_FALLBACK ->
+                    agentPlan.finalSummary.ifBlank { "I opened the right Android settings screen so you can finish the protected step manually." }
+                com.example.agent.AgentTaskStatus.FAILED ->
+                    agentPlan.finalSummary.ifBlank { "That command could not be completed safely on this device." }
+                else -> agentPlan.finalSummary.ifBlank { "Working on your request." }
+            }
+            return finalizeAssistantTurn(agentReply, "Local Android Agent", null, onStreamingCaption, entryPoint)
         }
 
         // 3. Explicit URL / YouTube pre-load safety inspection BEFORE opening
@@ -727,7 +798,7 @@ class UnifiedIntelligenceCoordinator(
                 AiVerdict.UNCERTAIN ->
                     "Pre-load check could not fully verify this link (${verdict.reason}). Smaranam's live on-screen and visual shields will stay armed if you open it."
             }
-            return finalizeAssistantTurn(replyText, "Local Pre-Load Inspector", null, onStreamingCaption)
+            return finalizeAssistantTurn(replyText, "Local Pre-Load Inspector", null, onStreamingCaption, entryPoint)
         }
 
         // 4. Monthly threat-intelligence refresh command
@@ -738,7 +809,7 @@ class UnifiedIntelligenceCoordinator(
             val status = runMonthlyThreatResearchNow()
             val replyText = status?.summary
                 ?: "Local verified evasion patterns are active (${InAppAdultFilterEngine.getMonthlyThreatPatternCount()} signatures)."
-            return finalizeAssistantTurn(replyText, "Monthly Threat Research", null, onStreamingCaption)
+            return finalizeAssistantTurn(replyText, "Monthly Threat Research", null, onStreamingCaption, entryPoint)
         }
 
         // 5. Situational spiritual wisdom / teacher guidance (100% local, zero latency)
@@ -748,16 +819,21 @@ class UnifiedIntelligenceCoordinator(
             hourOfDay = hour,
             userPrompt = trimmed
         )
-        if (isDirectSpiritualOrWisdomRequest(lower)) {
-            _currentWisdomCard.value = situationalCard
-            val replyText = "${situationalCard.spokenMessage} (${situationalCard.scriptureCitation})"
-            return finalizeAssistantTurn(replyText, "Local Gaudiya Wisdom Engine", situationalCard, onStreamingCaption)
-        }
 
-        // 6. Selective Hybrid Routing: Local AI Core decides whether Firebase AI Logic is genuinely required
+        // 6. Selective Opt-In Cloud Escalation (ONLY if user explicitly switched off LOCAL_ONLY)
         val mode = _reasoningMode.value
         val escalateToCloud = shouldEscalateToFirebaseAi(trimmed, mode)
         if (escalateToCloud && cloudSpecialist.isApprovedAndEnabled) {
+            // Tier-1 Outbound Privacy Firewall: HARD-BLOCK OTPs, bank/card, UPI, PAN, Aadhaar, passwords, API keys!
+            if (FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(trimmed)) {
+                fastStore?.recordOutboundTelemetry(
+                    todayKey = CompanionMemoryRepository.todayIsoDateKey(),
+                    addFirewallBlocked = 1
+                )
+                val localSafeReply = "Privacy Firewall blocked cloud escalation because your message looks like it contains sensitive credentials or financial/ID numbers. I answered strictly offline on your device instead. Never share OTPs, cards, or passwords with cloud services."
+                return finalizeAssistantTurn(localSafeReply, "Local Privacy Firewall (Offline)", situationalCard, onStreamingCaption, entryPoint)
+            }
+
             val goalHints = cachedMemories
                 .filter { it.category == MemoryCategory.GOAL.id || it.category == MemoryCategory.SPIRITUAL_PRACTICE.id }
                 .map { "${it.title}: ${it.content}" }
@@ -773,7 +849,7 @@ class UnifiedIntelligenceCoordinator(
                         _liveCaption.update {
                             it.copy(
                                 isThinking = false,
-                                activeBackendLabel = "Firebase AI Logic",
+                                activeBackendLabel = "Optional Cloud AI",
                                 currentCaptionText = partial,
                                 updatedAtMs = System.currentTimeMillis()
                             )
@@ -792,19 +868,61 @@ class UnifiedIntelligenceCoordinator(
             if (cloudResult.isSuccess) {
                 val reply = cloudResult.getOrNull().orEmpty()
                 if (reply.isNotBlank()) {
-                    return finalizeAssistantTurn(reply, "Firebase AI Logic", situationalCard, onStreamingCaption)
+                    fastStore?.recordOutboundTelemetry(
+                        todayKey = CompanionMemoryRepository.todayIsoDateKey(),
+                        addCloudAi = 1
+                    )
+                    return finalizeAssistantTurn(reply, "Optional Cloud AI", situationalCard, onStreamingCaption, entryPoint)
                 }
             }
         }
 
-        // 7. Fast Local AI Fallback / Primary Local Response (status, research, or offline continuity)
-        val localReply = buildLocalIntelligentReply(trimmed, lower, growth, situationalCard)
+        // 7. Primary 100% Local Offline Conversational Engine (<50ms, BM25 scripture + memory + rhythm + detachment)
+        val currentMemories = runCatching { memoryRepository.getAllMemories() }.getOrDefault(cachedMemories)
+        cachedMemories = currentMemories
+        val learnedPrefs = runCatching { memoryRepository.getAllLearnedPreferences() }.getOrDefault(emptyList())
+        val rhythmSnapshot = behavioralRhythmLearner?.snapshot?.value ?: BehavioralRhythmSnapshot()
+
+        val localResult = localConversationalEngine.respond(
+            userText = trimmed,
+            recentTurns = _conversationTurns.value.dropLast(1),
+            memories = currentMemories,
+            preferences = learnedPrefs,
+            sharedContext = _sharedContext.value,
+            growthSummary = growth,
+            rhythmSnapshot = rhythmSnapshot,
+            hourOfDay = hour
+        )
+        localResult.memoryToSave?.let { (title, content) ->
+            scope.launch {
+                runCatching {
+                    memoryRepository.saveUserMemory(
+                        id = 0L,
+                        category = MemoryCategory.GOAL,
+                        title = title,
+                        content = content,
+                        pinned = true,
+                        source = "COMPANION_LOCAL"
+                    )
+                    cachedMemories = memoryRepository.getAllMemories()
+                }
+            }
+        }
+        if (localResult.prefersDevotionalVisual) {
+            scope.launch {
+                runCatching {
+                    refreshDevotionalVisual(allowOnline = fastStore?.isDevotionalVisualsOnlineEnabled() ?: true)
+                }
+            }
+        }
+        val finalWisdom = localResult.wisdomCard ?: situationalCard
+        _currentWisdomCard.value = finalWisdom
         val backendTag = if (escalateToCloud && mode != ReasoningBackendMode.LOCAL_ONLY) {
             "Local AI Core (Offline Fallback)"
         } else {
-            "Local AI Core"
+            localResult.backendLabel
         }
-        return finalizeAssistantTurn(localReply, backendTag, situationalCard, onStreamingCaption)
+        return finalizeAssistantTurn(localResult.spokenAndDisplayedText, backendTag, finalWisdom, onStreamingCaption, entryPoint)
     }
 
     suspend fun inspectLinkOrVideoBeforeOpening(
@@ -872,16 +990,19 @@ class UnifiedIntelligenceCoordinator(
         replyText: String,
         backendLabel: String,
         wisdomCard: SituationalSpiritualWisdomEngine.SituationalWisdomCard?,
-        onStreamingCaption: ((String) -> Unit)?
+        onStreamingCaption: ((String) -> Unit)?,
+        entryPoint: String = "COMPANION_TAB"
     ): CompanionTurn {
         val turn = CompanionTurn(
             id = UUID.randomUUID().toString(),
             isUser = false,
             text = replyText,
             backendLabel = backendLabel,
-            wisdomCard = wisdomCard
+            wisdomCard = wisdomCard,
+            entryPoint = entryPoint
         )
         appendTurn(turn)
+        persistTurnAsync(turn)
         _liveCaption.update { cur ->
             cur.copy(
                 isThinking = false,
@@ -896,7 +1017,22 @@ class UnifiedIntelligenceCoordinator(
     }
 
     private fun appendTurn(turn: CompanionTurn) {
-        _conversationTurns.update { current -> (current + turn).takeLast(20) }
+        _conversationTurns.update { current -> (current + turn).takeLast(24) }
+    }
+
+    private fun persistTurnAsync(turn: CompanionTurn) {
+        scope.launch {
+            runCatching {
+                memoryRepository.appendConversationTurn(
+                    turnUid = turn.id,
+                    isUser = turn.isUser,
+                    text = turn.text,
+                    backendLabel = turn.backendLabel,
+                    entryPoint = turn.entryPoint,
+                    timestampMs = turn.timestampMs
+                )
+            }
+        }
     }
 
     fun buildSpecialistSnapshots(nowWall: Long = System.currentTimeMillis()): List<SpecialistSnapshot> {

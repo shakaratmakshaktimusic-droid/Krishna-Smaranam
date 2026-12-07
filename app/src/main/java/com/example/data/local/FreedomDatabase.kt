@@ -22,9 +22,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         YouTubeVideoChannelCacheEntity::class,
         SafeSearchProviderRuleEntity::class,
         CompanionMemoryEntity::class,
-        DailyBehavioralSummaryEntity::class
+        DailyBehavioralSummaryEntity::class,
+        CompanionConversationTurnEntity::class,
+        AgentTaskExecutionEntity::class,
+        CompanionLearnedPreferenceEntity::class,
+        HourlyBehaviorProfileEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class FreedomDatabase : RoomDatabase() {
@@ -135,6 +139,85 @@ abstract class FreedomDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive upgrade from v5 -> v6 adding persistent conversation turns,
+         * agentic task execution history, learned preferences, and the 24-hour
+         * weekday/weekend behavioral rhythm profile.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `companion_conversation_turns` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `turnUid` TEXT NOT NULL,
+                        `isUser` INTEGER NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `backendLabel` TEXT NOT NULL,
+                        `entryPoint` TEXT NOT NULL,
+                        `scriptureCitation` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_companion_conversation_turns_timestampMs` ON `companion_conversation_turns` (`timestampMs`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `agent_task_executions` (
+                        `taskId` TEXT NOT NULL,
+                        `commandText` TEXT NOT NULL,
+                        `intentSummary` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `completedSteps` INTEGER NOT NULL,
+                        `totalSteps` INTEGER NOT NULL,
+                        `riskLevel` TEXT NOT NULL,
+                        `verificationSummary` TEXT NOT NULL,
+                        `backendLabel` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`taskId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_agent_task_executions_updatedAtMs` ON `agent_task_executions` (`updatedAtMs`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `companion_learned_preferences` (
+                        `prefKey` TEXT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `valueText` TEXT NOT NULL,
+                        `confidence` REAL NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`prefKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `hourly_behavior_profile` (
+                        `hourSlotKey` TEXT NOT NULL,
+                        `isWeekend` INTEGER NOT NULL,
+                        `hourOfDay` INTEGER NOT NULL,
+                        `activeUsageMinutes` INTEGER NOT NULL,
+                        `focusMinutes` INTEGER NOT NULL,
+                        `distractionPauses` INTEGER NOT NULL,
+                        `rapidScrollBursts` INTEGER NOT NULL,
+                        `preLoadBlocks` INTEGER NOT NULL,
+                        `attachmentAlerts` INTEGER NOT NULL,
+                        `triggerChainCountsCsv` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`hourSlotKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): FreedomDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -142,7 +225,7 @@ abstract class FreedomDatabase : RoomDatabase() {
                     FreedomDatabase::class.java,
                     "freedom_blocker.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

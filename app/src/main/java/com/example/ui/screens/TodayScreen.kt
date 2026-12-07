@@ -162,7 +162,7 @@ fun TodayScreen(
     onOpenSettingsPermissions: () -> Unit,
     onOpenContentProtection: () -> Unit = {},
     companionPulseFlow: StateFlow<CompanionPulse> = remember { MutableStateFlow(CompanionPulse()) },
-    onOpenCompanion: (CompanionWorkspaceTab, String) -> Unit = { _, _ -> },
+    onOpenCompanion: () -> Unit = {},
     onCompanionFeedback: (Boolean, CompanionInterventionKind) -> Unit = { _, _ -> },
     onApproveCompanionAction: (CompanionActionProposal) -> Unit = {},
     modifier: Modifier = Modifier

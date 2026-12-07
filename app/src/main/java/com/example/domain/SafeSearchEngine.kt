@@ -164,7 +164,7 @@ object SafeSearchEngine {
     )
 
     private val NON_SEARCH_QUERY_HOSTS = setOf(
-        "youtube.com", "youtu.be", "wikipedia.org", "github.com",
+        "youtube.com", "youtu.be", "github.com",
         "stackoverflow.com", "amazon.com", "amazon.in", "flipkart.com",
         "reddit.com", "linkedin.com", "docs.google.com", "drive.google.com",
         "mail.google.com", "calendar.google.com", "maps.google.com",

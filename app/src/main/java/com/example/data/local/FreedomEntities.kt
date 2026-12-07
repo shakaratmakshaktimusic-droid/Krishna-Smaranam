@@ -212,3 +212,78 @@ data class DailyBehavioralSummaryEntity(
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
+/**
+ * Persisted local conversation turns for continuous cross-entry-point Companion sessions.
+ * Bounded to 200 turns locally, excluded from cloud backup.
+ */
+@Entity(
+    tableName = "companion_conversation_turns",
+    indices = [Index("timestampMs")]
+)
+data class CompanionConversationTurnEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val turnUid: String,
+    val isUser: Boolean,
+    val text: String,
+    val backendLabel: String,
+    val entryPoint: String = "COMPANION_TAB",
+    val scriptureCitation: String = "",
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Persisted history of Android-wide Agentic task executions (plan, status, steps, verification).
+ * Bounded to 100 entries locally so storage stays tiny and auditable.
+ */
+@Entity(
+    tableName = "agent_task_executions",
+    indices = [Index("updatedAtMs")]
+)
+data class AgentTaskExecutionEntity(
+    @PrimaryKey val taskId: String,
+    val commandText: String,
+    val intentSummary: String,
+    val status: String,
+    val completedSteps: Int = 0,
+    val totalSteps: Int = 0,
+    val riskLevel: String = "SAFE_AUTO",
+    val verificationSummary: String = "",
+    val backendLabel: String = "Local Agent",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Structured learned user preferences (tone, detachment goal, preferred devotional topics,
+ * voice cadence, auto-invocation sensitivity). Bounded to 80 items locally.
+ */
+@Entity(tableName = "companion_learned_preferences")
+data class CompanionLearnedPreferenceEntity(
+    @PrimaryKey val prefKey: String,
+    val label: String,
+    val valueText: String,
+    val confidence: Float = 1.0f,
+    val source: String = "USER",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Compact 24-hour x weekday/weekend behavioral rhythm heatmap ("WD_00".."WE_23", max 48 rows).
+ * Stores ONLY abstract numerical counts and high-level category transitions (never URLs or text).
+ */
+@Entity(tableName = "hourly_behavior_profile")
+data class HourlyBehaviorProfileEntity(
+    @PrimaryKey val hourSlotKey: String,
+    val isWeekend: Boolean = false,
+    val hourOfDay: Int = 0,
+    val activeUsageMinutes: Int = 0,
+    val focusMinutes: Int = 0,
+    val distractionPauses: Int = 0,
+    val rapidScrollBursts: Int = 0,
+    val preLoadBlocks: Int = 0,
+    val attachmentAlerts: Int = 0,
+    val triggerChainCountsCsv: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+

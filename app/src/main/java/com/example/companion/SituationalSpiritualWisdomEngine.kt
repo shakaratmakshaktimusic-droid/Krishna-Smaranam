@@ -23,6 +23,7 @@ object SituationalSpiritualWisdomEngine {
     enum class SpiritualSituation(val label: String) {
         URGE_OR_BLOCK_RECOVERY("Protecting Purity & Overcoming Urge"),
         LATE_NIGHT_OR_SCROLL_FATIGUE("Stepping Back from Restless Scrolling"),
+        PHONE_DETACHMENT_AND_SEVA("Detaching from Phone for Practical Seva"),
         STUDY_AND_FOCUS_MOMENTUM("Steady Focus & Constructive Study"),
         MIND_RESTLESSNESS_OR_ANXIETY("Calming a Wandering Mind"),
         DEVOTIONAL_STUDY_AND_GRATITUDE("Srimad Bhagavatam & Devotional Joy"),
@@ -33,6 +34,7 @@ object SituationalSpiritualWisdomEngine {
         SRILA_PRABHUPADA("Srila Prabhupada"),
         PREMANAND_MAHARAJ("Premanand Maharaj"),
         AMARENDRA_PRABHU("Amarendra Prabhu"),
+        RADHESHYAM_PRABHU("Radheshyam Prabhu"),
         SCRIPTURE_DIRECT("Gaudiya Scripture")
     }
 
@@ -63,6 +65,7 @@ object SituationalSpiritualWisdomEngine {
             lower.contains("prabhupada") -> TeacherFocus.SRILA_PRABHUPADA
             lower.contains("premanand") -> TeacherFocus.PREMANAND_MAHARAJ
             lower.contains("amarendra") -> TeacherFocus.AMARENDRA_PRABHU
+            lower.contains("radheshyam") -> TeacherFocus.RADHESHYAM_PRABHU
             else -> null
         }
 
@@ -71,6 +74,11 @@ object SituationalSpiritualWisdomEngine {
                 lower.contains("tempt") || lower.contains("relapse") || lower.contains("distract") ||
                 sharedContext.recentDistractionPausesLast30m >= 1 ->
                 SpiritualSituation.URGE_OR_BLOCK_RECOVERY
+
+            lower.contains("detach") || lower.contains("put phone down") || lower.contains("seva") ||
+                lower.contains("practical service") || lower.contains("real service") ||
+                lower.contains("screen addiction") || lower.contains("phone attachment") ->
+                SpiritualSituation.PHONE_DETACHMENT_AND_SEVA
 
             lower.contains("scroll") || lower.contains("sleep") || lower.contains("late") ||
                 lower.contains("tired") || sharedContext.recentScrollBurstsLast15m >= 1 ||
@@ -154,6 +162,33 @@ object SituationalSpiritualWisdomEngine {
                     spokenMessage = "Your attention has been moving fast. ${verse?.citation ?: "Srimad-Bhagavatam"} points us toward calm hearing and regulated rest. $guidance",
                     anchorVerse = verse,
                     epistemicNote = "Verified scripture reference paired with a thematic teaching summary."
+                )
+            }
+
+            SpiritualSituation.PHONE_DETACHMENT_AND_SEVA -> {
+                val teacher = preferredTeacher ?: TeacherFocus.RADHESHYAM_PRABHU
+                val verse = findVerse("9.27") ?: findVerse("Upadesamrta, Text 3")
+                val guidance = when (teacher) {
+                    TeacherFocus.SRILA_PRABHUPADA ->
+                        "Core teaching theme (Srila Prabhupada): Real spiritual advancement is shown by practical engagement in Krishna's service—use tools purposefully and do not let idle gadgets steal precious human time."
+                    TeacherFocus.PREMANAND_MAHARAJ ->
+                        "Core teaching theme (Premanand Maharaj): Step away from the screen, chant sincerely, and engage your hands in real duty and service; the heart becomes light when attention is no longer scattered."
+                    TeacherFocus.AMARENDRA_PRABHU ->
+                        "Core teaching theme (Amarendra Prabhu): Treat the phone as a disciplined instrument, never a master. Set it aside and give wholehearted presence to your real-world study and devotional commitments."
+                    else ->
+                        "Core teaching theme (Radheshyam Prabhu): Do not stay attached to the screen or passive consumption—put the phone down, engage in active service, and aim for tangible, practical results in sadhana, study, and duty."
+                }
+                SituationalWisdomCard(
+                    situation = situation,
+                    teacherFocus = teacher,
+                    headline = "Put the phone down for active seva",
+                    scriptureCitation = verse?.citation ?: "Bhagavad-gita 9.27",
+                    scriptureTheme = verse?.englishTranslation
+                        ?: "Whatever you do, whatever you eat, whatever you offer or give away, do that as an offering unto Krishna.",
+                    teacherGuidanceSummary = guidance,
+                    spokenMessage = "Hare Krishna. This is a good moment to detach from the phone and turn toward active service with practical results. $guidance",
+                    anchorVerse = verse,
+                    epistemicNote = "Verified scripture reference paired with a thematic teaching summary (not an invented verbatim quote)."
                 )
             }
 

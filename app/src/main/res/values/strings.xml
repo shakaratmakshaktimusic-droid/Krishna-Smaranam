@@ -2,11 +2,21 @@
 <resources>
     <string name="app_name">Smaranam</string>
 
-    <!-- 4-Tab Navigation -->
+    <!-- 5-Tab Navigation -->
     <string name="nav_today">Today</string>
+    <string name="nav_companion">Companion</string>
     <string name="nav_sessions">Sessions</string>
     <string name="nav_blocklists">Blocklists</string>
     <string name="nav_settings">Settings</string>
+
+    <!-- Android-Wide Companion Entry Points (Quick Settings & App Shortcuts) -->
+    <string name="qs_tile_label">Smaranam</string>
+    <string name="shortcut_talk_short">Talk</string>
+    <string name="shortcut_talk_long">Talk to Smaranam Companion</string>
+    <string name="shortcut_companion_short">Companion</string>
+    <string name="shortcut_companion_long">Open Krishna Smaranam Presence</string>
+    <string name="shortcut_seva_short">Seva Focus</string>
+    <string name="shortcut_seva_long">Put Phone Down · Practical Seva</string>
 
     <!-- Accessibility, Notification Listener & Device Admin -->
     <string name="accessibility_service_label">Smaranam Focus Shield</string>

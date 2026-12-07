@@ -103,12 +103,19 @@ class FirebaseAiLogicSpecialist : OptionalCloudSpecialist {
         abstractGoalHints: List<String>,
         onStreamingDelta: (String) -> Unit
     ): Result<String> {
+        if (containsSensitivePersonalSecrets(sanitizedUserPrompt)) {
+            lastErrorMessage = "Blocked locally by Privacy Firewall"
+            return Result.failure(
+                SecurityException("Sensitive personal secret (OTP, password, UPI, card, or ID) was blocked from leaving this device.")
+            )
+        }
         val cleanPrompt = sanitizeOutboundText(sanitizedUserPrompt)
         if (cleanPrompt.isBlank()) {
             return Result.failure(IllegalArgumentException("Prompt could not be sent safely after privacy sanitization."))
         }
 
         val boundedHistory = recentTurns.takeLast(8).mapNotNull { turn ->
+            if (containsSensitivePersonalSecrets(turn.text)) return@mapNotNull null
             val cleanTurn = sanitizeOutboundText(turn.text)
             if (cleanTurn.isBlank()) null else content(if (turn.isUser) "user" else "model") {
                 text(cleanTurn)
@@ -207,18 +214,45 @@ class FirebaseAiLogicSpecialist : OptionalCloudSpecialist {
         )
 
         private val EMAIL_REGEX = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+        private val UPI_ID_REGEX = Regex("\\b[A-Za-z0-9._-]{2,}@(?:upi|ybl|ibl|axl|okhdfcbank|okaxis|okicici|oksbi|paytm|apl|fbl|icici|sbi|hdfcbank)\\b", RegexOption.IGNORE_CASE)
+        private val CARD_OR_ACCOUNT_REGEX = Regex("\\b(?:\\d[\\s-]?){13,19}\\b")
+        private val AADHAAR_REGEX = Regex("\\b\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}\\b")
+        private val PAN_REGEX = Regex("\\b[A-Z]{5}\\d{4}[A-Z]\\b")
+        private val OTP_CONTEXT_REGEX = Regex("\\b(?:otp|one[- ]?time\\s+password|verification\\s+code|cvv|mpin|upi\\s+pin|atm\\s+pin|passcode|password\\s*(?:is|:|=))\\b", RegexOption.IGNORE_CASE)
+        private val API_KEY_OR_TOKEN_REGEX = Regex("\\b(?:AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{16,}|ghp_[0-9A-Za-z]{20,}|Bearer\\s+[0-9A-Za-z._-]{16,})\\b")
         private val PHONE_REGEX = Regex("\\+?\\d[\\d\\s().-]{8,16}\\d")
         private val PACKAGE_ID_REGEX = Regex("\\b(?:com|org|net|in|io)\\.[a-z0-9_]+(?:\\.[a-z0-9_]+){1,4}\\b")
         private val PRIVATE_URL_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
 
         /**
-         * Tier-1 Outbound Privacy Firewall: strips emails, phone numbers, Android package IDs,
-         * raw URLs, and excessively long dumps before any text leaves the device.
+         * Returns true if [raw] contains high-sensitivity secrets (OTPs, passwords/PINs,
+         * UPI IDs, bank card/account numbers, PAN/Aadhaar IDs, or API keys/tokens).
+         * Cloud escalation is HARD-BLOCKED whenever this returns true.
+         */
+        fun containsSensitivePersonalSecrets(raw: String): Boolean {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return false
+            return OTP_CONTEXT_REGEX.containsMatchIn(trimmed) ||
+                UPI_ID_REGEX.containsMatchIn(trimmed) ||
+                CARD_OR_ACCOUNT_REGEX.containsMatchIn(trimmed) ||
+                AADHAAR_REGEX.containsMatchIn(trimmed) ||
+                PAN_REGEX.containsMatchIn(trimmed) ||
+                API_KEY_OR_TOKEN_REGEX.containsMatchIn(trimmed)
+        }
+
+        /**
+         * Tier-1 Outbound Privacy Firewall: strips emails, UPI IDs, bank cards, Aadhaar/PAN,
+         * API keys, phone numbers, Android package IDs, and raw URLs before any text leaves the device.
          */
         fun sanitizeOutboundText(raw: String): String {
             var clean = raw.trim()
             if (clean.isEmpty()) return ""
+            clean = API_KEY_OR_TOKEN_REGEX.replace(clean, "[redacted-secret]")
+            clean = UPI_ID_REGEX.replace(clean, "[redacted-upi]")
             clean = EMAIL_REGEX.replace(clean, "[redacted-email]")
+            clean = AADHAAR_REGEX.replace(clean, "[redacted-id]")
+            clean = PAN_REGEX.replace(clean, "[redacted-id]")
+            clean = CARD_OR_ACCOUNT_REGEX.replace(clean, "[redacted-card]")
             clean = PHONE_REGEX.replace(clean, "[redacted-number]")
             clean = PACKAGE_ID_REGEX.replace(clean, "[app]")
             clean = PRIVATE_URL_REGEX.replace(clean, "[link]")

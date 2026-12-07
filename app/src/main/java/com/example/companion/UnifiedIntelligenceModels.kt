@@ -276,7 +276,7 @@ enum class ReasoningBackendMode(val id: String, val label: String) {
 
     companion object {
         fun fromId(raw: String?): ReasoningBackendMode =
-            entries.firstOrNull { it.id == raw } ?: HYBRID_LOCAL_DECIDES
+            entries.firstOrNull { it.id == raw } ?: LOCAL_ONLY
     }
 }
 
@@ -287,7 +287,8 @@ data class CompanionTurn(
     val text: String,
     val backendLabel: String,
     val wisdomCard: SituationalSpiritualWisdomEngine.SituationalWisdomCard? = null,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val entryPoint: String = "COMPANION_TAB"
 )
 
 enum class CompanionVoicePersona(
@@ -390,3 +391,95 @@ data class ResearchReport(
     val specialistsUsed: Set<SpecialistRole> = emptySet(),
     val generatedAtMs: Long = System.currentTimeMillis()
 )
+
+// -----------------------------------------------------------------------------
+// Agentic OS Presence, Local Resource Profile, Behavioral Learning & Visuals
+// -----------------------------------------------------------------------------
+
+enum class DevicePerformanceProfile(val id: String, val label: String, val summary: String) {
+    AUTO("AUTO", "Auto (Detect Hardware)", "Adapts automatically to your device RAM and battery"),
+    LOW_END_4GB("LOW_END_4GB", "Featherweight (4 GB RAM)", "Zero persistent ML in RAM; instant on-demand vision only"),
+    BALANCED_6_8GB("BALANCED_6_8GB", "Balanced (6–8 GB RAM)", "Fast LiteRT vision + optional on-demand local model with 90s auto-unload"),
+    HIGH_PERFORMANCE("HIGH_PERFORMANCE", "High Performance (12 GB+)", "Faster multi-specialist local inference with thermal safety");
+
+    companion object {
+        fun fromId(raw: String?): DevicePerformanceProfile =
+            entries.firstOrNull { it.id == raw } ?: AUTO
+    }
+}
+
+enum class PreLoadNetworkPolicy(val id: String, val label: String) {
+    AUTO("AUTO", "Wi-Fi & Mobile Data"),
+    WIFI_ONLY("WIFI_ONLY", "Wi-Fi Only"),
+    OFF("OFF", "Offline Only (No Pre-Load)");
+
+    companion object {
+        fun fromId(raw: String?): PreLoadNetworkPolicy =
+            entries.firstOrNull { it.id == raw } ?: AUTO
+    }
+}
+
+@Immutable
+data class AutoInvokeConfig(
+    val enabled: Boolean = true,
+    val spokenVoiceEnabled: Boolean = true,
+    val attachmentThresholdMinutes: Int = 25,
+    val cooldownMinutes: Int = 35,
+    val quietHoursStartHour: Int = 22,
+    val quietHoursEndHour: Int = 5,
+    val mutedUntilWallMs: Long = 0L
+)
+
+@Immutable
+data class OutboundTelemetryCounters(
+    val dateKey: String = "",
+    val preLoadChecksToday: Int = 0,
+    val devotionalImagesToday: Int = 0,
+    val cloudAiCallsToday: Int = 0,
+    val firewallBlockedSecretsToday: Int = 0
+)
+
+enum class AdaptiveVigilancePosture(val label: String, val guidanceHint: String) {
+    CALM("Calm & Grounded", "Steady rhythm. Remember Krishna in everyday service."),
+    FOCUSED("Deep Focus Rhythm", "You are in one of your strongest focus hours."),
+    HEIGHTENED_VIGILANCE("Heightened Shield", "Learned vulnerability hour — pre-load & visual shields are tightened."),
+    ATTACHMENT_ALERT("Detach & Serve", "Continuous non-study screen time noticed — consider putting the phone down for practical seva.")
+}
+
+@Immutable
+data class BehavioralRhythmSnapshot(
+    val posture: AdaptiveVigilancePosture = AdaptiveVigilancePosture.CALM,
+    val peakUsageHours: List<Int> = emptyList(),
+    val peakFocusHours: List<Int> = emptyList(),
+    val highRiskHours: List<Int> = emptyList(),
+    val topTriggerChains: List<Pair<String, Int>> = emptyList(),
+    val continuousNonStudyMinutes: Int = 0,
+    val practicalSevaSessionsToday: Int = 0,
+    val learningEnabled: Boolean = true,
+    val summaryNote: String = "Learning your natural daily focus & vulnerability rhythm locally on this device."
+)
+
+@Immutable
+data class PreLoadEventRecord(
+    val id: String,
+    val surfaceLabel: String,
+    val actionTaken: String,
+    val blocked: Boolean,
+    val visionVerified: Boolean,
+    val summary: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+@Immutable
+data class DevotionalVisualCard(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val sourceLabel: String,
+    val localDrawableResId: Int? = null,
+    val localCachedFilePath: String? = null,
+    val remoteUrl: String? = null,
+    val verseCitation: String = "",
+    val verifiedByLiteRt: Boolean = true
+)
+

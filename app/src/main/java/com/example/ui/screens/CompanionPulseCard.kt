@@ -62,7 +62,7 @@ import kotlinx.coroutines.flow.StateFlow
 @Composable
 fun CompanionPulseCard(
     companionPulseFlow: StateFlow<CompanionPulse>,
-    onOpenCompanion: (CompanionWorkspaceTab, String) -> Unit,
+    onOpenCompanion: () -> Unit,
     onFeedback: (Boolean, CompanionInterventionKind) -> Unit,
     onApproveAction: (CompanionActionProposal) -> Unit,
     modifier: Modifier = Modifier
@@ -98,7 +98,7 @@ fun CompanionPulseCard(
                 .clip(RoundedCornerShape(12.dp))
                 .clickable {
                     haptics.tap()
-                    onOpenCompanion(CompanionWorkspaceTab.GROWTH, "")
+                    onOpenCompanion()
                 },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -256,7 +256,7 @@ fun CompanionPulseCard(
             OutlinedButton(
                 onClick = {
                     haptics.tap()
-                    onOpenCompanion(CompanionWorkspaceTab.RESEARCH, "")
+                    onOpenCompanion()
                 },
                 shape = RoundedCornerShape(50),
                 border = BorderStroke(1.dp, g.glassBorder),
@@ -273,7 +273,7 @@ fun CompanionPulseCard(
                 )
                 Spacer(Modifier.width(5.dp))
                 Text(
-                    text = "Research",
+                    text = "Companion",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                     color = g.textPrimary,
                     maxLines = 1
@@ -285,7 +285,7 @@ fun CompanionPulseCard(
             TextButton(
                 onClick = {
                     haptics.tap()
-                    onOpenCompanion(CompanionWorkspaceTab.GROWTH, "")
+                    onOpenCompanion()
                 },
                 modifier = Modifier
                     .heightIn(min = 40.dp)

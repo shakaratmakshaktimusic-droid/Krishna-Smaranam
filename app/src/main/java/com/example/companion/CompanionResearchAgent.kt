@@ -43,7 +43,8 @@ object DisabledCloudSpecialist : OptionalCloudSpecialist {
  *
  * Works 100% offline for authentic Gaudiya Vaishnava scriptures (108 Vedabase refs +
  * verified offline shlokas) and enhances study when online via lightweight, zero-SDK
- * public web/Wikipedia/DuckDuckGo/Vedabase/YouTube metadata & chapter/transcript research.
+ * public Vedabase, DuckDuckGo, and YouTube metadata & chapter/transcript research
+ * (strictly excluding Wikipedia and Wikimedia sources to eliminate encyclopedia nudity loopholes).
  *
  * Every query and every fetched snippet is cross-verified by [SemanticIntentEngine] and
  * [InAppAdultFilterEngine] so the agent never retrieves or displays unsafe content.
@@ -144,10 +145,6 @@ class CompanionResearchAgent(
                 } else null
 
                 val topicQuery = cleanTopicQueryForWeb(query)
-                val wikiDeferred = if (!isExplicitUrl && topicQuery.isNotBlank()) {
-                    async { researchWikipedia(topicQuery) }
-                } else null
-
                 val ddgDeferred = if (!isExplicitUrl && topicQuery.isNotBlank()) {
                     async { researchDuckDuckGo(topicQuery) }
                 } else null
@@ -155,7 +152,6 @@ class CompanionResearchAgent(
                 buildList {
                     ytDeferred?.await()?.let { addAll(it) }
                     urlDeferred?.await()?.let { addAll(it) }
-                    wikiDeferred?.await()?.let { addAll(it) }
                     ddgDeferred?.await()?.let { addAll(it) }
                 }
             }
@@ -366,39 +362,6 @@ class CompanionResearchAgent(
         return spiritualTerms.any { lower.contains(it) }
     }
 
-    private fun researchWikipedia(topic: String): List<ResearchCitation> {
-        val encoded = URLEncoder.encode(topic, StandardCharsets.UTF_8.name())
-        val searchJson = httpGet(
-            "https://en.wikipedia.org/w/api.php?action=opensearch&search=$encoded&limit=2&namespace=0&format=json",
-            64_000
-        ) ?: return emptyList()
-
-        val titles = extractOpenSearchTitles(searchJson)
-
-        val results = ArrayList<ResearchCitation>(2)
-        for (title in titles.take(2)) {
-            val slug = URLEncoder.encode(title.replace(' ', '_'), StandardCharsets.UTF_8.name())
-            val summaryRaw = httpGet("https://en.wikipedia.org/api/rest_v1/page/summary/$slug", 64_000) ?: continue
-            val extract = extractJsonStringField(summaryRaw, "extract")?.trim().orEmpty()
-            val pageUrl = extractJsonStringField(summaryRaw, "page")
-                ?.takeIf { it.startsWith("http") }
-                ?: "https://en.wikipedia.org/wiki/$slug"
-            val resolvedTitle = extractJsonStringField(summaryRaw, "title")?.ifBlank { title } ?: title
-            if (extract.length >= 30) {
-                results.add(
-                    ResearchCitation(
-                        title = resolvedTitle,
-                        sourceName = "Wikipedia",
-                        url = pageUrl,
-                        excerpt = extract.take(420),
-                        epistemicKind = EpistemicKind.VERIFIED_SOURCE
-                    )
-                )
-            }
-        }
-        return results
-    }
-
     private fun researchDuckDuckGo(topic: String): List<ResearchCitation> {
         val encoded = URLEncoder.encode(topic, StandardCharsets.UTF_8.name())
         val raw = httpGet(
@@ -412,7 +375,7 @@ class CompanionResearchAgent(
         val abstractSource = extractJsonStringField(raw, "AbstractSource")?.ifBlank { "Web Reference" }
             ?: "Web Reference"
         val heading = extractJsonStringField(raw, "Heading")?.ifBlank { topic } ?: topic
-        if (abstractText.length >= 30 && abstractUrl.startsWith("http")) {
+        if (abstractText.length >= 30 && abstractUrl.startsWith("https://") && !isBannedEncyclopediaHost(abstractUrl)) {
             results.add(
                 ResearchCitation(
                     title = heading,
@@ -584,7 +547,12 @@ class CompanionResearchAgent(
     }
 
     private fun isCitationSafe(citation: ResearchCitation): Boolean {
-        val combined = "${citation.title} ${citation.excerpt}"
+        if (isBannedEncyclopediaHost(citation.url) ||
+            citation.sourceName.contains("wikipedia", ignoreCase = true) ||
+            citation.sourceName.contains("wikimedia", ignoreCase = true)
+        ) {
+            return false
+        }
         if (InAppAdultFilterEngine.evaluateQueryOrUrl(citation.url).isFlagged) return false
         if (InAppAdultFilterEngine.evaluateCardText(listOf(citation.title, citation.excerpt)).isFlagged) return false
         val sem = semanticIntentEngine.evaluateSurfaceTitleOrPage(
@@ -593,6 +561,13 @@ class CompanionResearchAgent(
             packageName = "com.example.companion.research"
         )
         return sem.verdict != AiVerdict.UNSAFE
+    }
+
+    private fun isBannedEncyclopediaHost(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("wikipedia.org") ||
+            lower.contains("wikimedia.org") ||
+            lower.contains("wiktionary.org")
     }
 
     private fun buildExecutiveSummary(
@@ -683,38 +658,11 @@ class CompanionResearchAgent(
         }
 
         private fun defaultSafeHttpGet(urlStr: String, maxChars: Int): String? {
-            var conn: HttpURLConnection? = null
-            return try {
-                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 5_000
-                    readTimeout = 5_500
-                    instanceFollowRedirects = true
-                    requestMethod = "GET"
-                    setRequestProperty(
-                        "User-Agent",
-                        "SmaranamStudyCompanion/2.2 (Android; Privacy-First Offline-Capable)"
-                    )
-                    setRequestProperty("Accept", "application/json,text/html,application/xml;q=0.9")
-                }
-                if (conn.responseCode !in 200..299) return null
-                BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8), 8 * 1024).use { reader ->
-                    val sb = StringBuilder(minOf(maxChars, 32 * 1024))
-                    val buf = CharArray(4096)
-                    var total = 0
-                    while (total < maxChars) {
-                        val n = reader.read(buf)
-                        if (n <= 0) break
-                        val toAppend = minOf(n, maxChars - total)
-                        sb.append(buf, 0, toAppend)
-                        total += toAppend
-                    }
-                    sb.toString()
-                }
-            } catch (_: Exception) {
-                null
-            } finally {
-                runCatching { conn?.disconnect() }
-            }
+            return SafeHttpsFetcher.fetchTextBounded(
+                urlStr = urlStr,
+                maxBytes = maxChars * 2,
+                blockWikipedia = true
+            )?.take(maxChars)
         }
     }
 }

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <shortcut
+        android:shortcutId="shortcut_talk_smaranam"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher_foreground"
+        android:shortcutShortLabel="@string/shortcut_talk_short"
+        android:shortcutLongLabel="@string/shortcut_talk_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.aicontentguard.qvzmxr"
+            android:targetClass="com.example.companion.CompanionVoiceReplyActivity">
+            <extra android:name="extra_auto_listen" android:value="true" />
+            <extra android:name="extra_entry_point" android:value="LAUNCHER_SHORTCUT" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_companion_presence"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher_foreground"
+        android:shortcutShortLabel="@string/shortcut_companion_short"
+        android:shortcutLongLabel="@string/shortcut_companion_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.aicontentguard.qvzmxr"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="extra_open_tab" android:value="COMPANION" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_detach_seva"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher_foreground"
+        android:shortcutShortLabel="@string/shortcut_seva_short"
+        android:shortcutLongLabel="@string/shortcut_seva_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.aicontentguard.qvzmxr"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="extra_open_tab" android:value="COMPANION" />
+            <extra android:name="extra_start_seva_focus" android:value="true" />
+        </intent>
+    </shortcut>
+
+</shortcuts>

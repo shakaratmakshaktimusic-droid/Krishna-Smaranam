@@ -16,7 +16,7 @@ package com.example.semantic
 object SurfaceContextClassifier {
 
     enum class SurfaceType {
-        /** AI Studio, ChatGPT, Claude, Gemini, GitHub, Docs, Gmail, Notes, Wikipedia, IDEs */
+        /** AI Studio, ChatGPT, Claude, Gemini, GitHub, Docs, Gmail, Notes, IDEs */
         PRODUCTIVITY_AI_DEV_WORKSPACE,
         /** Telegram variants, TeraBox, DiskWala, PlayIt, MEGA, PikPak, Discord, WhatsApp */
         MESSAGING_OR_CLOUD_MEDIA_APP,
@@ -61,9 +61,6 @@ object SurfaceContextClassifier {
         "huggingface.co",
         "kaggle.com",
         "arxiv.org",
-        "wikipedia.org",
-        "en.wikipedia.org",
-        "hi.wikipedia.org",
         "scholar.google.com",
         "colab.research.google.com",
         "firebase.google.com",
@@ -93,8 +90,7 @@ object SurfaceContextClassifier {
         "com.bbk.notes",
         "notion.id",
         "md.obsidian",
-        "com.google.android.apps.classroom",
-        "org.wikipedia"
+        "com.google.android.apps.classroom"
     )
 
     private val MESSAGING_AND_CLOUD_MEDIA_PACKAGES = setOf(

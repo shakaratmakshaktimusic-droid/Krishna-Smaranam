@@ -115,6 +115,15 @@ class FreedomAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastMiniRecheckScheduledAtMs: Long = 0L
 
+    @Volatile
+    private var lastObservedForegroundPkgForAgent: String = ""
+
+    @Volatile
+    private var lastRhythmObservedElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastGoogleAppPreLoadQuery: String = ""
+
     // Per-(browserPkg, providerId, normalizedQuery) 10-minute dedup map so SafeSearch NEVER
     // reload-loops or spams new tabs even when Bing/Brave/Google strip URL params after load.
     private val recentEnforcedSafeSearchQueries = ConcurrentHashMap<String, Long>()
@@ -307,6 +316,12 @@ class FreedomAccessibilityService : AccessibilityService() {
             nowElapsedMs = now
         )
         serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                container.behavioralRhythmLearner.onRiskOrShieldEvent(
+                    targetSurfaceTag = signalCat.name,
+                    isPreLoadBlock = reason.contains("pre-load", ignoreCase = true)
+                )
+            }
             runCatching {
                 container.repository.recordBlockEvent(
                     sessionId = sessionId,
@@ -516,6 +531,16 @@ class FreedomAccessibilityService : AccessibilityService() {
         FreedomBlockNotifier.ensureChannel(this)
         _isRunning.value = true
         instance = this
+        com.example.agent.AgentAccessibilityBridge.attach(
+            object : com.example.agent.AgentAccessibilityBridge.ServiceDelegate {
+                override fun getActiveRootNode(): AccessibilityNodeInfo? = rootInActiveWindow
+                override fun getCurrentForegroundPackage(): String =
+                    rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() }
+                        ?: lastObservedForegroundPkgForAgent
+                override fun performSystemGlobalAction(globalAction: Int): Boolean =
+                    performGlobalAction(globalAction)
+            }
+        )
         registerTimeAndScreenReceiver()
         // Pre-warm Stage 1 explicit visual model asynchronously so the very first opened image
         // pays zero cold-initialization latency, and warm dynamic browser discovery cache.
@@ -582,6 +607,9 @@ class FreedomAccessibilityService : AccessibilityService() {
             (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED)
         ) {
+            if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                lastObservedForegroundPkgForAgent = eventPkg
+            }
             val snap = container?.fastStore?.readSnapshot()
             val activeNow = snap?.isStillActive(System.currentTimeMillis(), now) == true
             container?.intelligenceCoordinator?.observeForegroundOrScrollEvent(
@@ -591,6 +619,34 @@ class FreedomAccessibilityService : AccessibilityService() {
                 isStrictModeActive = activeNow && snap?.strictMode == true,
                 nowElapsedMs = now
             )
+            // Event-driven 24-hour behavioral rhythm learning + JARVIS spoken detachment/vulnerability auto-invocation
+            if (container != null && (now - lastRhythmObservedElapsedMs) >= 5_000L) {
+                lastRhythmObservedElapsedMs = now
+                val bucket = container.intelligenceCoordinator.sharedContext.value.activeBucket
+                val recentBursts = container.intelligenceCoordinator.sharedContext.value.recentScrollBurstsLast15m
+                val isScroll = eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+                serviceScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        val rhythm = container.behavioralRhythmLearner.onForegroundBucketObserved(bucket)
+                        if (rhythm.posture == com.example.companion.AdaptiveVigilancePosture.ATTACHMENT_ALERT) {
+                            container.companionAutoInvoker.invokeIfPermitted(
+                                trigger = com.example.companion.CompanionAutoInvoker.AutoInvokeTrigger.PHONE_ATTACHMENT_THRESHOLD,
+                                activeBucket = bucket,
+                                rhythmSnapshot = rhythm
+                            )
+                        } else if (isScroll &&
+                            (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) in rhythm.highRiskHours) &&
+                            recentBursts >= 2
+                        ) {
+                            container.companionAutoInvoker.invokeIfPermitted(
+                                trigger = com.example.companion.CompanionAutoInvoker.AutoInvokeTrigger.LEARNED_VULNERABILITY_DRIFT,
+                                activeBucket = bucket,
+                                rhythmSnapshot = rhythm
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Per-package throttle with trailing debounce for priority apps so SystemUI or overlay
@@ -2168,6 +2224,74 @@ class FreedomAccessibilityService : AccessibilityService() {
                         sessionId = sessionId
                     )
                     return
+                }
+
+                // Native Google App Zero-Loophole Pre-Load Search-Before-User + Images/Videos Tab-Switch Gate
+                if (isGoogleApp && container.fastStore.isGoogleAppTabGuardEnabled()) {
+                    val activeTabGate = container.preLoadContentInspector.getActiveGoogleTabGate()
+                    if (activeTabGate != null && activeTabGate.blockImageAndVideoTabs &&
+                        isGoogleAppMediaTabSelected(root)
+                    ) {
+                        enforceContentProtectionEviction(
+                            blockedPackage = pkg,
+                            navigateHome = false,
+                            reason = "Pre-Load Shield blocked Google Images/Videos tab before thumbnails rendered",
+                            notificationText = "Blocked Google Images/Videos tab — pre-load safety guard active.",
+                            sessionId = sessionId
+                        )
+                        serviceScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                val rhythm = container.behavioralRhythmLearner.onRiskOrShieldEvent(
+                                    targetSurfaceTag = "GOOGLE_IMAGES_TAB",
+                                    isPreLoadBlock = true
+                                )
+                                container.companionAutoInvoker.invokeIfPermitted(
+                                    trigger = com.example.companion.CompanionAutoInvoker.AutoInvokeTrigger.PRELOAD_SHIELD_BLOCK,
+                                    activeBucket = com.example.companion.AppBehaviorBucket.BROWSER_GENERAL,
+                                    rhythmSnapshot = rhythm,
+                                    detailHint = "Google Images/Videos tab"
+                                )
+                            }
+                        }
+                        return
+                    }
+
+                    val googleQuery = webInfo.googleAppSearchQuery?.trim().orEmpty()
+                    if (googleQuery.length >= 2 && !googleQuery.equals(lastGoogleAppPreLoadQuery, ignoreCase = true)) {
+                        lastGoogleAppPreLoadQuery = googleQuery
+                        val posture = container.behavioralRhythmLearner.snapshot.value.posture
+                        serviceScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                val preVerdict = container.preLoadContentInspector.preInspectSearchQueryAndTabs(
+                                    rawQuery = googleQuery,
+                                    packageName = pkg,
+                                    strictRomanticKissingEnabled = contentConfig.strictRomanticKissingEnabled,
+                                    vigilancePosture = posture
+                                )
+                                if (preVerdict.overallVerdict == AiVerdict.UNSAFE) {
+                                    val rhythm = container.behavioralRhythmLearner.onRiskOrShieldEvent(
+                                        targetSurfaceTag = "GOOGLE_SEARCH_PRELOAD",
+                                        isPreLoadBlock = true
+                                    )
+                                    mainHandler.post {
+                                        enforceContentProtectionEviction(
+                                            blockedPackage = pkg,
+                                            navigateHome = false,
+                                            reason = "Pre-Load Search-Before-User blocked unsafe Google query: ${preVerdict.reason}",
+                                            notificationText = "Search blocked before results loaded.",
+                                            sessionId = sessionId
+                                        )
+                                    }
+                                    container.companionAutoInvoker.invokeIfPermitted(
+                                        trigger = com.example.companion.CompanionAutoInvoker.AutoInvokeTrigger.PRELOAD_SHIELD_BLOCK,
+                                        activeBucket = com.example.companion.AppBehaviorBucket.BROWSER_GENERAL,
+                                        rhythmSnapshot = rhythm,
+                                        detailHint = "Google Search pre-load"
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 val rawUrl = webInfo.rawUrlWithQuery ?: webInfo.extractedFullUrl
@@ -4059,8 +4183,47 @@ class FreedomAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Fast bounded BFS check for selected Google App media tabs ("Images", "Videos", "Short videos",
+     * "Visual matches", "Reels") so Smaranam intercepts the tab switch BEFORE thumbnails render.
+     */
+    private fun isGoogleAppMediaTabSelected(root: AccessibilityNodeInfo?): Boolean {
+        if (root == null) return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 64) {
+            val node = queue.removeFirst()
+            visited++
+            val label = buildString {
+                node.text?.let { append(it).append(' ') }
+                node.contentDescription?.let { append(it) }
+            }.trim().lowercase()
+            if ((node.isSelected || node.isChecked) && (
+                    label == "images" ||
+                        label == "videos" ||
+                        label == "short videos" ||
+                        label == "visual matches" ||
+                        label == "reels" ||
+                        label.startsWith("images ") ||
+                        label.startsWith("videos ")
+                    )
+            ) {
+                return true
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                if (visited + queue.size < 64) {
+                    queue.add(child)
+                }
+            }
+        }
+        return false
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        com.example.agent.AgentAccessibilityBridge.detach()
         unregisterTimeAndScreenReceiver()
         mainHandler.removeCallbacksAndMessages(null)
         ytVerificationTracker.clearAllCache()

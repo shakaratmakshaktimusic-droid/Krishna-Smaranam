@@ -528,20 +528,13 @@ class FastBlockStateStore(context: Context) {
     fun getReasoningBackendMode(): com.example.companion.ReasoningBackendMode =
         com.example.companion.ReasoningBackendMode.fromId(
             prefs.getString(
-                KEY_COMPANION_REASONING_MODE,
-                com.example.companion.ReasoningBackendMode.HYBRID_LOCAL_DECIDES.id
+                KEY_COMPANION_REASONING_MODE_V2,
+                com.example.companion.ReasoningBackendMode.LOCAL_ONLY.id
             )
         )
 
     fun setReasoningBackendMode(mode: com.example.companion.ReasoningBackendMode) {
-        prefs.edit().putString(KEY_COMPANION_REASONING_MODE, mode.id).apply()
-    }
-
-    fun isCompanionBubbleEnabled(): Boolean =
-        prefs.getBoolean(KEY_COMPANION_BUBBLE_ENABLED, false)
-
-    fun setCompanionBubbleEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_COMPANION_BUBBLE_ENABLED, enabled).apply()
+        prefs.edit().putString(KEY_COMPANION_REASONING_MODE_V2, mode.id).apply()
     }
 
     fun isCompanionVoiceSpokenEnabled(): Boolean =
@@ -561,6 +554,148 @@ class FastBlockStateStore(context: Context) {
 
     fun setCompanionVoicePersona(persona: com.example.companion.CompanionVoicePersona) {
         prefs.edit().putString(KEY_COMPANION_VOICE_PERSONA, persona.voiceId).apply()
+    }
+
+    fun getLocalVoiceSpeechRate(): Float =
+        prefs.getFloat(KEY_LOCAL_VOICE_RATE, 0.96f).coerceIn(0.65f, 1.35f)
+
+    fun setLocalVoiceSpeechRate(rate: Float) {
+        prefs.edit().putFloat(KEY_LOCAL_VOICE_RATE, rate.coerceIn(0.65f, 1.35f)).apply()
+    }
+
+    fun getLocalVoicePitch(): Float =
+        prefs.getFloat(KEY_LOCAL_VOICE_PITCH, 0.98f).coerceIn(0.75f, 1.25f)
+
+    fun setLocalVoicePitch(pitch: Float) {
+        prefs.edit().putFloat(KEY_LOCAL_VOICE_PITCH, pitch.coerceIn(0.75f, 1.25f)).apply()
+    }
+
+    fun getDevicePerformanceProfileOverride(): com.example.companion.DevicePerformanceProfile =
+        com.example.companion.DevicePerformanceProfile.fromId(
+            prefs.getString(KEY_DEVICE_PERF_PROFILE, com.example.companion.DevicePerformanceProfile.AUTO.id)
+        )
+
+    fun setDevicePerformanceProfileOverride(profile: com.example.companion.DevicePerformanceProfile) {
+        prefs.edit().putString(KEY_DEVICE_PERF_PROFILE, profile.id).apply()
+    }
+
+    fun getPreLoadNetworkPolicy(): com.example.companion.PreLoadNetworkPolicy =
+        com.example.companion.PreLoadNetworkPolicy.fromId(
+            prefs.getString(KEY_PRELOAD_NETWORK_POLICY, com.example.companion.PreLoadNetworkPolicy.AUTO.id)
+        )
+
+    fun setPreLoadNetworkPolicy(policy: com.example.companion.PreLoadNetworkPolicy) {
+        prefs.edit().putString(KEY_PRELOAD_NETWORK_POLICY, policy.id).apply()
+    }
+
+    fun isGoogleAppTabGuardEnabled(): Boolean =
+        prefs.getBoolean(KEY_GOOGLE_APP_TAB_GUARD, true)
+
+    fun setGoogleAppTabGuardEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GOOGLE_APP_TAB_GUARD, enabled).apply()
+    }
+
+    fun isDevotionalVisualsOnlineEnabled(): Boolean =
+        prefs.getBoolean(KEY_DEVOTIONAL_VISUALS_ONLINE, true)
+
+    fun setDevotionalVisualsOnlineEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DEVOTIONAL_VISUALS_ONLINE, enabled).apply()
+    }
+
+    fun isBehavioralLearningEnabled(): Boolean =
+        prefs.getBoolean(KEY_BEHAVIORAL_LEARNING_ENABLED, true)
+
+    fun setBehavioralLearningEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BEHAVIORAL_LEARNING_ENABLED, enabled).apply()
+    }
+
+    fun getOptionalLocalModelPath(): String =
+        prefs.getString(KEY_OPTIONAL_LOCAL_MODEL_PATH, "").orEmpty()
+
+    fun setOptionalLocalModelPath(path: String) {
+        prefs.edit().putString(KEY_OPTIONAL_LOCAL_MODEL_PATH, path.trim()).apply()
+    }
+
+    fun readAutoInvokeConfig(): com.example.companion.AutoInvokeConfig {
+        return com.example.companion.AutoInvokeConfig(
+            enabled = prefs.getBoolean(KEY_AUTOINVOKE_ENABLED, true),
+            spokenVoiceEnabled = prefs.getBoolean(KEY_AUTOINVOKE_VOICE_ENABLED, true),
+            attachmentThresholdMinutes = prefs.getInt(KEY_AUTOINVOKE_ATTACHMENT_MIN, 25).coerceIn(10, 90),
+            cooldownMinutes = prefs.getInt(KEY_AUTOINVOKE_COOLDOWN_MIN, 35).coerceIn(10, 180),
+            quietHoursStartHour = prefs.getInt(KEY_COMPANION_QUIET_START, 22).coerceIn(0, 23),
+            quietHoursEndHour = prefs.getInt(KEY_COMPANION_QUIET_END, 5).coerceIn(0, 23),
+            mutedUntilWallMs = prefs.getLong(KEY_AUTOINVOKE_MUTED_UNTIL_MS, 0L).coerceAtLeast(0L)
+        )
+    }
+
+    fun writeAutoInvokeConfig(config: com.example.companion.AutoInvokeConfig) {
+        prefs.edit()
+            .putBoolean(KEY_AUTOINVOKE_ENABLED, config.enabled)
+            .putBoolean(KEY_AUTOINVOKE_VOICE_ENABLED, config.spokenVoiceEnabled)
+            .putInt(KEY_AUTOINVOKE_ATTACHMENT_MIN, config.attachmentThresholdMinutes.coerceIn(10, 90))
+            .putInt(KEY_AUTOINVOKE_COOLDOWN_MIN, config.cooldownMinutes.coerceIn(10, 180))
+            .putInt(KEY_COMPANION_QUIET_START, config.quietHoursStartHour.coerceIn(0, 23))
+            .putInt(KEY_COMPANION_QUIET_END, config.quietHoursEndHour.coerceIn(0, 23))
+            .putLong(KEY_AUTOINVOKE_MUTED_UNTIL_MS, config.mutedUntilWallMs.coerceAtLeast(0L))
+            .apply()
+    }
+
+    fun getLastAutoInvokeAtMs(): Long = prefs.getLong(KEY_AUTOINVOKE_LAST_MS, 0L)
+
+    fun setLastAutoInvokeAtMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_AUTOINVOKE_LAST_MS, timestampMs.coerceAtLeast(0L)).apply()
+    }
+
+    fun getPracticalSevaCountToday(todayKey: String): Int {
+        val stored = prefs.getString(KEY_SEVA_DAY_KEY, "").orEmpty()
+        return if (stored == todayKey) prefs.getInt(KEY_SEVA_COUNT_TODAY, 0) else 0
+    }
+
+    fun incrementPracticalSevaToday(todayKey: String): Int = synchronized(stateLock) {
+        val next = getPracticalSevaCountToday(todayKey) + 1
+        prefs.edit()
+            .putString(KEY_SEVA_DAY_KEY, todayKey)
+            .putInt(KEY_SEVA_COUNT_TODAY, next)
+            .apply()
+        next
+    }
+
+    fun readOutboundTelemetryToday(todayKey: String): com.example.companion.OutboundTelemetryCounters = synchronized(stateLock) {
+        val stored = prefs.getString(KEY_TELEMETRY_DAY_KEY, "").orEmpty()
+        if (stored != todayKey) {
+            return com.example.companion.OutboundTelemetryCounters(dateKey = todayKey)
+        }
+        com.example.companion.OutboundTelemetryCounters(
+            dateKey = todayKey,
+            preLoadChecksToday = prefs.getInt(KEY_TELEMETRY_PRELOAD, 0),
+            devotionalImagesToday = prefs.getInt(KEY_TELEMETRY_IMAGES, 0),
+            cloudAiCallsToday = prefs.getInt(KEY_TELEMETRY_CLOUD, 0),
+            firewallBlockedSecretsToday = prefs.getInt(KEY_TELEMETRY_FIREWALL, 0)
+        )
+    }
+
+    fun recordOutboundTelemetry(
+        todayKey: String,
+        addPreLoad: Int = 0,
+        addDevotionalImage: Int = 0,
+        addCloudAi: Int = 0,
+        addFirewallBlocked: Int = 0
+    ): com.example.companion.OutboundTelemetryCounters = synchronized(stateLock) {
+        val current = readOutboundTelemetryToday(todayKey)
+        val updated = current.copy(
+            preLoadChecksToday = (current.preLoadChecksToday + addPreLoad).coerceAtLeast(0),
+            devotionalImagesToday = (current.devotionalImagesToday + addDevotionalImage).coerceAtLeast(0),
+            cloudAiCallsToday = (current.cloudAiCallsToday + addCloudAi).coerceAtLeast(0),
+            firewallBlockedSecretsToday = (current.firewallBlockedSecretsToday + addFirewallBlocked).coerceAtLeast(0)
+        )
+        prefs.edit()
+            .putString(KEY_TELEMETRY_DAY_KEY, todayKey)
+            .putInt(KEY_TELEMETRY_PRELOAD, updated.preLoadChecksToday)
+            .putInt(KEY_TELEMETRY_IMAGES, updated.devotionalImagesToday)
+            .putInt(KEY_TELEMETRY_CLOUD, updated.cloudAiCallsToday)
+            .putInt(KEY_TELEMETRY_FIREWALL, updated.firewallBlockedSecretsToday)
+            .apply()
+        updated
     }
 
     companion object {
@@ -621,7 +756,7 @@ class FastBlockStateStore(context: Context) {
         private const val VERSE_SEP = "\u001F"
         private const val VERSE_NL = "\u001E"
 
-        // Autonomous Companion Config Keys
+        // Autonomous Companion & Agentic OS Config Keys
         private const val KEY_COMPANION_PROACTIVE_ENABLED = "companion_proactive_enabled"
         private const val KEY_COMPANION_QUIET_START = "companion_quiet_start_hour"
         private const val KEY_COMPANION_QUIET_END = "companion_quiet_end_hour"
@@ -629,9 +764,29 @@ class FastBlockStateStore(context: Context) {
         private const val KEY_COMPANION_ONLINE_RESEARCH = "companion_online_research"
         private const val KEY_COMPANION_BATTERY_THROTTLE = "companion_battery_throttle"
         private const val KEY_COMPANION_LAST_NUDGE_MS = "companion_last_nudge_ms"
-        private const val KEY_COMPANION_REASONING_MODE = "companion_reasoning_mode_v1"
-        private const val KEY_COMPANION_BUBBLE_ENABLED = "companion_bubble_enabled_v1"
+        private const val KEY_COMPANION_REASONING_MODE_V2 = "companion_reasoning_mode_v2_local_default"
         private const val KEY_COMPANION_VOICE_SPOKEN = "companion_voice_spoken_v1"
         private const val KEY_COMPANION_VOICE_PERSONA = "companion_voice_persona_v1"
+        private const val KEY_LOCAL_VOICE_RATE = "companion_local_voice_rate_v1"
+        private const val KEY_LOCAL_VOICE_PITCH = "companion_local_voice_pitch_v1"
+        private const val KEY_DEVICE_PERF_PROFILE = "companion_device_perf_profile_v1"
+        private const val KEY_PRELOAD_NETWORK_POLICY = "companion_preload_net_policy_v1"
+        private const val KEY_GOOGLE_APP_TAB_GUARD = "companion_google_app_tab_guard_v1"
+        private const val KEY_DEVOTIONAL_VISUALS_ONLINE = "companion_devotional_visuals_online_v1"
+        private const val KEY_BEHAVIORAL_LEARNING_ENABLED = "companion_behavioral_learning_v1"
+        private const val KEY_OPTIONAL_LOCAL_MODEL_PATH = "companion_optional_local_model_path_v1"
+        private const val KEY_AUTOINVOKE_ENABLED = "companion_autoinvoke_enabled_v1"
+        private const val KEY_AUTOINVOKE_VOICE_ENABLED = "companion_autoinvoke_voice_v1"
+        private const val KEY_AUTOINVOKE_ATTACHMENT_MIN = "companion_autoinvoke_attach_min_v1"
+        private const val KEY_AUTOINVOKE_COOLDOWN_MIN = "companion_autoinvoke_cooldown_min_v1"
+        private const val KEY_AUTOINVOKE_MUTED_UNTIL_MS = "companion_autoinvoke_muted_until_v1"
+        private const val KEY_AUTOINVOKE_LAST_MS = "companion_autoinvoke_last_ms_v1"
+        private const val KEY_SEVA_DAY_KEY = "companion_seva_day_key_v1"
+        private const val KEY_SEVA_COUNT_TODAY = "companion_seva_count_today_v1"
+        private const val KEY_TELEMETRY_DAY_KEY = "companion_telemetry_day_key_v1"
+        private const val KEY_TELEMETRY_PRELOAD = "companion_telemetry_preload_v1"
+        private const val KEY_TELEMETRY_IMAGES = "companion_telemetry_images_v1"
+        private const val KEY_TELEMETRY_CLOUD = "companion_telemetry_cloud_v1"
+        private const val KEY_TELEMETRY_FIREWALL = "companion_telemetry_firewall_v1"
     }
 }

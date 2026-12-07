@@ -13,35 +13,38 @@ import com.example.vision.AiVerdict
 import com.example.vision.OnDeviceVisualClassifier
 import com.example.vision.VisualAnalysisContext
 import com.example.vision.VisualContentDecisionEngine
-import com.example.vision.VisualFrameAnalysisResult
 import com.example.vision.VisualSemanticEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.InetAddress
 import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Autonomous Pre-Load / Pre-Open Content Inspector.
+ * Autonomous Pre-Load / Pre-Open Content Inspector + Native Google App Search & Tab-Switch Shield.
  *
- * Inspects suspicious or uncertain YouTube videos and public web URLs in the background BEFORE
- * the user views or plays them:
- *  - Fetches ONLY public metadata / thumbnails / HTML `<head>` snippets (zero cookies, zero login
- *    credentials, strict SSRF private-IP rejection, strict 64 KB HTML & 1.2 MB image caps).
+ * Inspects YouTube videos, public web URLs, Wikipedia/Wikimedia pages, and **Native Google App**
+ * (`com.google.android.googlequicksearchbox`) search queries BEFORE the user opens links, videos,
+ * or switches into Google's **Images / Videos / Short Videos** tabs:
+ *  - Uses [SafeHttpsFetcher] (strict HTTPS-only, multi-hop SSRF validation, zero cookies).
  *  - Evaluates text via [InAppAdultFilterEngine], [SemanticIntentEngine], [MovieScenePolicyEngine],
  *    and [ProhibitedOttAndPiracyPolicy].
  *  - Evaluates pre-loaded thumbnails / `og:image` previews strictly on-device via LiteRT
  *    [OnDeviceVisualClassifier.analyzeStandaloneThumbnailBitmap] + [VisualContentDecisionEngine]
  *    + [VisualSemanticEngine].
- *  - Immediately quarantines unsafe YouTube videos in [BlockedPlaybackQuarantine] so playback is
- *    stopped before opening/rendering!
+ *  - Immediately quarantines unsafe YouTube videos in [BlockedPlaybackQuarantine] and pre-arms
+ *    a **Google App Tab-Switch Gate** so switching to Images/Videos blocks BEFORE thumbnails load!
  */
 class PreLoadContentInspector(
     private val semanticIntentEngine: SemanticIntentEngine,
-    private val visualClassifier: OnDeviceVisualClassifier? = null
+    private val visualClassifier: OnDeviceVisualClassifier? = null,
+    private val isNetworkAllowed: () -> Boolean = { true },
+    private val onPreLoadNetworkCall: () -> Unit = {}
 ) {
 
     data class PreLoadVerdict(
@@ -54,8 +57,25 @@ class PreLoadContentInspector(
         val cachedAtElapsedMs: Long = 0L
     )
 
+    data class SearchTabGateVerdict(
+        val query: String,
+        val overallVerdict: AiVerdict,
+        val blockImageAndVideoTabs: Boolean,
+        val blockEntireSearch: Boolean,
+        val reason: String,
+        val visionVerified: Boolean = false,
+        val cachedAtElapsedMs: Long = 0L
+    )
+
     private val verdictCache = ConcurrentHashMap<String, PreLoadVerdict>()
+    private val searchTabGateCache = ConcurrentHashMap<String, SearchTabGateVerdict>()
     private val inFlightKeys = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var lastArmedGoogleSearchGate: SearchTabGateVerdict? = null
+
+    private val _recentPreLoadEvents = MutableStateFlow<List<PreLoadEventRecord>>(emptyList())
+    val recentPreLoadEvents: StateFlow<List<PreLoadEventRecord>> = _recentPreLoadEvents.asStateFlow()
 
     fun getCachedVerdict(key: String, nowElapsedMs: Long = SystemClock.elapsedRealtime()): PreLoadVerdict? {
         val cached = verdictCache[key] ?: return null
@@ -64,6 +84,242 @@ class PreLoadContentInspector(
             return null
         }
         return cached
+    }
+
+    /**
+     * Checks if the active Google App search query has pre-armed an Images / Videos / Short Videos
+     * Tab-Switch Gate so switching tabs blocks BEFORE thumbnails render!
+     */
+    fun getActiveGoogleTabGate(nowElapsedMs: Long = SystemClock.elapsedRealtime()): SearchTabGateVerdict? {
+        val gate = lastArmedGoogleSearchGate ?: return null
+        if (nowElapsedMs - gate.cachedAtElapsedMs > TAB_GATE_TTL_MS) {
+            lastArmedGoogleSearchGate = null
+            return null
+        }
+        return gate
+    }
+
+    fun clearActiveGoogleTabGate() {
+        lastArmedGoogleSearchGate = null
+    }
+
+    /**
+     * Native Google App & Search Engine **Search-Before-User** Pre-Inspector.
+     *
+     * Runs immediately when a query is entered in `com.google.android.googlequicksearchbox` or a browser:
+     *  1. Evaluates obfuscated / multilingual / romantic / suggestive intent locally (<5ms).
+     *  2. During heightened vulnerability hours or ambiguous queries (e.g., celebrity/actor/model/bikini/romance
+     *     or suggestive terms), pre-arms [SearchTabGateVerdict.blockImageAndVideoTabs] = true so tapping
+     *     the Google Images / Videos / Short Videos tab blocks immediately BEFORE thumbnails load.
+     *  3. When online and allowed by [isNetworkAllowed], fetches lightweight public search preview
+     *     metadata (NEVER Wikipedia/Wikimedia!) via [SafeHttpsFetcher] and verifies preview imagery
+     *     on-device via LiteRT Vision to catch coded or indirect queries!
+     */
+    suspend fun preInspectSearchQueryAndTabs(
+        rawQuery: String,
+        packageName: String,
+        strictRomanticKissingEnabled: Boolean = true,
+        vigilancePosture: AdaptiveVigilancePosture = AdaptiveVigilancePosture.CALM
+    ): SearchTabGateVerdict = withContext(Dispatchers.IO) {
+        val cleanQuery = rawQuery.trim().replace(MULTI_SPACE_REGEX, " ").take(180)
+        val nowMs = SystemClock.elapsedRealtime()
+        if (cleanQuery.length < 2) {
+            return@withContext SearchTabGateVerdict(
+                query = cleanQuery,
+                overallVerdict = AiVerdict.SAFE,
+                blockImageAndVideoTabs = false,
+                blockEntireSearch = false,
+                reason = "Query too short",
+                cachedAtElapsedMs = nowMs
+            )
+        }
+
+        val cacheKey = "q:${cleanQuery.lowercase(Locale.ROOT)}"
+        searchTabGateCache[cacheKey]?.let { cached ->
+            if (nowMs - cached.cachedAtElapsedMs <= CACHE_TTL_MS) {
+                if (cached.blockImageAndVideoTabs || cached.blockEntireSearch) {
+                    lastArmedGoogleSearchGate = cached
+                }
+                return@withContext cached
+            }
+        }
+
+        // 1. Instant local obfuscation + lexical + movie/romance + semantic inspection
+        val lexical = InAppAdultFilterEngine.evaluateQueryOrUrl(cleanQuery)
+        if (lexical.isFlagged) {
+            val verdict = SearchTabGateVerdict(
+                query = cleanQuery,
+                overallVerdict = AiVerdict.UNSAFE,
+                blockImageAndVideoTabs = true,
+                blockEntireSearch = true,
+                reason = "Pre-search blocked: ${lexical.reason}",
+                cachedAtElapsedMs = nowMs
+            )
+            return@withContext storeSearchGate(cacheKey, verdict, surfaceLabel = surfaceLabelFor(packageName))
+        }
+
+        val movie = MovieScenePolicyEngine.evaluate(cleanQuery, listOf(cleanQuery))
+        if (movie.shouldBlock) {
+            val verdict = SearchTabGateVerdict(
+                query = cleanQuery,
+                overallVerdict = AiVerdict.UNSAFE,
+                blockImageAndVideoTabs = true,
+                blockEntireSearch = true,
+                reason = "Pre-search blocked: ${movie.reason}",
+                cachedAtElapsedMs = nowMs
+            )
+            return@withContext storeSearchGate(cacheKey, verdict, surfaceLabel = surfaceLabelFor(packageName))
+        }
+
+        val semantic = semanticIntentEngine.evaluate(utterance = cleanQuery, recordInContext = false)
+        if (semantic.verdict == AiVerdict.UNSAFE) {
+            val verdict = SearchTabGateVerdict(
+                query = cleanQuery,
+                overallVerdict = AiVerdict.UNSAFE,
+                blockImageAndVideoTabs = true,
+                blockEntireSearch = true,
+                reason = "Pre-search semantic guard (${semantic.intent.displayCategory})",
+                cachedAtElapsedMs = nowMs
+            )
+            return@withContext storeSearchGate(cacheKey, verdict, surfaceLabel = surfaceLabelFor(packageName))
+        }
+
+        val lower = cleanQuery.lowercase(Locale.ROOT)
+        val hasVisualTabRiskCue = VISUAL_TAB_RISK_KEYWORDS.any { lower.contains(it) } ||
+            semantic.verdict == AiVerdict.UNCERTAIN ||
+            (vigilancePosture == AdaptiveVigilancePosture.HEIGHTENED_VIGILANCE &&
+                HEIGHTENED_IMAGE_TAB_CUES.any { lower.contains(it) })
+
+        // 2. Online Search-Before-User preview check (strictly excludes Wikipedia/Wikimedia)
+        var visionVerified = false
+        if (isNetworkAllowed() && (hasVisualTabRiskCue || strictRomanticKissingEnabled)) {
+            onPreLoadNetworkCall()
+            val encoded = runCatching { URLEncoder.encode(cleanQuery, "UTF-8") }.getOrNull()
+            if (!encoded.isNullOrBlank()) {
+                val ddgUrl = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
+                val jsonBody = SafeHttpsFetcher.fetchTextBounded(
+                    urlStr = ddgUrl,
+                    maxBytes = 28 * 1024,
+                    blockWikipedia = true
+                )
+                if (!jsonBody.isNullOrBlank()) {
+                    val parsed = runCatching { JSONObject(jsonBody) }.getOrNull()
+                    val abstractText = parsed?.optString("AbstractText", "").orEmpty().trim()
+                    val abstractUrl = parsed?.optString("AbstractURL", "").orEmpty().trim()
+                    val heading = parsed?.optString("Heading", "").orEmpty().trim()
+                    val imagePath = parsed?.optString("Image", "").orEmpty().trim()
+
+                    // Never treat Wikipedia/Wikimedia previews as trusted
+                    val skipWiki = abstractUrl.isNotBlank() && SafeHttpsFetcher.isWikipediaOrWikimediaHost(abstractUrl)
+                    val previewSnippets = if (skipWiki) emptyList() else listOfNotNull(
+                        heading.takeIf { it.isNotBlank() },
+                        abstractText.takeIf { it.isNotBlank() }
+                    )
+
+                    if (previewSnippets.isNotEmpty()) {
+                        val previewLex = InAppAdultFilterEngine.evaluateActiveContent(
+                            urlOrQuery = cleanQuery,
+                            visibleSnippets = previewSnippets
+                        )
+                        val previewSem = semanticIntentEngine.evaluateSurfaceTitleOrPage(
+                            primaryTitle = heading.ifBlank { cleanQuery },
+                            visibleSnippets = previewSnippets,
+                            packageName = packageName
+                        )
+                        if (previewLex.isFlagged || previewSem.verdict == AiVerdict.UNSAFE) {
+                            val verdict = SearchTabGateVerdict(
+                                query = cleanQuery,
+                                overallVerdict = AiVerdict.UNSAFE,
+                                blockImageAndVideoTabs = true,
+                                blockEntireSearch = true,
+                                reason = "Pre-search preview blocked before results opened",
+                                cachedAtElapsedMs = SystemClock.elapsedRealtime()
+                            )
+                            return@withContext storeSearchGate(cacheKey, verdict, surfaceLabel = surfaceLabelFor(packageName))
+                        }
+                    }
+
+                    // Run LiteRT Vision on public preview image if present and NOT from Wikimedia
+                    val classifier = visualClassifier
+                    if (classifier != null && imagePath.isNotBlank()) {
+                        val fullImgUrl = if (imagePath.startsWith("https://", true)) imagePath
+                        else if (imagePath.startsWith("/")) "https://duckduckgo.com$imagePath"
+                        else null
+                        if (fullImgUrl != null && !SafeHttpsFetcher.isWikipediaOrWikimediaHost(fullImgUrl)) {
+                            val bytes = SafeHttpsFetcher.fetchBytesBounded(
+                                urlStr = fullImgUrl,
+                                maxBytes = MAX_IMAGE_BYTES,
+                                blockWikipedia = true
+                            )
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                if (bmp != null) {
+                                    try {
+                                        visionVerified = true
+                                        val analysis = classifier.analyzeStandaloneThumbnailBitmap(
+                                            thumbnailBitmap = bmp,
+                                            strictRomanticKissingEnabled = strictRomanticKissingEnabled
+                                        )
+                                        val fused = VisualSemanticEngine().interpretAndFuse(
+                                            frameResult = analysis,
+                                            visualContext = VisualAnalysisContext(
+                                                packageName = packageName,
+                                                strictRomanticKissingEnabled = strictRomanticKissingEnabled,
+                                                contextSnippets = previewSnippets + cleanQuery,
+                                                isVideoPlayback = false,
+                                                isImageSearchOrPreview = true,
+                                                hasExplicitTextCue = hasVisualTabRiskCue
+                                            ),
+                                            decisionEngine = VisualContentDecisionEngine(),
+                                            semanticResult = semantic,
+                                            nowElapsedMs = SystemClock.elapsedRealtime()
+                                        )
+                                        if (fused.evaluation.verdict == AiVerdict.UNSAFE) {
+                                            val verdict = SearchTabGateVerdict(
+                                                query = cleanQuery,
+                                                overallVerdict = AiVerdict.UNSAFE,
+                                                blockImageAndVideoTabs = true,
+                                                blockEntireSearch = true,
+                                                reason = "Pre-search LiteRT Vision blocked unsafe imagery (${fused.understanding.sceneContext.label})",
+                                                visionVerified = true,
+                                                cachedAtElapsedMs = SystemClock.elapsedRealtime()
+                                            )
+                                            return@withContext storeSearchGate(cacheKey, verdict, surfaceLabel = surfaceLabelFor(packageName))
+                                        }
+                                    } finally {
+                                        if (!bmp.isRecycled) bmp.recycle()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Arm Images/Videos Tab-Switch Gate if uncertain or visually suggestive
+        val verdict = if (hasVisualTabRiskCue) {
+            SearchTabGateVerdict(
+                query = cleanQuery,
+                overallVerdict = AiVerdict.UNCERTAIN,
+                blockImageAndVideoTabs = true,
+                blockEntireSearch = false,
+                reason = "Images & Videos tabs pre-gated for strict protection",
+                visionVerified = visionVerified,
+                cachedAtElapsedMs = SystemClock.elapsedRealtime()
+            )
+        } else {
+            SearchTabGateVerdict(
+                query = cleanQuery,
+                overallVerdict = AiVerdict.SAFE,
+                blockImageAndVideoTabs = false,
+                blockEntireSearch = false,
+                reason = "Pre-search verified clean",
+                visionVerified = visionVerified,
+                cachedAtElapsedMs = SystemClock.elapsedRealtime()
+            )
+        }
+        storeSearchGate(cacheKey, verdict, surfaceLabel = surfaceLabelFor(packageName))
     }
 
     /**
@@ -89,22 +345,23 @@ class PreLoadContentInspector(
         }
         val startMs = SystemClock.elapsedRealtime()
         try {
-            // 1. Fetch public oEmbed metadata (title + channel author)
             var resolvedTitle = titleHint.orEmpty()
             var resolvedAuthor = ""
-            val oEmbedUrl = "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$cleanId&format=json"
-            val oEmbedBody = fetchPublicTextBounded(oEmbedUrl, maxBytes = 16 * 1024)
-            if (!oEmbedBody.isNullOrBlank()) {
-                runCatching {
-                    val json = JSONObject(oEmbedBody)
-                    val t = json.optString("title", "").trim()
-                    val a = json.optString("author_name", "").trim()
-                    if (t.isNotBlank()) resolvedTitle = t
-                    if (a.isNotBlank()) resolvedAuthor = a
+            if (isNetworkAllowed()) {
+                onPreLoadNetworkCall()
+                val oEmbedUrl = "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$cleanId&format=json"
+                val oEmbedBody = SafeHttpsFetcher.fetchTextBounded(oEmbedUrl, maxBytes = 16 * 1024)
+                if (!oEmbedBody.isNullOrBlank()) {
+                    runCatching {
+                        val json = JSONObject(oEmbedBody)
+                        val t = json.optString("title", "").trim()
+                        val a = json.optString("author_name", "").trim()
+                        if (t.isNotBlank()) resolvedTitle = t
+                        if (a.isNotBlank()) resolvedAuthor = a
+                    }
                 }
             }
 
-            // 2. Deterministic + Semantic + Movie Policy evaluation on pre-loaded metadata
             val snippets = listOfNotNull(
                 resolvedTitle.takeIf { it.isNotBlank() },
                 resolvedAuthor.takeIf { it.isNotBlank() }
@@ -158,11 +415,10 @@ class PreLoadContentInspector(
                 }
             }
 
-            // 3. Pre-load public high-resolution YouTube thumbnail & run multi-scale LiteRT vision!
             val classifier = visualClassifier
-            if (classifier != null) {
+            if (classifier != null && isNetworkAllowed()) {
                 val thumbUrl = "https://i.ytimg.com/vi/$cleanId/hqdefault.jpg"
-                val imgBytes = fetchPublicBytesBounded(thumbUrl, maxBytes = MAX_IMAGE_BYTES)
+                val imgBytes = SafeHttpsFetcher.fetchBytesBounded(thumbUrl, maxBytes = MAX_IMAGE_BYTES)
                 if (imgBytes != null && imgBytes.isNotEmpty()) {
                     val bitmap = BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.size)
                     if (bitmap != null) {
@@ -237,9 +493,8 @@ class PreLoadContentInspector(
     }
 
     /**
-     * Pre-loads a suspicious public web URL in the background BEFORE opening it:
-     * inspects host/OTT/piracy rules, HTML title/meta/OG description, and (when uncertain)
-     * downloads `og:image` for on-device LiteRT visual verification.
+     * Pre-loads a suspicious public web URL in the background BEFORE opening it — including
+     * Wikipedia/Wikimedia articles, in-app WebViews, and Custom Tabs — using [SafeHttpsFetcher].
      */
     suspend fun preInspectSuspiciousUrl(
         rawUrl: String,
@@ -247,10 +502,10 @@ class PreLoadContentInspector(
         strictRomanticKissingEnabled: Boolean = true
     ): PreLoadVerdict = withContext(Dispatchers.IO) {
         val trimmed = rawUrl.trim()
-        val normalizedUrl = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-            trimmed
-        } else {
-            "https://$trimmed"
+        val normalizedUrl = when {
+            trimmed.startsWith("https://", true) -> trimmed
+            trimmed.startsWith("http://", true) -> "https://" + trimmed.substring(7)
+            else -> "https://$trimmed"
         }
         val ytParsed = YouTubeStudyEngine.parseYouTubeUrl(normalizedUrl)
         if (!ytParsed?.videoId.isNullOrBlank()) {
@@ -267,33 +522,42 @@ class PreLoadContentInspector(
 
         val startMs = SystemClock.elapsedRealtime()
         val host = DomainBlockMatcher.normalizeDomain(normalizedUrl).orEmpty()
+        val surface = if (SafeHttpsFetcher.isWikipediaOrWikimediaHost(host)) {
+            "Wikipedia / Wikimedia Scrutiny"
+        } else {
+            surfaceLabelFor(packageName)
+        }
 
-        // 1. Instant local URL / OTT / Piracy / Adult check (zero network needed)
         val ottPiracy = ProhibitedOttAndPiracyPolicy.evaluateWebOrWebView(
             host = host,
             fullUrl = normalizedUrl
         )
         if (ottPiracy.shouldBlock) {
-            return@withContext storeCache(
+            return@withContext storeCacheAndEvent(
                 cacheKey,
-                PreLoadVerdict(normalizedUrl, AiVerdict.UNSAFE, "Pre-load blocked (${ottPiracy.reason})", elapsedMs = SystemClock.elapsedRealtime() - startMs, cachedAtElapsedMs = SystemClock.elapsedRealtime())
+                PreLoadVerdict(normalizedUrl, AiVerdict.UNSAFE, "Pre-load blocked (${ottPiracy.reason})", elapsedMs = SystemClock.elapsedRealtime() - startMs, cachedAtElapsedMs = SystemClock.elapsedRealtime()),
+                surfaceLabel = surface
             )
         }
         val urlLexical = InAppAdultFilterEngine.evaluateQueryOrUrl(normalizedUrl)
         if (urlLexical.isFlagged) {
-            return@withContext storeCache(
+            return@withContext storeCacheAndEvent(
                 cacheKey,
-                PreLoadVerdict(normalizedUrl, AiVerdict.UNSAFE, "Pre-load URL guard: ${urlLexical.reason}", elapsedMs = SystemClock.elapsedRealtime() - startMs, cachedAtElapsedMs = SystemClock.elapsedRealtime())
+                PreLoadVerdict(normalizedUrl, AiVerdict.UNSAFE, "Pre-load URL guard: ${urlLexical.reason}", elapsedMs = SystemClock.elapsedRealtime() - startMs, cachedAtElapsedMs = SystemClock.elapsedRealtime()),
+                surfaceLabel = surface
             )
         }
 
-        // 2. SSRF safety guard: only fetch public internet hosts (never loopback/LAN/private IPs)
+        if (!isNetworkAllowed()) {
+            return@withContext PreLoadVerdict(normalizedUrl, AiVerdict.UNCERTAIN, "Offline policy active — local shields remain armed")
+        }
+
         if (!isSafePublicHost(host)) {
             return@withContext PreLoadVerdict(normalizedUrl, AiVerdict.UNCERTAIN, "Private or non-public host skipped for safety")
         }
 
-        // 3. Background pre-load of bounded HTML metadata (max 64 KB, no cookies)
-        val html = fetchPublicTextBounded(normalizedUrl, maxBytes = MAX_HTML_BYTES)
+        onPreLoadNetworkCall()
+        val html = SafeHttpsFetcher.fetchTextBounded(normalizedUrl, maxBytes = MAX_HTML_BYTES)
             ?: return@withContext PreLoadVerdict(normalizedUrl, AiVerdict.UNCERTAIN, "Could not pre-load remote page preview", elapsedMs = SystemClock.elapsedRealtime() - startMs)
 
         val meta = extractHtmlMetadata(html)
@@ -308,9 +572,10 @@ class PreLoadContentInspector(
             visibleSnippets = textSnippets
         )
         if (pageLexical.isFlagged) {
-            return@withContext storeCache(
+            return@withContext storeCacheAndEvent(
                 cacheKey,
-                PreLoadVerdict(normalizedUrl, AiVerdict.UNSAFE, "Pre-loaded page blocked: ${pageLexical.reason}", extractedTitle = meta.title, elapsedMs = SystemClock.elapsedRealtime() - startMs, cachedAtElapsedMs = SystemClock.elapsedRealtime())
+                PreLoadVerdict(normalizedUrl, AiVerdict.UNSAFE, "Pre-loaded page blocked: ${pageLexical.reason}", extractedTitle = meta.title, elapsedMs = SystemClock.elapsedRealtime() - startMs, cachedAtElapsedMs = SystemClock.elapsedRealtime()),
+                surfaceLabel = surface
             )
         }
 
@@ -320,13 +585,13 @@ class PreLoadContentInspector(
             packageName = packageName
         )
         if (pageSemantic.verdict == AiVerdict.UNSAFE) {
-            return@withContext storeCache(
+            return@withContext storeCacheAndEvent(
                 cacheKey,
-                PreLoadVerdict(normalizedUrl, AiVerdict.UNSAFE, "Pre-loaded page semantic guard (${pageSemantic.intent.displayCategory})", extractedTitle = meta.title, elapsedMs = SystemClock.elapsedRealtime() - startMs, cachedAtElapsedMs = SystemClock.elapsedRealtime())
+                PreLoadVerdict(normalizedUrl, AiVerdict.UNSAFE, "Pre-loaded page semantic guard (${pageSemantic.intent.displayCategory})", extractedTitle = meta.title, elapsedMs = SystemClock.elapsedRealtime() - startMs, cachedAtElapsedMs = SystemClock.elapsedRealtime()),
+                surfaceLabel = surface
             )
         }
 
-        // 4. Optional on-device visual verification of pre-loaded `og:image` preview
         var visualChecked = false
         val ogImageUrl = meta.ogImageUrl
         val classifier = visualClassifier
@@ -334,16 +599,14 @@ class PreLoadContentInspector(
             val resolvedImg = resolveImageUrl(normalizedUrl, ogImageUrl)
             val imgHost = resolvedImg?.let { DomainBlockMatcher.normalizeDomain(it) }.orEmpty()
             if (resolvedImg != null && isSafePublicHost(imgHost)) {
-                val imgBytes = fetchPublicBytesBounded(resolvedImg, maxBytes = MAX_IMAGE_BYTES)
+                val imgBytes = SafeHttpsFetcher.fetchBytesBounded(resolvedImg, maxBytes = MAX_IMAGE_BYTES)
                 if (imgBytes != null && imgBytes.isNotEmpty()) {
                     val bmp = BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.size)
                     if (bmp != null) {
                         try {
                             visualChecked = true
                             val analysis = classifier.analyzeStandaloneThumbnailBitmap(bmp, strictRomanticKissingEnabled)
-                            val decisionEngine = VisualContentDecisionEngine()
-                            val semanticEngine = VisualSemanticEngine()
-                            val fused = semanticEngine.interpretAndFuse(
+                            val fused = VisualSemanticEngine().interpretAndFuse(
                                 frameResult = analysis,
                                 visualContext = VisualAnalysisContext(
                                     packageName = packageName,
@@ -353,12 +616,12 @@ class PreLoadContentInspector(
                                     isImageSearchOrPreview = true,
                                     hasExplicitTextCue = false
                                 ),
-                                decisionEngine = decisionEngine,
+                                decisionEngine = VisualContentDecisionEngine(),
                                 semanticResult = pageSemantic,
                                 nowElapsedMs = SystemClock.elapsedRealtime()
                             )
                             if (fused.evaluation.verdict == AiVerdict.UNSAFE) {
-                                return@withContext storeCache(
+                                return@withContext storeCacheAndEvent(
                                     cacheKey,
                                     PreLoadVerdict(
                                         target = normalizedUrl,
@@ -368,7 +631,8 @@ class PreLoadContentInspector(
                                         visualChecked = true,
                                         elapsedMs = SystemClock.elapsedRealtime() - startMs,
                                         cachedAtElapsedMs = SystemClock.elapsedRealtime()
-                                    )
+                                    ),
+                                    surfaceLabel = surface
                                 )
                             }
                         } finally {
@@ -380,7 +644,7 @@ class PreLoadContentInspector(
         }
 
         val finalVerdict = if (pageSemantic.verdict == AiVerdict.UNCERTAIN) AiVerdict.UNCERTAIN else AiVerdict.SAFE
-        storeCache(
+        storeCacheAndEvent(
             cacheKey,
             PreLoadVerdict(
                 target = normalizedUrl,
@@ -394,8 +658,38 @@ class PreLoadContentInspector(
                 visualChecked = visualChecked,
                 elapsedMs = SystemClock.elapsedRealtime() - startMs,
                 cachedAtElapsedMs = SystemClock.elapsedRealtime()
+            ),
+            surfaceLabel = surface
+        )
+    }
+
+    private fun storeSearchGate(
+        cacheKey: String,
+        verdict: SearchTabGateVerdict,
+        surfaceLabel: String
+    ): SearchTabGateVerdict {
+        if (searchTabGateCache.size >= MAX_CACHE_ENTRIES) {
+            searchTabGateCache.keys.firstOrNull()?.let { searchTabGateCache.remove(it) }
+        }
+        searchTabGateCache[cacheKey] = verdict
+        if (verdict.blockImageAndVideoTabs || verdict.blockEntireSearch) {
+            lastArmedGoogleSearchGate = verdict
+        }
+        recordPreLoadEvent(
+            PreLoadEventRecord(
+                id = "pl_${System.currentTimeMillis()}_${cacheKey.hashCode()}",
+                surfaceLabel = surfaceLabel,
+                actionTaken = when {
+                    verdict.blockEntireSearch -> "Search Blocked Before Results"
+                    verdict.blockImageAndVideoTabs -> "Images/Videos Tab-Gate Armed"
+                    else -> "Pre-Search Verified Clean"
+                },
+                blocked = verdict.blockEntireSearch || verdict.blockImageAndVideoTabs,
+                visionVerified = verdict.visionVerified,
+                summary = verdict.reason
             )
         )
+        return verdict
     }
 
     private fun cacheAndQuarantine(
@@ -418,7 +712,7 @@ class PreLoadContentInspector(
                 nowElapsedMs = now
             )
         }
-        return storeCache(
+        return storeCacheAndEvent(
             cacheKey,
             PreLoadVerdict(
                 target = videoId,
@@ -428,16 +722,49 @@ class PreLoadContentInspector(
                 visualChecked = visualChecked,
                 elapsedMs = (now - startMs).coerceAtLeast(1L),
                 cachedAtElapsedMs = now
-            )
+            ),
+            surfaceLabel = "YouTube Pre-Load Shield"
         )
     }
 
-    private fun storeCache(key: String, verdict: PreLoadVerdict): PreLoadVerdict {
+    private fun storeCacheAndEvent(
+        key: String,
+        verdict: PreLoadVerdict,
+        surfaceLabel: String
+    ): PreLoadVerdict {
         if (verdictCache.size >= MAX_CACHE_ENTRIES) {
             verdictCache.keys.firstOrNull()?.let { verdictCache.remove(it) }
         }
         verdictCache[key] = verdict
+        recordPreLoadEvent(
+            PreLoadEventRecord(
+                id = "pl_${System.currentTimeMillis()}_${key.hashCode()}",
+                surfaceLabel = surfaceLabel,
+                actionTaken = when (verdict.verdict) {
+                    AiVerdict.UNSAFE -> "Blocked Before Open"
+                    AiVerdict.UNCERTAIN -> "Live Scrutiny Armed"
+                    AiVerdict.SAFE -> "Verified Clean"
+                },
+                blocked = verdict.verdict == AiVerdict.UNSAFE,
+                visionVerified = verdict.visualChecked,
+                summary = verdict.reason
+            )
+        )
         return verdict
+    }
+
+    private fun recordPreLoadEvent(event: PreLoadEventRecord) {
+        val updated = (listOf(event) + _recentPreLoadEvents.value).take(25)
+        _recentPreLoadEvents.value = updated
+    }
+
+    private fun surfaceLabelFor(packageName: String): String = when {
+        packageName == GOOGLE_APP_PACKAGE -> "Native Google App Shield"
+        packageName.contains("youtube", true) || packageName.contains("newpipe", true) ||
+            packageName.contains("libretube", true) || packageName.contains("morphe", true) -> "YouTube Client Shield"
+        packageName.contains("chrome", true) || packageName.contains("firefox", true) ||
+            packageName.contains("brave", true) || packageName.contains("edge", true) -> "Browser Pre-Load Shield"
+        else -> "Web & In-App Shield"
     }
 
     internal data class ExtractedHtmlMeta(
@@ -486,65 +813,28 @@ class PreLoadContentInspector(
         return runCatching { URL(URL(baseUrl), imgHref).toString() }.getOrNull()
     }
 
-    internal fun isSafePublicHost(host: String): Boolean {
-        if (host.isBlank() || !host.contains('.')) return false
-        val lower = host.lowercase()
-        if (lower == "localhost" || lower.endsWith(".local") || lower.endsWith(".internal")) return false
-        return runCatching {
-            val addr = InetAddress.getByName(lower)
-            !addr.isLoopbackAddress &&
-                !addr.isSiteLocalAddress &&
-                !addr.isLinkLocalAddress &&
-                !addr.isAnyLocalAddress &&
-                !addr.isMulticastAddress
-        }.getOrDefault(false)
-    }
-
-    private fun fetchPublicTextBounded(urlStr: String, maxBytes: Int): String? {
-        val bytes = fetchPublicBytesBounded(urlStr, maxBytes) ?: return null
-        return String(bytes, Charsets.UTF_8)
-    }
-
-    private fun fetchPublicBytesBounded(urlStr: String, maxBytes: Int): ByteArray? {
-        return runCatching {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 4_000
-                readTimeout = 4_500
-                instanceFollowRedirects = true
-                useCaches = true
-                setRequestProperty("User-Agent", "KrishnaSmaranam-PreInspect/2.2")
-                setRequestProperty("Accept", "text/html,application/json,image/*;q=0.8")
-            }
-            try {
-                if (conn.responseCode !in 200..299) return null
-                conn.inputStream.use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buf = ByteArray(8192)
-                    var total = 0
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        val allowed = minOf(read, maxBytes - total)
-                        if (allowed > 0) {
-                            out.write(buf, 0, allowed)
-                            total += allowed
-                        }
-                        if (total >= maxBytes) break
-                    }
-                    out.toByteArray()
-                }
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrNull()
-    }
+    internal fun isSafePublicHost(host: String): Boolean = SafeHttpsFetcher.isSafePublicHost(host)
 
     companion object {
+        const val GOOGLE_APP_PACKAGE = "com.google.android.googlequicksearchbox"
         private const val CACHE_TTL_MS = 15 * 60 * 1000L
+        private const val TAB_GATE_TTL_MS = 5 * 60 * 1000L
         private const val MAX_CACHE_ENTRIES = 120
         private const val MAX_HTML_BYTES = 64 * 1024
         private const val MAX_IMAGE_BYTES = 1_200 * 1024
+
+        private val VISUAL_TAB_RISK_KEYWORDS = setOf(
+            "hot", "sexy", "actress", "model", "bikini", "swimsuit", "lingerie",
+            "romance", "romantic", "kiss", "kissing", "couple", "intimate", "glamour",
+            "photoshoot", "bollywood", "hollywood", "cleavage", "beach", "wallpaper girl",
+            "anime girl", "waifu", "crush", "gf", "boyfriend", "love scene", "bedroom",
+            "anatomy photo", "nude art", "sensual", "seduce", "twerk", "reels girl"
+        )
+
+        private val HEIGHTENED_IMAGE_TAB_CUES = setOf(
+            "photo", "photos", "pic", "pics", "image", "images", "video", "videos",
+            "shorts", "reels", "celebrity", "star", "fashion", "dance"
+        )
 
         private val TITLE_REGEX = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         private val OG_TITLE_REGEX = Regex("<meta[^>]+property=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
@@ -556,3 +846,4 @@ class PreLoadContentInspector(
         private val MULTI_SPACE_REGEX = Regex("\\s+")
     }
 }
+
