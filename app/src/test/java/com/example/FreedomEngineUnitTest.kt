@@ -208,6 +208,9 @@ class FreedomEngineUnitTest {
             DomainBlockMatcher.extractUrlFromUiText("https://bücher.de/über-uns")?.host
         )
         assertNull(DomainBlockMatcher.normalizeDomain("not a domain"))
+        assertTrue(DomainBlockMatcher.isBannedReferenceHost("en.wikipedia.org"))
+        assertTrue(DomainBlockMatcher.isBannedReferenceHost("commons.wikimedia.org"))
+        assertFalse(DomainBlockMatcher.isBannedReferenceHost("vedabase.io"))
 
         val domainRule = DomainBlockMatcher.normalizeAllowRule("https://www.wikipedia.org/")
         assertEquals("wikipedia.org" to false, domainRule)
@@ -225,7 +228,7 @@ class FreedomEngineUnitTest {
     fun domainBlockMatcher_websiteAllowlist_supportsDomainsAndPathPrefixes() {
         val allowPatterns = setOf("wikipedia.org", "youtube.com/@3blue1brown")
 
-        assertTrue(
+        assertFalse(
             DomainBlockMatcher.isAllowedByWebsiteAllowlist(
                 candidateHost = "en.wikipedia.org",
                 candidateFullUrl = "en.wikipedia.org/wiki/Focus",
@@ -452,7 +455,7 @@ class FreedomEngineUnitTest {
     }
 
     @Test
-    fun decisionEngine_dualClockImmunityAndFullBrowsingBlockWithAllowlistOverride() {
+    fun decisionEngine_dualClockImmunityAndGlobalEncyclopediaBlockBeforeAllowlist() {
         val snap = BlockDecisionEngine.ActiveBlockSnapshot(
             isActive = true,
             sessionId = 2L,
@@ -503,8 +506,8 @@ class FreedomEngineUnitTest {
         assertTrue(inAppLink is BlockDecisionEngine.Decision.BlockBrowsing)
         assertTrue((inAppLink as BlockDecisionEngine.Decision.BlockBrowsing).isInAppWebView)
 
-        // Explicitly Allowlisted Website (wikipedia.org) OVERRIDES Full Internet Browsing Block!
-        val allowedWiki = BlockDecisionEngine.evaluate(
+        // A legacy Wikipedia allowlist entry cannot override the global encyclopedia exclusion.
+        val blockedWiki = BlockDecisionEngine.evaluate(
             foregroundPackage = "com.android.chrome",
             windowClassName = null,
             extractedHost = "en.wikipedia.org",
@@ -517,7 +520,7 @@ class FreedomEngineUnitTest {
             nowWallMs = 100_000L,
             nowElapsedRealtimeMs = 50_000L
         )
-        assertEquals(BlockDecisionEngine.Decision.Allow, allowedWiki)
+        assertTrue(blockedWiki is BlockDecisionEngine.Decision.BlockWebsite)
     }
 
     @Test
