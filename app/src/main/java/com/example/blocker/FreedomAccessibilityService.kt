@@ -244,7 +244,11 @@ class FreedomAccessibilityService : AccessibilityService() {
     // Coalesced single-shot follow-up recheck used whenever a short anti-double-action debounce
     // suppresses a duplicate Back/Home press so NO repeated attempt (#1..#50+) across Apps,
     // Websites, Searches, Images, Videos, or YouTube can EVER be silently dropped!
+    private val throttledRecheckGate = ProtectionRecheckGate()
     private val throttledEnforcementRecheckRunnable = Runnable {
+        // Release the gate BEFORE scanning. A retry arriving during the scan can then
+        // request one trailing pass instead of being lost.
+        throttledRecheckGate.beginRun()
         recheckActiveWindowsNow()
     }
 
@@ -259,8 +263,14 @@ class FreedomAccessibilityService : AccessibilityService() {
     private var lastAudioFocusPauseMs: Long = 0L
 
     private fun scheduleThrottledRecheck(delayMs: Long) {
-        mainHandler.removeCallbacks(throttledEnforcementRecheckRunnable)
-        mainHandler.postDelayed(throttledEnforcementRecheckRunnable, delayMs.coerceIn(220L, 650L))
+        // Do not remove/reschedule an already pending scan: a continuous stream of retries
+        // would otherwise keep pushing the deadline forward and starve protection forever.
+        if (throttledRecheckGate.request()) {
+            mainHandler.postDelayed(
+                throttledEnforcementRecheckRunnable,
+                delayMs.coerceIn(220L, 650L)
+            )
+        }
     }
 
     private fun showThrottledBlockedAlert(pkg: String, message: String) {
@@ -3824,6 +3834,7 @@ class FreedomAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         mainHandler.removeCallbacks(floatingWatchdogRunnable)
         mainHandler.removeCallbacks(throttledEnforcementRecheckRunnable)
+        throttledRecheckGate.cancel()
         mainHandler.removeCallbacks(visualRecheckRunnable)
         mainHandler.removeCallbacks(delayedImageRecheckRunnable)
         mainHandler.removeCallbacks(visualIdleUnloadRunnable)
@@ -3836,6 +3847,7 @@ class FreedomAccessibilityService : AccessibilityService() {
         super.onDestroy()
         unregisterTimeAndScreenReceiver()
         mainHandler.removeCallbacksAndMessages(null)
+        throttledRecheckGate.cancel()
         ytVerificationTracker.clearAllCache()
         (applicationContext as? FreedomApplication)?.container?.let { container ->
             container.visualDecisionEngine.reset()
