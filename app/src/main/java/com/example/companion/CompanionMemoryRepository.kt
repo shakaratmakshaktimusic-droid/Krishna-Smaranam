@@ -8,6 +8,7 @@ import com.example.data.local.DailyBehavioralSummaryEntity
 import com.example.data.local.FreedomDao
 import com.example.data.local.HourlyBehaviorProfileEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import java.util.Calendar
 import java.util.Locale
 
@@ -29,7 +30,10 @@ class CompanionMemoryRepository(
     val conversationTurnsFlow: Flow<List<CompanionConversationTurnEntity>> = dao.observeConversationTurns()
     val agentTasksFlow: Flow<List<AgentTaskExecutionEntity>> = dao.observeAgentTaskExecutions()
     val learnedPreferencesFlow: Flow<List<CompanionLearnedPreferenceEntity>> = dao.observeLearnedPreferences()
-    val hourlyBehaviorFlow: Flow<List<HourlyBehaviorProfileEntity>> = dao.observeHourlyBehaviorProfiles()
+    val hourlyBehaviorFlow: Flow<List<HourlyBehaviorProfileEntity>> =
+        dao.observeHourlyBehaviorProfiles().map { profiles ->
+            profiles.map { it.copy(triggerChainCountsCsv = sanitizeTriggerChainCsv(it.triggerChainCountsCsv)) }
+        }
 
     suspend fun getAllMemories(): List<CompanionMemoryEntity> = dao.getAllCompanionMemories()
 
@@ -45,8 +49,16 @@ class CompanionMemoryRepository(
     suspend fun getAllLearnedPreferences(): List<CompanionLearnedPreferenceEntity> =
         dao.getAllLearnedPreferences()
 
-    suspend fun getAllHourlyBehaviorProfiles(): List<HourlyBehaviorProfileEntity> =
-        dao.getAllHourlyBehaviorProfiles()
+    suspend fun getAllHourlyBehaviorProfiles(): List<HourlyBehaviorProfileEntity> {
+        return dao.getAllHourlyBehaviorProfiles().map { profile ->
+            val safeCsv = sanitizeTriggerChainCsv(profile.triggerChainCountsCsv)
+            if (safeCsv != profile.triggerChainCountsCsv) {
+                profile.copy(triggerChainCountsCsv = safeCsv).also { dao.upsertHourlyBehaviorProfile(it) }
+            } else {
+                profile
+            }
+        }
+    }
 
     suspend fun saveUserMemory(
         id: Long = 0L,
@@ -328,20 +340,36 @@ class CompanionMemoryRepository(
         } else {
             "OTHER_PROTECTION_EVENT"
         }
-        val map = LinkedHashMap<String, Int>()
-        existingCsv.split(',').forEach { token ->
-            val eq = token.indexOf('=')
-            if (eq > 0 && eq < token.lastIndex) {
-                val k = token.substring(0, eq).trim()
-                val v = token.substring(eq + 1).trim().toIntOrNull() ?: 0
-                if (k.isNotEmpty() && v > 0) map[k] = v
-            }
-        }
+        val map = parseSafeTriggerCounts(existingCsv)
         map[cleanKey] = (map[cleanKey] ?: 0) + 1
         return map.entries
             .sortedByDescending { it.value }
             .take(8)
             .joinToString(",") { "${it.key}=${it.value}" }
+    }
+
+    private fun sanitizeTriggerChainCsv(csv: String): String =
+        parseSafeTriggerCounts(csv).entries
+            .sortedByDescending { it.value }
+            .take(8)
+            .joinToString(",") { "${it.key}=${it.value}" }
+
+    private fun parseSafeTriggerCounts(csv: String): LinkedHashMap<String, Int> {
+        val map = LinkedHashMap<String, Int>()
+        csv.split(',').forEach { token ->
+            val eq = token.indexOf('=')
+            if (eq > 0 && eq < token.lastIndex) {
+                val rawKey = token.substring(0, eq).trim().uppercase(Locale.ROOT)
+                val safeKey = if (rawKey.matches(Regex("[A-Z][A-Z0-9_]{0,39}"))) {
+                    rawKey
+                } else {
+                    "OTHER_PROTECTION_EVENT"
+                }
+                val count = token.substring(eq + 1).trim().toIntOrNull() ?: 0
+                if (count > 0) map[safeKey] = (map[safeKey] ?: 0) + count
+            }
+        }
+        return map
     }
 
     private fun sanitizeForLocalHistory(raw: String, maxLen: Int): String =
