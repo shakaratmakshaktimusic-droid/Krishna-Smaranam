@@ -15,6 +15,7 @@ import com.example.semantic.SemanticIntent
 import com.example.semantic.SemanticIntentEngine
 import com.example.vision.AiVerdict
 import com.example.vision.OnDeviceVisualClassifier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
