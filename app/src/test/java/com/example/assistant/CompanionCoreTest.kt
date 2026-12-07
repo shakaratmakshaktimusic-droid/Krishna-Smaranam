@@ -50,6 +50,18 @@ class CompanionCoreTest {
     }
 
 
+
+    @Test
+    fun resettingEphemeralContextClearsProtectionSignal() {
+        val core = CompanionCore()
+        core.onProtectionEvaluated(CompanionProtectionSignal.BLOCK_CONFIRMED, 10_000L)
+
+        core.resetEphemeralContext()
+
+        assertEquals(null, core.context.value.lastProtectionSignal)
+        assertEquals(null, core.context.value.foregroundPackage)
+    }
+
     @Test
     fun protectionContextStoresOnlyAbstractSignal() {
         val core = CompanionCore()
