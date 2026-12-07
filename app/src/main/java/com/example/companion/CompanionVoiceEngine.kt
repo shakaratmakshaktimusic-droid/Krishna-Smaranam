@@ -200,7 +200,8 @@ class CompanionVoiceEngine(
 
         val persona = coordinator.voicePersona.value
         val useGeminiNaturalVoice = allowSpokenAudio &&
-            coordinator.reasoningMode.value != ReasoningBackendMode.LOCAL_ONLY
+            coordinator.reasoningMode.value != ReasoningBackendMode.LOCAL_ONLY &&
+            coordinator.optionalCloudAvailable
 
         // Push reviewable caption immediately so user sees text even while natural audio synthesizes
         coordinator.updateCaptionSpeaking(
@@ -512,7 +513,7 @@ class CompanionVoiceEngine(
 
         mainHandler.post {
             releaseRecognizerInternal()
-            val sr = SpeechRecognizer.createSpeechRecognizer(appContext)
+            val sr = createPreferredSpeechRecognizer()
             activeRecognizer = sr
             coordinator.updateCaptionListening(true)
 
@@ -568,6 +569,7 @@ class CompanionVoiceEngine(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
             }
             runCatching { sr.startListening(intent) }.onFailure {
@@ -575,6 +577,21 @@ class CompanionVoiceEngine(
                 releaseRecognizerInternal()
                 onFailure("Could not start voice listener.")
             }
+        }
+    }
+
+    /**
+     * Prefer Android's dedicated on-device recognizer whenever the device exposes one.
+     * Older devices use the system recognizer with EXTRA_PREFER_OFFLINE as a best-effort fallback.
+     */
+    private fun createPreferredSpeechRecognizer(): SpeechRecognizer {
+        return if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+        ) {
+            SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+        } else {
+            SpeechRecognizer.createSpeechRecognizer(appContext)
         }
     }
 

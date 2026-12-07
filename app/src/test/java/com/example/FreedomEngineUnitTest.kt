@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.companion.FirebaseAiLogicSpecialist
+import com.example.companion.SafeHttpsFetcher
 import com.example.data.sync.FilterListSyncEngine
 import com.example.domain.BlockDecisionEngine
 import com.example.domain.CompactDomainIndex
@@ -208,6 +210,9 @@ class FreedomEngineUnitTest {
             DomainBlockMatcher.extractUrlFromUiText("https://bücher.de/über-uns")?.host
         )
         assertNull(DomainBlockMatcher.normalizeDomain("not a domain"))
+        assertTrue(DomainBlockMatcher.isBannedReferenceHost("en.wikipedia.org"))
+        assertTrue(DomainBlockMatcher.isBannedReferenceHost("commons.wikimedia.org"))
+        assertFalse(DomainBlockMatcher.isBannedReferenceHost("vedabase.io"))
 
         val domainRule = DomainBlockMatcher.normalizeAllowRule("https://www.wikipedia.org/")
         assertEquals("wikipedia.org" to false, domainRule)
@@ -225,7 +230,7 @@ class FreedomEngineUnitTest {
     fun domainBlockMatcher_websiteAllowlist_supportsDomainsAndPathPrefixes() {
         val allowPatterns = setOf("wikipedia.org", "youtube.com/@3blue1brown")
 
-        assertTrue(
+        assertFalse(
             DomainBlockMatcher.isAllowedByWebsiteAllowlist(
                 candidateHost = "en.wikipedia.org",
                 candidateFullUrl = "en.wikipedia.org/wiki/Focus",
@@ -337,14 +342,15 @@ class FreedomEngineUnitTest {
         )
         assertNull(inactiveCat)
 
-        // Must skip safe domains like Wikipedia & .edu
-        val safeWiki = UnknownSiteClassifier.classify(
+        // Wikipedia is not a classifier safe-domain bypass; page signals remain enforceable.
+        val wikiGamblingHit = UnknownSiteClassifier.classify(
             host = "en.wikipedia.org",
             fullUrl = "en.wikipedia.org/wiki/Online_gambling",
             visibleTextSnippets = listOf("online casino", "sports betting", "place your bet"),
             activeCategories = setOf(WebsiteCategory.GAMBLING)
         )
-        assertNull(safeWiki)
+        assertNotNull(wikiGamblingHit)
+        assertEquals(WebsiteCategory.GAMBLING, wikiGamblingHit!!.category)
 
         val safeEdu = UnknownSiteClassifier.classify(
             host = "cs.stanford.edu",
@@ -451,7 +457,15 @@ class FreedomEngineUnitTest {
     }
 
     @Test
-    fun decisionEngine_dualClockImmunityAndFullBrowsingBlockWithAllowlistOverride() {
+    fun safeHttpsFetcher_rejectsSensitiveCredentialParametersBeforeNetwork() {
+        assertTrue(SafeHttpsFetcher.containsSensitiveUrlData("https://example.com/page?otp=123456"))
+        assertTrue(SafeHttpsFetcher.containsSensitiveUrlData("https://example.com/?access_token=secret"))
+        assertTrue(FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets("https://example.com/?access_token=secret"))
+        assertFalse(SafeHttpsFetcher.containsSensitiveUrlData("https://example.com/page?utm_source=study"))
+    }
+
+    @Test
+    fun decisionEngine_dualClockImmunityAndGlobalEncyclopediaBlockBeforeAllowlist() {
         val snap = BlockDecisionEngine.ActiveBlockSnapshot(
             isActive = true,
             sessionId = 2L,
@@ -502,8 +516,8 @@ class FreedomEngineUnitTest {
         assertTrue(inAppLink is BlockDecisionEngine.Decision.BlockBrowsing)
         assertTrue((inAppLink as BlockDecisionEngine.Decision.BlockBrowsing).isInAppWebView)
 
-        // Explicitly Allowlisted Website (wikipedia.org) OVERRIDES Full Internet Browsing Block!
-        val allowedWiki = BlockDecisionEngine.evaluate(
+        // A legacy Wikipedia allowlist entry cannot override the global encyclopedia exclusion.
+        val blockedWiki = BlockDecisionEngine.evaluate(
             foregroundPackage = "com.android.chrome",
             windowClassName = null,
             extractedHost = "en.wikipedia.org",
@@ -516,7 +530,7 @@ class FreedomEngineUnitTest {
             nowWallMs = 100_000L,
             nowElapsedRealtimeMs = 50_000L
         )
-        assertEquals(BlockDecisionEngine.Decision.Allow, allowedWiki)
+        assertTrue(blockedWiki is BlockDecisionEngine.Decision.BlockWebsite)
     }
 
     @Test

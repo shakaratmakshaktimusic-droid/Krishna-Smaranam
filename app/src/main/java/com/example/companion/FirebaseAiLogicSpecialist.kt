@@ -1,7 +1,9 @@
 package com.example.companion
 
 import android.util.Log
+import android.content.Context
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -31,9 +33,14 @@ import kotlinx.coroutines.withTimeout
  *  - Streams tokens via `sendMessageStream` so live voice captions stay responsive.
  *  - Surfaces authentic configuration/App Check/network errors honestly without mock fallbacks.
  */
-class FirebaseAiLogicSpecialist : OptionalCloudSpecialist {
+class FirebaseAiLogicSpecialist(context: Context) : OptionalCloudSpecialist {
 
-    override val isApprovedAndEnabled: Boolean = true
+    private val appContext = context.applicationContext
+
+    // Check at request time so a project initialized by App Check is recognized, but never assume
+    // Firebase is available when the project configuration is absent.
+    override val isApprovedAndEnabled: Boolean
+        get() = runCatching { FirebaseApp.getApps(appContext).isNotEmpty() }.getOrDefault(false)
 
     @Volatile
     private var lastModelUsed: String = PRIMARY_MODEL_NAME
@@ -42,8 +49,12 @@ class FirebaseAiLogicSpecialist : OptionalCloudSpecialist {
     private var lastErrorMessage: String? = null
 
     override val statusDetail: String
-        get() = lastErrorMessage?.let { "Firebase AI Logic ($lastModelUsed · last note: $it)" }
-            ?: "Firebase AI Logic ready ($PRIMARY_MODEL_NAME + $FALLBACK_MODEL_NAME failover)"
+        get() = if (!isApprovedAndEnabled) {
+            "Disabled until Firebase project configuration is present; local reasoning remains active."
+        } else {
+            lastErrorMessage?.let { "Firebase AI Logic ($lastModelUsed · last note: $it)" }
+                ?: "Firebase AI Logic ready ($PRIMARY_MODEL_NAME + $FALLBACK_MODEL_NAME failover)"
+        }
 
     private val systemPrompt: Content by lazy {
         content {
@@ -223,6 +234,9 @@ class FirebaseAiLogicSpecialist : OptionalCloudSpecialist {
         private val PHONE_REGEX = Regex("\\+?\\d[\\d\\s().-]{8,16}\\d")
         private val PACKAGE_ID_REGEX = Regex("\\b(?:com|org|net|in|io)\\.[a-z0-9_]+(?:\\.[a-z0-9_]+){1,4}\\b")
         private val PRIVATE_URL_REGEX = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+        private val SENSITIVE_URL_PARAMETER_REGEX = Regex(
+            "(?i)(?:[?&]|%3[fF]|%26)(?:password|passwd|pwd|otp|one_time_password|access_token|refresh_token|token|auth|authorization|session|sessionid|api_key|apikey|secret|pin|cvv|card_number|account_number|upi_id|aadhaar|pan|ssn)=([^&#]+)"
+        )
 
         /**
          * Returns true if [raw] contains high-sensitivity secrets (OTPs, passwords/PINs,
@@ -237,7 +251,8 @@ class FirebaseAiLogicSpecialist : OptionalCloudSpecialist {
                 CARD_OR_ACCOUNT_REGEX.containsMatchIn(trimmed) ||
                 AADHAAR_REGEX.containsMatchIn(trimmed) ||
                 PAN_REGEX.containsMatchIn(trimmed) ||
-                API_KEY_OR_TOKEN_REGEX.containsMatchIn(trimmed)
+                API_KEY_OR_TOKEN_REGEX.containsMatchIn(trimmed) ||
+                SENSITIVE_URL_PARAMETER_REGEX.containsMatchIn(trimmed)
         }
 
         /**

@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.SystemClock
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
@@ -587,8 +588,8 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             devotionalVisualsOnlineEnabled = cfg.devotionalVisualsOnlineEnabled,
             outboundTelemetry = cfg.outboundTelemetry,
             accessibilityReady = perms.accessibilityServiceConnected,
-            notificationAccessReady = perms.notificationListenerGranted,
-            dndAccessReady = perms.dndPolicyGranted,
+            notificationAccessReady = perms.notificationListenerEnabled,
+            dndAccessReady = perms.dndPolicyAccessGranted,
             micPermissionReady = container.companionVoiceEngine.hasRecordAudioPermission(),
             statusBanner = cfg.statusBanner
         )
@@ -1420,7 +1421,22 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
 
     fun importLocalModelUri(uri: Uri, displayName: String) {
         viewModelScope.launch {
-            val res = container.optionalLocalLlmBridge.importModelFromUri(uri, displayName)
+            val providerDisplayName = runCatching {
+                getApplication<Application>().contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: displayName
+            val res = container.optionalLocalLlmBridge.importModelFromUri(uri, providerDisplayName)
             _resourceSnapshot.value = com.example.companion.DeviceResourceProfiler.captureSnapshot(
                 context = getApplication(),
                 overrideProfile = _deviceProfileOverride.value
@@ -1593,6 +1609,8 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             if (savedId > 0L) {
                 intelligenceCoordinator.refreshPulseAsync(force = true)
                 _messages.tryEmit("Saved locally to Companion Memory.")
+            } else {
+                _messages.tryEmit("Sensitive credentials or identity details are never stored in Companion Memory.")
             }
         }
     }

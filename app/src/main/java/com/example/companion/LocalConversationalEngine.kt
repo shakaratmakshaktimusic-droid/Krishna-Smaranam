@@ -51,10 +51,17 @@ class LocalConversationalEngine {
         val rememberMatch = REMEMBER_REGEX.find(trimmed)
         if (rememberMatch != null) {
             val content = rememberMatch.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (content.length >= 4 && FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(content)) {
+                return LocalReply(
+                    spokenAndDisplayedText = "I cannot save passwords, OTPs, financial credentials, or identity numbers. They are never stored in Smaranam.",
+                    backendLabel = "Local Privacy Firewall"
+                )
+            }
             if (content.length >= 4) {
                 val title = content.split(' ').take(5).joinToString(" ").replaceFirstChar { it.uppercase() }
                 return LocalReply(
                     spokenAndDisplayedText = "I have saved that locally on your device: \"$content\". I will keep it in mind during our sessions — nothing leaves your phone.",
+
                     memoryToSave = title to content,
                     requestedActionProposal = CompanionActionProposal.SaveGoalMemory(title, content)
                 )

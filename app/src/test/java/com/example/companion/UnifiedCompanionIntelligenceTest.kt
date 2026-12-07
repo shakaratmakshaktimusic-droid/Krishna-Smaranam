@@ -7,6 +7,10 @@ import com.example.data.local.BlockEventEntity
 import com.example.data.local.BlocklistAllowedAppEntity
 import com.example.data.local.BlocklistProfileEntity
 import com.example.data.local.CompanionMemoryEntity
+import com.example.data.local.CompanionLearnedPreferenceEntity
+import com.example.data.local.CompanionConversationTurnEntity
+import com.example.data.local.AgentTaskExecutionEntity
+import com.example.data.local.HourlyBehaviorProfileEntity
 import com.example.data.local.CustomBlockedWebsiteEntity
 import com.example.data.local.DailyBehavioralSummaryEntity
 import com.example.data.local.FilterFeedStatusEntity
@@ -291,7 +295,7 @@ class UnifiedCompanionIntelligenceTest {
     }
 
     @Test
-    fun researchAgent_parsesMockedWikipediaDuckDuckGoAndYouTubeTimestampsSafely() = runBlocking {
+    fun researchAgent_rejectsWikipediaAndParsesDuckDuckGoAndYouTubeTimestampsSafely() = runBlocking {
         val sampleYouTubeHtml = """
             <html><head><title>Srimad Bhagavatam Class 1.2.6 - YouTube</title></head>
             <body>
@@ -307,14 +311,19 @@ class UnifiedCompanionIntelligenceTest {
             </transcript>
         """.trimIndent()
 
+        val wikipediaRequests = AtomicInteger(0)
+        val externalRequests = AtomicInteger(0)
         val fakeHttp: (String, Int) -> String? = { url, _ ->
+            externalRequests.incrementAndGet()
             when {
                 url.contains("youtube.com/watch") -> sampleYouTubeHtml
                 url.contains("captions.example") -> sampleCaptionsXml
                 url.contains("action=opensearch") ->
                     """["Bhagavad Gita",["Bhagavad Gita"]]"""
-                url.contains("wikipedia.org/api/rest_v1/page/summary") ->
-                    """{"title":"Bhagavad Gita","extract":"The Bhagavad Gita is a 700-verse Hindu scripture that is part of the Mahabharata.","content_urls":{"desktop":{"page":"https://en.wikipedia.org/wiki/Bhagavad_Gita"}}}"""
+                url.contains("wikipedia.org", ignoreCase = true) -> {
+                    wikipediaRequests.incrementAndGet()
+                    """{"title":"Bhagavad Gita","extract":"Wikipedia content must never be fetched or cited."}"""
+                }
                 url.contains("api.duckduckgo.com") ->
                     """{"Heading":"Bhagavad Gita","AbstractText":"Dialogue between Arjuna and Krishna on dharma and devotion.","AbstractURL":"https://vedabase.io/en/library/bg/","AbstractSource":"DuckDuckGo"}"""
                 else -> null
@@ -333,10 +342,37 @@ class UnifiedCompanionIntelligenceTest {
         assertTrue(ytReport.webAndVideoCitations.any { it.excerpt.contains("Unmotivated and uninterrupted bhakti") })
         assertTrue(ytReport.suggestedActions.any { it is CompanionActionProposal.OpenYouTubeStudyMode })
 
+        val wikiReport = agent.research(
+            "https://en.wikipedia.org/wiki/Bhagavad_Gita",
+            onlineResearchAllowed = true
+        )
+        assertTrue(wikiReport.isBlockedBySafetyPolicy)
+        assertEquals(0, wikipediaRequests.get())
+
         val webReport = agent.research("Bhagavad Gita dharma", onlineResearchAllowed = true)
         assertFalse(webReport.isBlockedBySafetyPolicy)
-        assertTrue(webReport.webAndVideoCitations.size >= 2)
-        assertTrue(webReport.sourceComparisonNote.contains("Cross-checked"))
+        assertEquals(1, webReport.webAndVideoCitations.size)
+        assertFalse(webReport.sourceComparisonNote.contains("Cross-checked"))
+        assertTrue(webReport.webAndVideoCitations.none {
+            it.url.contains("wikipedia.org", ignoreCase = true) ||
+                it.url.contains("wikimedia.org", ignoreCase = true) ||
+                it.sourceName.contains("wikipedia", ignoreCase = true) ||
+                it.sourceName.contains("wikimedia", ignoreCase = true)
+        })
+        assertEquals(0, wikipediaRequests.get())
+
+        val requestsBeforeSensitiveQuery = externalRequests.get()
+        val sensitiveReport = agent.research("My OTP is 123456", onlineResearchAllowed = true)
+        assertTrue(sensitiveReport.isBlockedBySafetyPolicy)
+        assertEquals("[Sensitive query omitted]", sensitiveReport.query)
+        assertEquals(requestsBeforeSensitiveQuery, externalRequests.get())
+
+        val sensitiveUrlReport = agent.research(
+            "https://example.com/account?access_token=private-token",
+            onlineResearchAllowed = true
+        )
+        assertTrue(sensitiveUrlReport.isBlockedBySafetyPolicy)
+        assertEquals(requestsBeforeSensitiveQuery, externalRequests.get())
     }
 
     // -------------------------------------------------------------------------
@@ -460,6 +496,193 @@ class UnifiedCompanionIntelligenceTest {
         assertTrue(repo.getAllMemories().isEmpty())
     }
 
+    @Test
+    fun localPersistence_redactsSensitiveSecretsFromHistoryTasksAndMemories() = runBlocking {
+        val dao = InMemoryCompanionDao()
+        val repository = CompanionMemoryRepository(dao)
+        val sensitiveOtp = "My OTP is 123456"
+
+        assertTrue(FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(sensitiveOtp))
+        repository.appendConversationTurn(
+            turnUid = "sensitive-turn",
+            isUser = true,
+            text = sensitiveOtp,
+            backendLabel = "You"
+        )
+        assertEquals("[Sensitive content omitted]", dao.getRecentConversationTurns().single().text)
+
+        repository.recordAgentTaskExecution(
+            AgentTaskExecutionEntity(
+                taskId = "sensitive-task",
+                commandText = sensitiveOtp,
+                intentSummary = sensitiveOtp,
+                status = "COMPLETED",
+                verificationSummary = sensitiveOtp
+            )
+        )
+        val storedTask = dao.getRecentAgentTaskExecutions().single()
+        assertEquals("[Sensitive content omitted]", storedTask.commandText)
+        assertEquals("[Sensitive content omitted]", storedTask.intentSummary)
+        assertEquals("[Sensitive content omitted]", storedTask.verificationSummary)
+
+        val memoryId = repository.saveUserMemory(
+            category = MemoryCategory.GOAL,
+            title = "OTP",
+            content = sensitiveOtp
+        )
+        assertEquals(-1L, memoryId)
+        assertTrue(dao.getCompanionMemoriesByCategory(MemoryCategory.GOAL.id).isEmpty())
+
+        repository.saveLearnedPreference(
+            prefKey = "payment_account",
+            label = "UPI account",
+            valueText = "UPI ID: ram@okaxis"
+        )
+        assertTrue(dao.getAllLearnedPreferences().isEmpty())
+
+        repository.upsertHourlyBehaviorSlot(
+            hourSlotKey = "WD_07",
+            isWeekend = false,
+            hourOfDay = 7,
+            triggerChainKey = "com.example.browser"
+        )
+        assertEquals(
+            "OTHER_PROTECTION_EVENT=1",
+            dao.getHourlyBehaviorProfile("WD_07")?.triggerChainCountsCsv
+        )
+    }
+
+    @Test
+    fun startupPrivacyScrub_redactsLegacySensitiveRowsAndTriggerTags() = runBlocking {
+        val dao = InMemoryCompanionDao()
+        val repository = CompanionMemoryRepository(dao)
+        val sensitiveOtp = "My OTP is 123456"
+
+        dao.insertConversationTurn(
+            CompanionConversationTurnEntity(
+                turnUid = "legacy-sensitive",
+                isUser = true,
+                text = sensitiveOtp,
+                backendLabel = "You"
+            )
+        )
+        dao.upsertAgentTaskExecution(
+            AgentTaskExecutionEntity(
+                taskId = "legacy-sensitive-task",
+                commandText = sensitiveOtp,
+                intentSummary = "Use OTP 123456",
+                status = "COMPLETED",
+                verificationSummary = sensitiveOtp
+            )
+        )
+        dao.upsertCompanionMemory(
+            CompanionMemoryEntity(
+                category = MemoryCategory.GOAL.id,
+                title = "Private OTP",
+                content = sensitiveOtp
+            )
+        )
+        dao.upsertLearnedPreference(
+            CompanionLearnedPreferenceEntity(
+                prefKey = "upi_account",
+                label = "UPI account",
+                valueText = "UPI ID: ram@okaxis"
+            )
+        )
+        dao.upsertHourlyBehaviorProfile(
+            HourlyBehaviorProfileEntity(
+                hourSlotKey = "WD_08",
+                hourOfDay = 8,
+                triggerChainCountsCsv = "com.example.browser=4"
+            )
+        )
+
+        repository.purgeSensitiveStoredData()
+
+        assertEquals("[Sensitive content omitted]", dao.getRecentConversationTurns().single().text)
+        assertEquals("[Sensitive content omitted]", dao.getRecentAgentTaskExecutions().single().commandText)
+        assertTrue(dao.getCompanionMemoriesByCategory(MemoryCategory.GOAL.id).isEmpty())
+        assertTrue(dao.getAllLearnedPreferences().isEmpty())
+        assertEquals(
+            "OTHER_PROTECTION_EVENT=4",
+            dao.getAllHourlyBehaviorProfiles().single().triggerChainCountsCsv
+        )
+    }
+
+    @Test
+    fun behavioralRhythmLearner_buildsBoundedLocalUsageFocusAndRiskSnapshot() {
+        val profiles = listOf(
+            HourlyBehaviorProfileEntity(
+                hourSlotKey = "WD_08",
+                isWeekend = false,
+                hourOfDay = 8,
+                activeUsageMinutes = 110,
+                focusMinutes = 75,
+                triggerChainCountsCsv = "FOCUS_SESSION=2"
+            ),
+            HourlyBehaviorProfileEntity(
+                hourSlotKey = "WE_09",
+                isWeekend = true,
+                hourOfDay = 9,
+                activeUsageMinutes = 90,
+                focusMinutes = 60
+            ),
+            HourlyBehaviorProfileEntity(
+                hourSlotKey = "WD_21",
+                isWeekend = false,
+                hourOfDay = 21,
+                activeUsageMinutes = 80,
+                preLoadBlocks = 2,
+                distractionPauses = 1,
+                rapidScrollBursts = 1,
+                triggerChainCountsCsv = "GOOGLE_SEARCH_PRELOAD=3"
+            ),
+            HourlyBehaviorProfileEntity(
+                hourSlotKey = "WE_21",
+                isWeekend = true,
+                hourOfDay = 21,
+                activeUsageMinutes = 40,
+                preLoadBlocks = 1,
+                attachmentAlerts = 1,
+                triggerChainCountsCsv = "GOOGLE_SEARCH_PRELOAD=2"
+            )
+        )
+
+        val snapshot = BehavioralRhythmLearner.calculateSnapshot(
+            profiles = profiles,
+            currentHour = 21,
+            continuousNonStudyMinutes = 0,
+            attachmentThresholdMinutes = 25,
+            learningEnabled = true
+        )
+
+        assertEquals(AdaptiveVigilancePosture.HEIGHTENED_VIGILANCE, snapshot.posture)
+        assertTrue(8 in snapshot.peakFocusHours)
+        assertTrue(9 in snapshot.peakFocusHours)
+        assertTrue(21 in snapshot.highRiskHours)
+        assertEquals("GOOGLE_SEARCH_PRELOAD" to 5, snapshot.topTriggerChains.first())
+
+        val attachmentSnapshot = BehavioralRhythmLearner.calculateSnapshot(
+            profiles = profiles,
+            currentHour = 9,
+            continuousNonStudyMinutes = 30,
+            attachmentThresholdMinutes = 25,
+            learningEnabled = true
+        )
+        assertEquals(AdaptiveVigilancePosture.ATTACHMENT_ALERT, attachmentSnapshot.posture)
+
+        val disabledSnapshot = BehavioralRhythmLearner.calculateSnapshot(
+            profiles = profiles,
+            currentHour = 21,
+            continuousNonStudyMinutes = 60,
+            attachmentThresholdMinutes = 25,
+            learningEnabled = false
+        )
+        assertFalse(disabledSnapshot.learningEnabled)
+        assertEquals(AdaptiveVigilancePosture.CALM, disabledSnapshot.posture)
+        assertTrue(disabledSnapshot.highRiskHours.isEmpty())
+    }
+
     /**
      * Minimal in-memory [FreedomDao] implementing the Companion Memory & Behavioral Summary methods
      * for fast, deterministic pure-JVM unit tests.
@@ -500,6 +723,96 @@ class UnifiedCompanionIntelligenceTest {
         override suspend fun clearAllCompanionMemories() {
             memories.clear()
             memoriesState.value = emptyList()
+        }
+
+        private val hourlyProfiles = LinkedHashMap<String, HourlyBehaviorProfileEntity>()
+        private val hourlyProfilesState = MutableStateFlow<List<HourlyBehaviorProfileEntity>>(emptyList())
+
+        override fun observeHourlyBehaviorProfiles(): Flow<List<HourlyBehaviorProfileEntity>> =
+            hourlyProfilesState
+
+        override suspend fun getAllHourlyBehaviorProfiles(): List<HourlyBehaviorProfileEntity> =
+            hourlyProfiles.values.sortedWith(compareBy<HourlyBehaviorProfileEntity> { it.isWeekend }.thenBy { it.hourOfDay })
+
+        override suspend fun getHourlyBehaviorProfile(slotKey: String): HourlyBehaviorProfileEntity? =
+            hourlyProfiles[slotKey]
+
+        override suspend fun upsertHourlyBehaviorProfile(profile: HourlyBehaviorProfileEntity) {
+            hourlyProfiles[profile.hourSlotKey] = profile
+            hourlyProfilesState.value = getAllHourlyBehaviorProfiles()
+        }
+
+        override suspend fun clearHourlyBehaviorProfiles() {
+            hourlyProfiles.clear()
+            hourlyProfilesState.value = emptyList()
+        }
+
+        private val conversationTurns = LinkedHashMap<Long, CompanionConversationTurnEntity>()
+        private val conversationTurnsState = MutableStateFlow<List<CompanionConversationTurnEntity>>(emptyList())
+        private val agentTasks = LinkedHashMap<String, AgentTaskExecutionEntity>()
+        private val agentTasksState = MutableStateFlow<List<AgentTaskExecutionEntity>>(emptyList())
+        private val learnedPreferences = LinkedHashMap<String, CompanionLearnedPreferenceEntity>()
+        private val learnedPreferencesState = MutableStateFlow<List<CompanionLearnedPreferenceEntity>>(emptyList())
+
+        override fun observeConversationTurns(): Flow<List<CompanionConversationTurnEntity>> = conversationTurnsState
+        override suspend fun getRecentConversationTurns(): List<CompanionConversationTurnEntity> =
+            conversationTurns.values.sortedWith(compareBy<CompanionConversationTurnEntity> { it.timestampMs }.thenBy { it.id }).take(200)
+
+        override suspend fun insertConversationTurn(turn: CompanionConversationTurnEntity): Long {
+            val id = if (turn.id > 0L) turn.id else idGen.getAndIncrement()
+            conversationTurns[id] = turn.copy(id = id)
+            conversationTurnsState.value = conversationTurns.values.sortedByDescending { it.timestampMs }.take(200)
+            return id
+        }
+
+        override suspend fun clearConversationTurns() {
+            conversationTurns.clear()
+            conversationTurnsState.value = emptyList()
+        }
+
+        override suspend fun pruneExcessConversationTurns() {
+            val keep = conversationTurns.values.sortedByDescending { it.timestampMs }.take(200).map { it.id }.toSet()
+            conversationTurns.keys.retainAll(keep)
+            conversationTurnsState.value = conversationTurns.values.sortedByDescending { it.timestampMs }
+        }
+
+        override fun observeAgentTaskExecutions(): Flow<List<AgentTaskExecutionEntity>> = agentTasksState
+        override suspend fun getRecentAgentTaskExecutions(): List<AgentTaskExecutionEntity> =
+            agentTasks.values.sortedByDescending { it.updatedAtMs }.take(100)
+
+        override suspend fun upsertAgentTaskExecution(task: AgentTaskExecutionEntity) {
+            agentTasks[task.taskId] = task
+            agentTasksState.value = getRecentAgentTaskExecutions()
+        }
+
+        override suspend fun clearAgentTaskExecutions() {
+            agentTasks.clear()
+            agentTasksState.value = emptyList()
+        }
+
+        override suspend fun pruneExcessAgentTaskExecutions() {
+            val keep = agentTasks.values.sortedByDescending { it.updatedAtMs }.take(100).map { it.taskId }.toSet()
+            agentTasks.keys.retainAll(keep)
+            agentTasksState.value = getRecentAgentTaskExecutions()
+        }
+
+        override fun observeLearnedPreferences(): Flow<List<CompanionLearnedPreferenceEntity>> = learnedPreferencesState
+        override suspend fun getAllLearnedPreferences(): List<CompanionLearnedPreferenceEntity> =
+            learnedPreferences.values.sortedByDescending { it.updatedAtMs }.take(80)
+
+        override suspend fun upsertLearnedPreference(pref: CompanionLearnedPreferenceEntity) {
+            learnedPreferences[pref.prefKey] = pref
+            learnedPreferencesState.value = getAllLearnedPreferences()
+        }
+
+        override suspend fun deleteLearnedPreference(prefKey: String) {
+            learnedPreferences.remove(prefKey)
+            learnedPreferencesState.value = getAllLearnedPreferences()
+        }
+
+        override suspend fun clearLearnedPreferences() {
+            learnedPreferences.clear()
+            learnedPreferencesState.value = emptyList()
         }
 
         override suspend fun pruneOldestUnpinnedMemories(excessCount: Int) {

@@ -71,6 +71,20 @@ class CompanionResearchAgent(
             )
         }
 
+        if (
+            FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(query) ||
+            SafeHttpsFetcher.containsSensitiveUrlData(query)
+        ) {
+            return@withContext ResearchReport(
+                query = "[Sensitive query omitted]",
+                isBlockedBySafetyPolicy = true,
+                safetyReason = "Passwords, OTPs, financial credentials, and identity details are never sent to external research sources.",
+                executiveSummary = "This request appears to contain sensitive personal information. No web, YouTube, or cloud research was performed.",
+                uncertaintyAndLimits = "Blocked locally before any network request; the sensitive query is not saved.",
+                specialistsUsed = setOf(SpecialistRole.RESEARCH_AGENT)
+            )
+        }
+
         val specialistsUsed = LinkedHashSet<SpecialistRole>().apply {
             add(SpecialistRole.RESEARCH_AGENT)
             add(SpecialistRole.LANGUAGE_SEMANTIC)
@@ -85,6 +99,16 @@ class CompanionResearchAgent(
             recordInContext = false
         )
         val extractedHost = DomainBlockMatcher.extractHostFromUiText(query)
+        if (SafeHttpsFetcher.isWikipediaOrWikimediaHost(extractedHost)) {
+            return@withContext ResearchReport(
+                query = query,
+                isBlockedBySafetyPolicy = true,
+                safetyReason = "Wikipedia and Wikimedia family sources are globally excluded by Smaranam policy.",
+                executiveSummary = "No encyclopedia request was made. Use an approved primary source instead.",
+                uncertaintyAndLimits = "Blocked locally before any network request.",
+                specialistsUsed = specialistsUsed
+            )
+        }
         val ottOrPiracyBlocked = extractedHost != null &&
             ProhibitedOttAndPiracyPolicy.evaluateWebOrWebView(
                 host = extractedHost,
@@ -124,7 +148,7 @@ class CompanionResearchAgent(
         specialistsUsed.add(SpecialistRole.SPIRITUAL_KNOWLEDGE)
         val scriptureMatches = findAuthenticScriptureMatches(query, onlineResearchAllowed)
 
-        // 3. Optional multi-source online research (explicit URL, YouTube video/timestamps/transcript, Wikipedia + DuckDuckGo)
+        // 3. Optional multi-source online research (explicit URL, YouTube video/timestamps/transcript, and DuckDuckGo)
         val citations = ArrayList<ResearchCitation>()
         val uncertaintyNotes = ArrayList<String>()
 
@@ -405,6 +429,7 @@ class CompanionResearchAgent(
     }
 
     private fun researchWebPageUrl(url: String): List<ResearchCitation> {
+        if (SafeHttpsFetcher.isWikipediaOrWikimediaHost(url)) return emptyList()
         val html = httpGet(url, 180_000) ?: return emptyList()
         val title = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(html)?.groupValues?.getOrNull(1)?.let(::stripHtml)?.take(120)
@@ -563,12 +588,8 @@ class CompanionResearchAgent(
         return sem.verdict != AiVerdict.UNSAFE
     }
 
-    private fun isBannedEncyclopediaHost(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.contains("wikipedia.org") ||
-            lower.contains("wikimedia.org") ||
-            lower.contains("wiktionary.org")
-    }
+    private fun isBannedEncyclopediaHost(url: String): Boolean =
+        SafeHttpsFetcher.isWikipediaOrWikimediaHost(url)
 
     private fun buildExecutiveSummary(
         query: String,

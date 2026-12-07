@@ -11,6 +11,8 @@ import com.example.data.local.BlocklistProfileEntity
 import com.example.data.local.CustomBlockedWebsiteEntity
 import com.example.data.local.FastBlockStateStore
 import com.example.data.local.FreedomDatabase
+import com.example.companion.FirebaseAiLogicSpecialist
+import com.example.companion.OptionalLocalLlmBridge
 import com.example.data.local.ScheduleEntity
 import com.example.domain.DndMode
 import com.example.domain.DomainBlockMatcher
@@ -20,6 +22,7 @@ import com.example.domain.SettingsWaitStateMachine
 import com.example.domain.ThemeMode
 import com.example.domain.WebsiteCategory
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,6 +34,43 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class ExampleRobolectricTest {
+
+    @Test
+    fun optionalLocalModelBridge_registersOnlyImportedLitertlmAndKeepsItUnloaded() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val modelDir = File(context.filesDir, "local_models").apply { mkdirs() }
+        val modelFile = File(modelDir, "unit-test-model.litertlm").apply {
+            writeBytes(ByteArray(2_048) { 7 })
+        }
+        val invalidFile = File(context.filesDir, "invalid-model.bin").apply {
+            writeBytes(ByteArray(2_048) { 3 })
+        }
+
+        val bridge = OptionalLocalLlmBridge(context)
+        val installed = bridge.refreshFromStoredPath(modelFile.absolutePath)
+        assertTrue(installed.isModelInstalled)
+        assertFalse(installed.isLoadedInRam)
+        assertEquals(modelFile.name, installed.modelFileName)
+
+        val invalid = bridge.refreshFromStoredPath(invalidFile.absolutePath)
+        assertFalse(invalid.isModelInstalled)
+
+        assertTrue(bridge.removeInstalledModel())
+        assertFalse(modelFile.exists())
+    }
+
+    @Test
+    fun optionalLocalModelRamGate_scalesWithImportedModelSize() {
+        assertEquals(1_536, OptionalLocalLlmBridge.requiredAvailableRamMb(512))
+        assertEquals(2_560, OptionalLocalLlmBridge.requiredAvailableRamMb(1_024))
+    }
+
+    @Test
+    fun firebaseAi_isUnavailableWithoutProjectConfiguration() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val specialist = FirebaseAiLogicSpecialist(context)
+        assertFalse(specialist.isApprovedAndEnabled)
+    }
 
     @Test
     fun appResources_matchSmaranamName() {
@@ -53,7 +93,7 @@ class ExampleRobolectricTest {
             strictMode = true,
             fullInternetBrowsingBlock = true,
             allowedPackages = setOf("com.android.chrome", "com.example.notes"),
-            allowedWebPatterns = setOf("wikipedia.org", "youtube.com/@veritasium"),
+            allowedWebPatterns = setOf("vedabase.io", "youtube.com/@veritasium"),
             customBlockedDomains = setOf("distracting.example"),
             blockedWebCategories = setOf(WebsiteCategory.SOCIAL, WebsiteCategory.ADULT)
         )
@@ -76,7 +116,7 @@ class ExampleRobolectricTest {
         assertTrue(snap.strictMode)
         assertTrue(snap.fullInternetBrowsingBlock)
         assertTrue("com.example.notes" in snap.allowedPackages)
-        assertTrue("wikipedia.org" in snap.allowedWebPatterns)
+        assertTrue("vedabase.io" in snap.allowedWebPatterns)
         assertTrue("distracting.example" in snap.customBlockedDomains)
         assertEquals(setOf(WebsiteCategory.SOCIAL, WebsiteCategory.ADULT), snap.blockedWebCategories)
         assertEquals(expiry, snap.settingsUnlockedUntilElapsedMs)
@@ -123,10 +163,10 @@ class ExampleRobolectricTest {
             assertEquals(listOf("com.example.anki"), allowedApps)
 
             // 2. Website Allowlist (URL Exceptions) + Custom Blocked Websites
-            dao.upsertAllowedWebsite(AllowedWebsiteEntity(pattern = "wikipedia.org", isPathRule = false))
+            dao.upsertAllowedWebsite(AllowedWebsiteEntity(pattern = "vedabase.io", isPathRule = false))
             dao.upsertAllowedWebsite(AllowedWebsiteEntity(pattern = "youtube.com/@3blue1brown", isPathRule = true))
             val allowPatterns = dao.getAllowedWebsitePatterns().toSet()
-            assertEquals(setOf("wikipedia.org", "youtube.com/@3blue1brown"), allowPatterns)
+            assertEquals(setOf("vedabase.io", "youtube.com/@3blue1brown"), allowPatterns)
 
             dao.upsertCustomBlockedWebsite(CustomBlockedWebsiteEntity(domain = "distracting-site.com"))
             assertEquals(listOf("distracting-site.com"), dao.getCustomBlockedDomains())

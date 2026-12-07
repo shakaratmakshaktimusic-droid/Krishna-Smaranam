@@ -71,7 +71,9 @@ class FreedomContainer(app: Application) {
     val localConversationalEngine: LocalConversationalEngine =
         LocalConversationalEngine()
     val optionalLocalLlmBridge: OptionalLocalLlmBridge =
-        OptionalLocalLlmBridge(app)
+        OptionalLocalLlmBridge(app).apply {
+            refreshFromStoredPath(fastStore.getOptionalLocalModelPath())
+        }
     val devotionalVisualFetcher: DevotionalVisualFetcher =
         DevotionalVisualFetcher(
             context = app,
@@ -84,7 +86,7 @@ class FreedomContainer(app: Application) {
             }
         )
     val firebaseAiSpecialist: com.example.companion.FirebaseAiLogicSpecialist =
-        com.example.companion.FirebaseAiLogicSpecialist()
+        com.example.companion.FirebaseAiLogicSpecialist(app)
     val preLoadContentInspector: com.example.companion.PreLoadContentInspector =
         com.example.companion.PreLoadContentInspector(
             semanticIntentEngine = semanticIntentEngine,
@@ -209,9 +211,11 @@ class FreedomApplication : Application() {
         com.example.companion.MonthlyThreatResearchSync.loadPersistedPatternsIntoEngine(this)
         container = FreedomContainer(this)
         container.companionNotificationController.ensureChannel()
-        container.intelligenceCoordinator.initializeAsync()
         com.example.companion.MonthlyThreatResearchSync.scheduleMonthlyJob(this)
         appScope.launch {
+            // Scrub any sensitive legacy records before the Companion loads persistent history.
+            runCatching { container.companionMemoryRepository.purgeSensitiveStoredData() }
+            container.intelligenceCoordinator.initializeAsync()
             container.repository.initialize()
         }
     }

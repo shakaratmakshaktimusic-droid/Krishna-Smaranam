@@ -238,6 +238,9 @@ class FreedomRepository(
 
         val normalized = DomainBlockMatcher.normalizeAllowRule(rawUrl)
             ?: return StrictModePolicy.GuardResult.Denied("Enter a valid domain or URL (e.g., vedabase.io or youtube.com/@channel).")
+        if (DomainBlockMatcher.isBannedReferenceHost(normalized.first.substringBefore('/'))) {
+            return StrictModePolicy.GuardResult.Denied("Wikipedia and Wikimedia family sources are globally excluded by Smaranam policy.")
+        }
 
         dao.upsertAllowedWebsite(
             AllowedWebsiteEntity(

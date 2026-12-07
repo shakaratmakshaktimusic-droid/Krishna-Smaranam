@@ -15,6 +15,7 @@ import com.example.semantic.SemanticIntent
 import com.example.semantic.SemanticIntentEngine
 import com.example.vision.AiVerdict
 import com.example.vision.OnDeviceVisualClassifier
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -86,6 +87,8 @@ class UnifiedIntelligenceCoordinator(
         fastStore?.getReasoningBackendMode() ?: ReasoningBackendMode.LOCAL_ONLY
     )
     val reasoningMode: StateFlow<ReasoningBackendMode> = _reasoningMode.asStateFlow()
+    val optionalCloudAvailable: Boolean
+        get() = cloudSpecialist.isApprovedAndEnabled
 
     // Selected natural voice persona for optional Gemini Live Audio
     private val _voicePersona = MutableStateFlow(
@@ -697,10 +700,15 @@ class UnifiedIntelligenceCoordinator(
             )
         }
 
+        val historyText = if (FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(trimmed)) {
+            "[Sensitive content omitted]"
+        } else {
+            trimmed
+        }
         val userTurn = CompanionTurn(
             id = UUID.randomUUID().toString(),
             isUser = true,
-            text = trimmed,
+            text = historyText,
             backendLabel = "You",
             entryPoint = entryPoint
         )
@@ -893,6 +901,33 @@ class UnifiedIntelligenceCoordinator(
             rhythmSnapshot = rhythmSnapshot,
             hourOfDay = hour
         )
+
+        // Optional imported LiteRT-LM is a local phrasing layer only. It cannot execute agent
+        // actions, replace verified verse retrieval, or receive sensitive credentials.
+        val localLlmBridge = optionalLocalLlmBridge
+        val optionalLocalResponse = if (
+            localLlmBridge != null &&
+            localResult.memoryToSave == null &&
+            localResult.requestedActionProposal == null &&
+            localResult.matchedVerse == null &&
+            !FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(trimmed)
+        ) {
+            val prompt = buildString {
+                appendLine("User request: $trimmed")
+                appendLine("Trusted local answer: ${localResult.spokenAndDisplayedText}")
+                appendLine("Rephrase the trusted local answer without adding facts, advice, quotations, or new scripture references.")
+            }
+            runCatching { localLlmBridge.generateIfAvailable(prompt) }
+                .onFailure { error -> if (error is CancellationException) throw error }
+                .getOrNull()
+                ?.takeIf { generated ->
+                    generated.isNotBlank() &&
+                        !FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(generated) &&
+                        !InAppAdultFilterEngine.evaluateQueryOrUrl(generated).isFlagged
+                }
+        } else {
+            null
+        }
         localResult.memoryToSave?.let { (title, content) ->
             scope.launch {
                 runCatching {
@@ -917,12 +952,18 @@ class UnifiedIntelligenceCoordinator(
         }
         val finalWisdom = localResult.wisdomCard ?: situationalCard
         _currentWisdomCard.value = finalWisdom
-        val backendTag = if (escalateToCloud && mode != ReasoningBackendMode.LOCAL_ONLY) {
-            "Local AI Core (Offline Fallback)"
-        } else {
-            localResult.backendLabel
+        val backendTag = when {
+            optionalLocalResponse != null -> "Optional LiteRT-LM (On-Device)"
+            escalateToCloud && mode != ReasoningBackendMode.LOCAL_ONLY -> "Local AI Core (Offline Fallback)"
+            else -> localResult.backendLabel
         }
-        return finalizeAssistantTurn(localResult.spokenAndDisplayedText, backendTag, finalWisdom, onStreamingCaption, entryPoint)
+        return finalizeAssistantTurn(
+            optionalLocalResponse ?: localResult.spokenAndDisplayedText,
+            backendTag,
+            finalWisdom,
+            onStreamingCaption,
+            entryPoint
+        )
     }
 
     suspend fun inspectLinkOrVideoBeforeOpening(

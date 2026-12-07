@@ -26,31 +26,14 @@ object SafeHttpsFetcher {
     private const val CONNECT_TIMEOUT_MS = 4_000
     private const val READ_TIMEOUT_MS = 4_500
 
-    private val WIKIMEDIA_EXCLUDED_SUFFIXES = setOf(
-        "wikipedia.org",
-        "wikimedia.org",
-        "wiktionary.org",
-        "wikibooks.org",
-        "wikiquote.org",
-        "wikisource.org",
-        "wikivoyage.org",
-        "wikidata.org",
-        "mediawiki.org"
-    )
-
-    fun isWikipediaOrWikimediaHost(hostOrUrl: String): Boolean {
-        val host = DomainBlockMatcher.normalizeDomain(hostOrUrl)?.lowercase()
-            ?: hostOrUrl.trim().lowercase()
-        if (host.isBlank()) return false
-        return WIKIMEDIA_EXCLUDED_SUFFIXES.any { suffix ->
-            host == suffix || host.endsWith(".$suffix")
-        }
+    fun isWikipediaOrWikimediaHost(hostOrUrl: String?): Boolean {
+        return DomainBlockMatcher.isBannedReferenceHost(hostOrUrl)
     }
 
     /**
      * Validates that [rawUrl] uses HTTPS and resolves ONLY to a safe public IP address.
      */
-    fun isSafePublicHttpsUrl(rawUrl: String, blockWikipedia: Boolean = false): Boolean {
+    fun isSafePublicHttpsUrl(rawUrl: String, blockWikipedia: Boolean = true): Boolean {
         val parsed = runCatching { URL(rawUrl.trim()) }.getOrNull() ?: return false
         if (!parsed.protocol.equals("https", ignoreCase = true)) return false
         val host = parsed.host?.trim()?.lowercase().orEmpty()
@@ -75,6 +58,14 @@ object SafeHttpsFetcher {
             addresses.all(::isPublicAddress)
         }.getOrDefault(false)
     }
+
+    internal fun containsSensitiveUrlData(rawUrl: String): Boolean =
+        FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(rawUrl) ||
+            SENSITIVE_URL_PARAMETER_REGEX.containsMatchIn(rawUrl)
+
+    private val SENSITIVE_URL_PARAMETER_REGEX = Regex(
+        "(?i)(?:[?&]|%3[fF]|%26)(?:password|passwd|pwd|otp|one_time_password|access_token|refresh_token|token|auth|authorization|session|sessionid|api_key|apikey|secret|pin|cvv|card_number|account_number|upi_id|aadhaar|pan|ssn)=([^&#]+)"
+    )
 
     internal fun isPublicAddress(addr: InetAddress): Boolean {
         if (addr.isLoopbackAddress ||
@@ -108,7 +99,7 @@ object SafeHttpsFetcher {
     fun fetchTextBounded(
         urlStr: String,
         maxBytes: Int = 64 * 1024,
-        blockWikipedia: Boolean = false,
+        blockWikipedia: Boolean = true,
         allowedHostSuffixes: Set<String>? = null
     ): String? {
         val bytes = fetchBytesBounded(
@@ -123,11 +114,11 @@ object SafeHttpsFetcher {
     fun fetchBytesBounded(
         urlStr: String,
         maxBytes: Int = 64 * 1024,
-        blockWikipedia: Boolean = false,
+        blockWikipedia: Boolean = true,
         allowedHostSuffixes: Set<String>? = null
     ): ByteArray? {
         val trimmed = urlStr.trim()
-        if (trimmed.isBlank()) return null
+        if (trimmed.isBlank() || containsSensitiveUrlData(trimmed)) return null
 
         var currentUrl = if (trimmed.startsWith("http://", ignoreCase = true)) {
             // Upgrade insecure http:// to https:// rather than transmitting cleartext
@@ -139,6 +130,7 @@ object SafeHttpsFetcher {
         return runCatching {
             var hops = 0
             while (hops <= MAX_REDIRECT_HOPS) {
+                if (containsSensitiveUrlData(currentUrl)) return null
                 val parsed = URL(currentUrl)
                 if (!parsed.protocol.equals("https", ignoreCase = true)) return null
                 val host = parsed.host?.trim()?.lowercase().orEmpty()
@@ -159,6 +151,10 @@ object SafeHttpsFetcher {
                     useCaches = true
                     setRequestProperty("User-Agent", "KrishnaSmaranam-SafeFetch/2.3")
                     setRequestProperty("Accept", "text/html,application/json,image/*;q=0.8")
+                    // Public read-only fetches must never inherit cookies or authentication headers.
+                    setRequestProperty("Cookie", "")
+                    setRequestProperty("Authorization", "")
+                    setRequestProperty("Proxy-Authorization", "")
                     setRequestProperty("Cache-Control", "max-age=300")
                 }
 

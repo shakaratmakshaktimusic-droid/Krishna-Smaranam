@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Autonomous Pre-Load / Pre-Open Content Inspector + Native Google App Search & Tab-Switch Shield.
  *
- * Inspects YouTube videos, public web URLs, Wikipedia/Wikimedia pages, and **Native Google App**
+ * Inspects YouTube videos, public web URLs, and **Native Google App**
  * (`com.google.android.googlequicksearchbox`) search queries BEFORE the user opens links, videos,
  * or switches into Google's **Images / Videos / Short Videos** tabs:
  *  - Uses [SafeHttpsFetcher] (strict HTTPS-only, multi-hop SSRF validation, zero cookies).
@@ -123,6 +123,16 @@ class PreLoadContentInspector(
     ): SearchTabGateVerdict = withContext(Dispatchers.IO) {
         val cleanQuery = rawQuery.trim().replace(MULTI_SPACE_REGEX, " ").take(180)
         val nowMs = SystemClock.elapsedRealtime()
+        if (FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(cleanQuery)) {
+            return@withContext SearchTabGateVerdict(
+                query = "[Sensitive query omitted]",
+                overallVerdict = AiVerdict.UNSAFE,
+                blockImageAndVideoTabs = true,
+                blockEntireSearch = true,
+                reason = "Sensitive credentials or identity details are never sent to external search apps or providers.",
+                cachedAtElapsedMs = nowMs
+            )
+        }
         if (cleanQuery.length < 2) {
             return@withContext SearchTabGateVerdict(
                 query = cleanQuery,
@@ -494,7 +504,7 @@ class PreLoadContentInspector(
 
     /**
      * Pre-loads a suspicious public web URL in the background BEFORE opening it — including
-     * Wikipedia/Wikimedia articles, in-app WebViews, and Custom Tabs — using [SafeHttpsFetcher].
+     * globally excludes Wikipedia/Wikimedia, and pre-inspects other public URLs, WebViews, and Custom Tabs.
      */
     suspend fun preInspectSuspiciousUrl(
         rawUrl: String,
@@ -522,10 +532,20 @@ class PreLoadContentInspector(
 
         val startMs = SystemClock.elapsedRealtime()
         val host = DomainBlockMatcher.normalizeDomain(normalizedUrl).orEmpty()
-        val surface = if (SafeHttpsFetcher.isWikipediaOrWikimediaHost(host)) {
-            "Wikipedia / Wikimedia Scrutiny"
-        } else {
-            surfaceLabelFor(packageName)
+        val surface = surfaceLabelFor(packageName)
+
+        if (SafeHttpsFetcher.isWikipediaOrWikimediaHost(host)) {
+            return@withContext storeCacheAndEvent(
+                cacheKey,
+                PreLoadVerdict(
+                    target = normalizedUrl,
+                    verdict = AiVerdict.UNSAFE,
+                    reason = "Wikipedia and Wikimedia family sources are globally excluded by Smaranam policy",
+                    elapsedMs = SystemClock.elapsedRealtime() - startMs,
+                    cachedAtElapsedMs = SystemClock.elapsedRealtime()
+                ),
+                surfaceLabel = "Restricted Reference Source"
+            )
         }
 
         val ottPiracy = ProhibitedOttAndPiracyPolicy.evaluateWebOrWebView(

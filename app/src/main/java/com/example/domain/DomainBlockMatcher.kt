@@ -4,11 +4,23 @@ import java.net.IDN
 
 /**
  * Pure Kotlin URL / hostname normalizer, 64-bit FNV-1a domain hasher,
- * and highest-precedence Website Allowlist matcher (supporting both domain
- * exceptions like "wikipedia.org" and path-prefix URL exceptions like
+ * and highest-precedence Website Allowlist matcher (supporting domain
+ * exceptions and path-prefix URL exceptions like
  * "youtube.com/playlist?list=study").
  */
 object DomainBlockMatcher {
+
+    private val BANNED_REFERENCE_DOMAINS = setOf(
+        "wikipedia.org",
+        "wikimedia.org",
+        "wiktionary.org",
+        "wikibooks.org",
+        "wikiquote.org",
+        "wikisource.org",
+        "wikivoyage.org",
+        "wikidata.org",
+        "mediawiki.org"
+    )
 
     private val DOMAIN_REGEX =
         Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
@@ -55,6 +67,14 @@ object DomainBlockMatcher {
         cleaned = stripCommonPrefixes(cleaned)
 
         return if (DOMAIN_REGEX.matches(cleaned)) cleaned else null
+    }
+
+    /** Returns true for Wikipedia/Wikimedia family hosts that are globally excluded by policy. */
+    fun isBannedReferenceHost(rawHostOrUrl: String?): Boolean {
+        val host = rawHostOrUrl?.let(::normalizeDomain) ?: return false
+        return BANNED_REFERENCE_DOMAINS.any { suffix ->
+            host == suffix || host.endsWith(".$suffix")
+        }
     }
 
     /**
@@ -110,7 +130,7 @@ object DomainBlockMatcher {
      * is explicitly permitted by any entry in [allowedPatterns].
      *
      * Supports:
-     *  - Domain rules (e.g. "wikipedia.org" allows "en.wikipedia.org/wiki/Focus")
+     *  - Domain rules for permitted domains and their subdomains (globally banned sources are excluded)
      *  - Path-prefix rules (e.g. "youtube.com/@veritasium" allows "youtube.com/@veritasium/videos")
      */
     fun isAllowedByWebsiteAllowlist(
@@ -120,6 +140,7 @@ object DomainBlockMatcher {
     ): Boolean {
         if (allowedPatterns.isEmpty()) return false
         val host = candidateHost?.let { normalizeDomain(it) } ?: return false
+        if (isBannedReferenceHost(host)) return false
         val fullUrl = (candidateFullUrl?.lowercase()?.removePrefix("https://")?.removePrefix("http://")
             ?: host).let { raw ->
             val slash = raw.indexOf('/')

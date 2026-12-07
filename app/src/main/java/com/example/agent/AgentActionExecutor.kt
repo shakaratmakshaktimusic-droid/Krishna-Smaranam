@@ -87,7 +87,7 @@ class AgentActionExecutor(
                 verificationNote = "Android could not launch ${step.targetText}."
             )
         }
-        // Stage 6 Verification: confirm foreground package if Accessibility is active
+        // Stage 6 Verification: only report verified success when foreground is confirmed.
         return if (AgentAccessibilityBridge.isServiceConnected()) {
             val confirmed = AgentAccessibilityBridge.waitForForegroundPackage(pkg, timeoutMs = 2_400L)
             if (confirmed) {
@@ -97,31 +97,43 @@ class AgentActionExecutor(
                 )
             } else {
                 StepExecutionResult(
-                    status = AgentStepStatus.VERIFIED_SUCCESS,
-                    verificationNote = "Launched ${step.targetText} (foreground handoff in progress)."
+                    status = AgentStepStatus.NEEDS_MANUAL_FALLBACK,
+                    verificationNote = "Android accepted the launch request for ${step.targetText}, but the foreground app could not be verified.",
+                    manualFallbackLabel = "Check whether ${step.targetText} opened"
                 )
             }
         } else {
             StepExecutionResult(
-                status = AgentStepStatus.VERIFIED_SUCCESS,
-                verificationNote = "Launched ${step.targetText} via Android Intent."
+                status = AgentStepStatus.NEEDS_MANUAL_FALLBACK,
+                verificationNote = "Android accepted the launch request for ${step.targetText}, but foreground verification requires the Accessibility service.",
+                manualFallbackLabel = "Check whether ${step.targetText} opened"
             )
         }
     }
 
     private suspend fun executeOpenSettings(step: AgentStep): StepExecutionResult {
         val action = step.targetSettingsAction.ifBlank { Settings.ACTION_SETTINGS }
-        val opened = startSettingsIntent(action) || startSettingsIntent(Settings.ACTION_SETTINGS)
-        if (!opened) {
+        if (startSettingsIntent(action)) {
+            delay(550L)
             return StepExecutionResult(
-                status = AgentStepStatus.FAILED,
-                verificationNote = "Android could not open ${step.targetText}."
+                status = AgentStepStatus.VERIFIED_SUCCESS,
+                verificationNote = "Opened ${step.targetText}."
             )
         }
-        delay(550L)
+
+        if (action != Settings.ACTION_SETTINGS && startSettingsIntent(Settings.ACTION_SETTINGS)) {
+            delay(550L)
+            return StepExecutionResult(
+                status = AgentStepStatus.NEEDS_MANUAL_FALLBACK,
+                verificationNote = "Android opened general Settings, but did not open the specific ${step.targetText} panel.",
+                manualFallbackLabel = "Find ${step.targetText} in Settings",
+                manualFallbackAction = Settings.ACTION_SETTINGS
+            )
+        }
+
         return StepExecutionResult(
-            status = AgentStepStatus.VERIFIED_SUCCESS,
-            verificationNote = "Opened ${step.targetText}."
+            status = AgentStepStatus.FAILED,
+            verificationNote = "Android could not open ${step.targetText}."
         )
     }
 
@@ -282,23 +294,54 @@ class AgentActionExecutor(
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return StepExecutionResult(AgentStepStatus.FAILED, "AudioManager unavailable.")
         val maxMusic = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val desiredIndex = if (step.booleanParam) {
-            0
-        } else {
-            ((step.numericParam.coerceIn(0, 100) / 100f) * maxMusic).toInt().coerceIn(0, maxMusic)
-        }
-        runCatching {
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, desiredIndex, 0)
+        val requestedPercent = if (step.booleanParam) 0 else step.numericParam.coerceIn(0, 100)
+        val desiredMusicIndex = ((requestedPercent / 100f) * maxMusic).toInt().coerceIn(0, maxMusic)
+
+        val setResult = runCatching {
             if (step.booleanParam) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                am.setStreamVolume(AudioManager.STREAM_RING, 0, 0)
+                am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_MUTE, 0)
+            } else {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, desiredMusicIndex, 0)
             }
         }
-        val actual = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val pct = ((actual.toFloat() / maxMusic.toFloat()) * 100f).toInt()
-        return StepExecutionResult(
-            status = AgentStepStatus.VERIFIED_SUCCESS,
-            verificationNote = "OS-verified media volume is now $pct% ($actual/$maxMusic)."
-        )
+        if (setResult.isFailure) {
+            return StepExecutionResult(
+                status = AgentStepStatus.FAILED,
+                verificationNote = "Android did not allow the requested volume change."
+            )
+        }
+
+        val actualMusic = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val pct = ((actualMusic.toFloat() / maxMusic.toFloat()) * 100f).toInt()
+        val verified = if (step.booleanParam) {
+            am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 &&
+                am.getStreamVolume(AudioManager.STREAM_RING) == 0
+        } else {
+            actualMusic == desiredMusicIndex
+        }
+
+        return if (verified && step.booleanParam) {
+            StepExecutionResult(
+                status = AgentStepStatus.VERIFIED_SUCCESS,
+                verificationNote = "OS-verified media and ring volumes are muted (0/$maxMusic and 0/${am.getStreamMaxVolume(AudioManager.STREAM_RING)})."
+            )
+        } else if (verified) {
+            StepExecutionResult(
+                status = AgentStepStatus.VERIFIED_SUCCESS,
+                verificationNote = "OS-verified media volume is now $pct% ($actualMusic/$maxMusic)."
+            )
+        } else {
+            StepExecutionResult(
+                status = AgentStepStatus.NEEDS_MANUAL_FALLBACK,
+                verificationNote = "Requested media volume was $requestedPercent%, but Android reports $pct%.",
+                manualFallbackLabel = "Open Sound Settings",
+                manualFallbackAction = Settings.ACTION_SOUND_SETTINGS
+            )
+        }
     }
 
     private fun executeReadNotifications(): StepExecutionResult {
