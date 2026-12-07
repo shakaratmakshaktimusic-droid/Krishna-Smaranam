@@ -1593,6 +1593,8 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             if (savedId > 0L) {
                 intelligenceCoordinator.refreshPulseAsync(force = true)
                 _messages.tryEmit("Saved locally to Companion Memory.")
+            } else {
+                _messages.tryEmit("Sensitive credentials or identity details are never stored in Companion Memory.")
             }
         }
     }
