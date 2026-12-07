@@ -59,7 +59,7 @@ object SafeHttpsFetcher {
         }.getOrDefault(false)
     }
 
-    private fun containsSensitiveUrlData(rawUrl: String): Boolean =
+    internal fun containsSensitiveUrlData(rawUrl: String): Boolean =
         FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(rawUrl) ||
             SENSITIVE_URL_PARAMETER_REGEX.containsMatchIn(rawUrl)
 
