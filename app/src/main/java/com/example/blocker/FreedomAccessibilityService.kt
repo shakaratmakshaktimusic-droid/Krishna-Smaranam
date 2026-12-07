@@ -1710,15 +1710,81 @@ class FreedomAccessibilityService : AccessibilityService() {
                     win.bounds.width() in 160..(screenWidth * 0.88f).toInt() &&
                     win.bounds.height() in 120..(screenHeight * 0.72f).toInt()
                 if (win.isPip || isFloatingPopupPlayer) {
-                    if (contentConfig.youtubeStudyModeEnabled) {
-                        // Inspect the PiP/floating player's own live accessibility tree. A previous
-                        // approved video in the same app is NOT approval for a newly opened video.
-                        val pipSnapshot = YouTubeAccessibilityInspector.inspect(
-                            root = root,
-                            client = ytClient,
-                            screenWidth = screenWidth,
-                            screenHeight = screenHeight
+                    // Inspect the PiP/floating player's own live accessibility tree. A previous
+                    // approved video in the same app is NOT approval for a newly opened video.
+                    val pipSnapshot = YouTubeAccessibilityInspector.inspect(
+                        root = root,
+                        client = ytClient,
+                        screenWidth = screenWidth,
+                        screenHeight = screenHeight
+                    )
+                    val pipSemanticEvidence = buildList {
+                        pipSnapshot.activeVideoTitle?.let(::add)
+                        addAll(pipSnapshot.allVisibleSnippets)
+                    }
+                    val pipSemanticEval = if (pipSemanticEvidence.isNotEmpty()) {
+                        container.semanticIntentEngine.evaluateSurfaceTitleOrPage(
+                            primaryTitle = pipSnapshot.activeVideoTitle,
+                            visibleSnippets = pipSnapshot.allVisibleSnippets,
+                            packageName = pkg,
+                            nowElapsedMs = SystemClock.elapsedRealtime()
                         )
+                    } else {
+                        null
+                    }
+                    if (pipSemanticEval?.verdict == AiVerdict.UNSAFE) {
+                        stopBackgroundYouTubePlayback(pkg, sessionId, notify = false)
+                        closeYouTubePipWindow(
+                            pkg = pkg,
+                            targetRoot = root,
+                            targetBounds = win.bounds,
+                            allWindows = allWindows,
+                            screenWidth = screenWidth,
+                            screenHeight = screenHeight,
+                            sessionId = sessionId
+                        )
+                        return
+                    }
+
+                    // Run the same on-device visual classifier against the live PiP frame.
+                    // Unsafe results use the dedicated system-safe PiP dismissal path below.
+                    if (contentConfig.visualProtectionEnabled) {
+                        val pipContentKey = TabRevalidationState.buildTabFingerprint(
+                            packageName = pkg,
+                            windowId = root.windowId,
+                            rawUrl = pipSnapshot.activeVideoId,
+                            searchQuery = pipSnapshot.activeVideoTitle,
+                            topVisibleSnippets = pipSnapshot.allVisibleSnippets,
+                            isImageSearchOrPreview = false
+                        )
+                        maybeScheduleOnDeviceVisualInspection(
+                            pkg = pkg,
+                            contentConfig = contentConfig,
+                            isKnownBrowser = false,
+                            isYouTubeClient = true,
+                            isYouTubeWatchOrShorts = true,
+                            ytScreenMode = YouTubeStudyEngine.ScreenMode.MINI_PLAYER,
+                            ytMiniBounds = win.bounds,
+                            contextSnippets = pipSnapshot.allVisibleSnippets,
+                            sessionId = sessionId,
+                            screenWidth = screenWidth,
+                            screenHeight = screenHeight,
+                            isNativeThirdPartyApp = false,
+                            contentTransitionKey = pipContentKey,
+                            accessibilityImageRegions = BrowserUrlExtractor.collectVisibleImageRegions(
+                                root = root,
+                                screenWidth = screenWidth,
+                                screenHeight = screenHeight,
+                                maxRegions = 1
+                            ),
+                            semanticEvaluation = pipSemanticEval,
+                            videoPlayerBounds = pipSnapshot.videoPlayerBounds,
+                            activeMediaTitle = pipSnapshot.activeVideoTitle,
+                            isPictureInPictureWindow = win.isPip
+                        )
+                    }
+
+                    if (contentConfig.youtubeStudyModeEnabled) {
                         val exactApprovedVideoMatches = YouTubeSessionApproval.matchesExactVideo(
                             approvedVideoId = lastApprovedYouTubeVideoId,
                             observedVideoId = pipSnapshot.activeVideoId
