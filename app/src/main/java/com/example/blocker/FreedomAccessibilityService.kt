@@ -3519,8 +3519,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                 if (result is VisualFrameAnalysisResult.SkippedStatic) {
                     // Static frame whose previous verdict was NOT confirmed SAFE -> force up to 2
                     // fresh scans (never fails open / never cached SAFE, and never spins infinitely!).
-                    if (uncertainStaticRecheckCount < 2) {
-                        uncertainStaticRecheckCount++
+                    if (UncertainVisualRetryPolicy.shouldUseFastRetry(uncertainStaticRecheckCount)) {
+                        uncertainStaticRecheckCount = UncertainVisualRetryPolicy.nextAttemptCount(uncertainStaticRecheckCount)
                         tabRevalidationState.onForegroundTransition(pkg, forceVisualBypass = true)
                         container.visualClassifier.invalidateFrameCache(pkg)
                         mainHandler.removeCallbacks(visualRecheckRunnable)
@@ -3531,7 +3531,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                     } else if (analysisContext.isImageSearchOrPreview && activeVisualForegroundPkg == pkg) {
                         // Keep unverified previews under periodic reinspection. Two fast retries
                         // are followed by a low-frequency retry; UNCERTAIN is never cached as SAFE.
-                        uncertainStaticRecheckCount = 3
+                        uncertainStaticRecheckCount = UncertainVisualRetryPolicy.nextAttemptCount(uncertainStaticRecheckCount)
                         mainHandler.removeCallbacks(visualRecheckRunnable)
                         mainHandler.postDelayed(
                             visualRecheckRunnable,
