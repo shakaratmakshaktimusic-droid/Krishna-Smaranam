@@ -27,6 +27,18 @@ class CompanionCoreTest {
         assertEquals(CompanionIntervention.NONE, duringCooldown.intervention)
     }
 
+
+    @Test
+    fun repeatedEntertainmentGetsGentleRedirectAfterThreshold() {
+        val core = CompanionCore(entertainmentNudgeAfterMs = 100L)
+        core.onForegroundAppChanged("streaming.one", 1_000L, CompanionActivityCategory.ENTERTAINMENT)
+        core.onForegroundAppChanged("streaming.two", 2_000L, CompanionActivityCategory.ENTERTAINMENT)
+
+        val decision = core.evaluate(2_100L)
+
+        assertEquals(CompanionIntervention.GENTLE_REDIRECT, decision.intervention)
+    }
+
     @Test
     fun unknownActivityNeverCausesAnUnrequestedInterruption() {
         val core = CompanionCore(entertainmentNudgeAfterMs = 10L)
