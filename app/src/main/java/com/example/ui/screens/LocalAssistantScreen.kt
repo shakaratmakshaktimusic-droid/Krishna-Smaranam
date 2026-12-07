@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -86,11 +85,11 @@ fun LocalAssistantScreen(
                 ) {
                     Text("Install the local AI model", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Smaranam will download Qwen3 0.6B (about 328 MB) once. The model then runs on your phone, including offline.",
+                        "Smaranam will download Qwen3 0.6B (about 328 MiB (around 344 MB)) once. The model then runs on your phone, including offline.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Button(onClick = assistantViewModel::downloadModel, modifier = Modifier.fillMaxWidth()) {
-                        Text("Download local model · 328 MB")
+                        Text("Download local model · 328 MiB")
                     }
                 }
             }
