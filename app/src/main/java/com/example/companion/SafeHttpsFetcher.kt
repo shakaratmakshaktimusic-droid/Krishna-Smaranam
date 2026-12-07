@@ -151,6 +151,10 @@ object SafeHttpsFetcher {
                     useCaches = true
                     setRequestProperty("User-Agent", "KrishnaSmaranam-SafeFetch/2.3")
                     setRequestProperty("Accept", "text/html,application/json,image/*;q=0.8")
+                    // Public read-only fetches must never inherit cookies or authentication headers.
+                    setRequestProperty("Cookie", "")
+                    setRequestProperty("Authorization", "")
+                    setRequestProperty("Proxy-Authorization", "")
                     setRequestProperty("Cache-Control", "max-age=300")
                 }
 
