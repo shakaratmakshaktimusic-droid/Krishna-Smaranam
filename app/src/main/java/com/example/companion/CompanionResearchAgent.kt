@@ -71,7 +71,10 @@ class CompanionResearchAgent(
             )
         }
 
-        if (FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(query)) {
+        if (
+            FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(query) ||
+            SafeHttpsFetcher.containsSensitiveUrlData(query)
+        ) {
             return@withContext ResearchReport(
                 query = "[Sensitive query omitted]",
                 isBlockedBySafetyPolicy = true,
