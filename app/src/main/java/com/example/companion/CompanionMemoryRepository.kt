@@ -82,9 +82,11 @@ class CompanionMemoryRepository(
 
     suspend fun getRecentAgentTasks(): List<AgentTaskExecutionEntity> {
         val rows = dao.getRecentAgentTaskExecutions()
-        val safe = rows.map(::sanitizeAgentTask)
-        safe.forEachIndexed { index, task ->
-            if (task != rows[index]) dao.upsertAgentTaskExecution(task)
+        val safe = ArrayList<AgentTaskExecutionEntity>(rows.size)
+        for (row in rows) {
+            val sanitized = sanitizeAgentTask(row)
+            if (sanitized != row) dao.upsertAgentTaskExecution(sanitized)
+            safe += sanitized
         }
         return safe
     }
