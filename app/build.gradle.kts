@@ -122,6 +122,8 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.litert)
+  // On-device conversational language model runtime; model weights are downloaded separately.
+  implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)
