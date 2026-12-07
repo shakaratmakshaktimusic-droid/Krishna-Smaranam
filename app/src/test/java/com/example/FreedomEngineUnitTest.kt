@@ -455,6 +455,13 @@ class FreedomEngineUnitTest {
     }
 
     @Test
+    fun safeHttpsFetcher_rejectsSensitiveCredentialParametersBeforeNetwork() {
+        assertTrue(SafeHttpsFetcher.containsSensitiveUrlData("https://example.com/page?otp=123456"))
+        assertTrue(SafeHttpsFetcher.containsSensitiveUrlData("https://example.com/?access_token=secret"))
+        assertFalse(SafeHttpsFetcher.containsSensitiveUrlData("https://example.com/page?utm_source=study"))
+    }
+
+    @Test
     fun decisionEngine_dualClockImmunityAndGlobalEncyclopediaBlockBeforeAllowlist() {
         val snap = BlockDecisionEngine.ActiveBlockSnapshot(
             isActive = true,
