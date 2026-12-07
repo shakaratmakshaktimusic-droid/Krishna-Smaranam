@@ -130,7 +130,7 @@ object DomainBlockMatcher {
      * is explicitly permitted by any entry in [allowedPatterns].
      *
      * Supports:
-     *  - Domain rules (e.g. "wikipedia.org" allows "en.wikipedia.org/wiki/Focus")
+     *  - Domain rules for permitted domains and their subdomains (globally banned sources are excluded)
      *  - Path-prefix rules (e.g. "youtube.com/@veritasium" allows "youtube.com/@veritasium/videos")
      */
     fun isAllowedByWebsiteAllowlist(
