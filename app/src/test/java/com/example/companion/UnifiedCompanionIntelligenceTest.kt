@@ -366,6 +366,13 @@ class UnifiedCompanionIntelligenceTest {
         assertTrue(sensitiveReport.isBlockedBySafetyPolicy)
         assertEquals("[Sensitive query omitted]", sensitiveReport.query)
         assertEquals(requestsBeforeSensitiveQuery, externalRequests.get())
+
+        val sensitiveUrlReport = agent.research(
+            "https://example.com/account?access_token=private-token",
+            onlineResearchAllowed = true
+        )
+        assertTrue(sensitiveUrlReport.isBlockedBySafetyPolicy)
+        assertEquals(requestsBeforeSensitiveQuery, externalRequests.get())
     }
 
     // -------------------------------------------------------------------------
