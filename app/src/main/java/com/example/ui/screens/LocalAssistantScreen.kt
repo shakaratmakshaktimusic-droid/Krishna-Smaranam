@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -144,7 +145,7 @@ fun LocalAssistantScreen(
             }
 
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(280.dp),
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -191,7 +192,7 @@ fun LocalAssistantScreen(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.width(230.dp),
                     placeholder = { Text("Ask Smaranam…") },
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -211,7 +212,7 @@ fun LocalAssistantScreen(
                 }
             }
         } else {
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(16.dp))
             Text(
                 "The assistant is separate from Smaranam's existing visual-protection models. This language model is stored in app-private storage and is not included in the APK.",
                 style = MaterialTheme.typography.bodySmall,
