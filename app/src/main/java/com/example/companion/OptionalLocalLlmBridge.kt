@@ -153,6 +153,8 @@ class OptionalLocalLlmBridge(
             installedModelFile = target
             statusForInstalledFile(target)
             target.absolutePath
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
         }
     }
 
