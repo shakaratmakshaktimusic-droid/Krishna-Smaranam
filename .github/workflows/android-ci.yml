@@ -64,7 +64,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # GitHub Secrets are unavailable to forked pull requests. PRs run tests only.
+      # GitHub Secrets are unavailable to forked pull requests. PRs run tests and the debug APK build.
       # Pushes to main and manual builds must use the permanent release key.
       - name: Validate and restore permanent release signing key
         if: github.event_name != 'pull_request'
