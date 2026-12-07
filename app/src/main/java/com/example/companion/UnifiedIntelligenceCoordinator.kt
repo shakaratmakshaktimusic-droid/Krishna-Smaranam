@@ -916,7 +916,9 @@ class UnifiedIntelligenceCoordinator(
                 appendLine("Trusted local answer: ${localResult.spokenAndDisplayedText}")
                 appendLine("Rephrase the trusted local answer without adding facts, advice, quotations, or new scripture references.")
             }
-            runCatching { localLlmBridge.generateIfAvailable(prompt) }.getOrNull()
+            runCatching { localLlmBridge.generateIfAvailable(prompt) }
+                .onFailure { error -> if (error is CancellationException) throw error }
+                .getOrNull()
                 ?.takeIf { generated ->
                     generated.isNotBlank() &&
                         !FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(generated) &&
