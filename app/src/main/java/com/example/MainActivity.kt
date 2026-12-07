@@ -207,12 +207,17 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
                         turnsFlow = viewModel.companionTurns,
                         liveCaptionFlow = viewModel.companionLiveCaption,
                         reasoningModeFlow = viewModel.companionReasoningMode,
+                        voicePersonaFlow = viewModel.companionVoicePersona,
+                        liveVoiceStateFlow = viewModel.liveVoiceState,
                         wisdomCardFlow = viewModel.companionWisdomCard,
                         bubbleEnabledFlow = viewModel.companionBubbleEnabled,
                         voiceSpokenEnabledFlow = viewModel.companionVoiceSpokenEnabled,
                         systemIntegrityFlow = viewModel.systemIntegrity,
                         hasMicPermission = { viewModel.hasCompanionMicPermission() },
                         onConversationActiveChanged = { viewModel.setCompanionConversationActive(it) },
+                        onSelectVoicePersona = { viewModel.selectCompanionVoicePersona(it) },
+                        onToggleLiveVoice = { onErr -> viewModel.toggleGeminiLiveVoice(onErr) },
+                        onStopLiveVoice = { viewModel.stopGeminiLiveVoice() },
                         onSendMessage = { viewModel.sendCompanionMessage(it) },
                         onStartVoiceListening = { onPartial, onError ->
                             viewModel.startCompanionVoiceListening(onPartial, onError)

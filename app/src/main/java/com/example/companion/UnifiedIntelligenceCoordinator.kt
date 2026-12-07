@@ -80,6 +80,12 @@ class UnifiedIntelligenceCoordinator(
     )
     val reasoningMode: StateFlow<ReasoningBackendMode> = _reasoningMode.asStateFlow()
 
+    // Selected natural voice persona for Gemini Live & Gemini 3.8 Neural TTS
+    private val _voicePersona = MutableStateFlow(
+        fastStore?.getCompanionVoicePersona() ?: CompanionVoicePersona.CHARON
+    )
+    val voicePersona: StateFlow<CompanionVoicePersona> = _voicePersona.asStateFlow()
+
     // Bounded multi-turn conversation history (RAM-only, max 20 turns)
     private val _conversationTurns = MutableStateFlow<List<CompanionTurn>>(emptyList())
     val conversationTurns: StateFlow<List<CompanionTurn>> = _conversationTurns.asStateFlow()
@@ -529,7 +535,22 @@ class UnifiedIntelligenceCoordinator(
         scope.launch { rebuildPulse(force = true) }
     }
 
-    fun updateCaptionSpeaking(speaking: Boolean, captionText: String? = null) {
+    fun setVoicePersona(persona: CompanionVoicePersona) {
+        _voicePersona.value = persona
+        fastStore?.setCompanionVoicePersona(persona)
+        _liveCaption.update {
+            it.copy(
+                voiceEngineLabel = "Gemini Natural Voice · ${persona.displayName}",
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun updateCaptionSpeaking(
+        speaking: Boolean,
+        captionText: String? = null,
+        voiceEngineLabel: String? = null
+    ) {
         _liveCaption.update { cur ->
             val nextText = captionText ?: cur.currentCaptionText
             val updatedTranscript = if (!captionText.isNullOrBlank() && cur.recentTranscript.lastOrNull() != captionText) {
@@ -539,6 +560,7 @@ class UnifiedIntelligenceCoordinator(
             }
             cur.copy(
                 isSpeaking = speaking,
+                voiceEngineLabel = voiceEngineLabel ?: cur.voiceEngineLabel,
                 currentCaptionText = nextText,
                 recentTranscript = updatedTranscript,
                 updatedAtMs = System.currentTimeMillis()
@@ -552,9 +574,55 @@ class UnifiedIntelligenceCoordinator(
         }
     }
 
+    fun updateLiveVoiceState(
+        active: Boolean,
+        connecting: Boolean,
+        voiceEngineLabel: String,
+        captionText: String? = null,
+        userTranscript: String? = null,
+        isSpeaking: Boolean? = null
+    ) {
+        _liveCaption.update { cur ->
+            val nextText = captionText ?: cur.currentCaptionText
+            val updatedTranscript = if (!captionText.isNullOrBlank() && cur.recentTranscript.lastOrNull() != captionText) {
+                (cur.recentTranscript + captionText).takeLast(12)
+            } else {
+                cur.recentTranscript
+            }
+            cur.copy(
+                isLiveVoiceActive = active,
+                isLiveConnecting = connecting,
+                isSpeaking = isSpeaking ?: cur.isSpeaking,
+                isListening = active && !(isSpeaking ?: cur.isSpeaking),
+                activeBackendLabel = if (active || connecting) "Gemini Live Audio" else _reasoningMode.value.label,
+                voiceEngineLabel = voiceEngineLabel,
+                liveUserTranscript = userTranscript ?: if (!active) "" else cur.liveUserTranscript,
+                currentCaptionText = nextText,
+                recentTranscript = updatedTranscript,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun recordLiveVoiceTurn(isUser: Boolean, text: String, backendLabel: String) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        appendTurn(
+            CompanionTurn(
+                id = UUID.randomUUID().toString(),
+                isUser = isUser,
+                text = cleaned,
+                backendLabel = backendLabel
+            )
+        )
+    }
+
     fun clearConversation() {
         _conversationTurns.value = emptyList()
-        _liveCaption.value = LiveCaptionState(activeBackendLabel = _reasoningMode.value.label)
+        _liveCaption.value = LiveCaptionState(
+            activeBackendLabel = _reasoningMode.value.label,
+            voiceEngineLabel = "Gemini Natural Voice · ${_voicePersona.value.displayName}"
+        )
     }
 
     /**
@@ -621,6 +689,14 @@ class UnifiedIntelligenceCoordinator(
                     "Switched to Hybrid mode. Local AI Core handles fast, everyday, and spiritual guidance locally and only calls Firebase AI when deeper reasoning is genuinely needed."
             }
             return finalizeAssistantTurn(replyText, "Local AI Core · Backend Switch", null, onStreamingCaption)
+        }
+
+        // 1b. Conversational natural voice persona switch (e.g. "use Aoede voice", "switch voice to Charon")
+        val requestedPersona = parseVoicePersonaCommand(trimmed)
+        if (requestedPersona != null) {
+            setVoicePersona(requestedPersona)
+            val replyText = "Switched natural voice to ${requestedPersona.displayName} (${requestedPersona.styleHint})."
+            return finalizeAssistantTurn(replyText, "Natural Voice · ${requestedPersona.displayName}", null, onStreamingCaption)
         }
 
         // 2. Tier-1 Safety Guard (strictly local, before any cloud call or research)
@@ -958,6 +1034,23 @@ class UnifiedIntelligenceCoordinator(
                     ReasoningBackendMode.LOCAL_ONLY
 
                 else -> null
+            }
+        }
+
+        /**
+         * Parses natural spoken/typed voice-persona switching requests (e.g. "use Aoede voice",
+         * "switch voice to Charon", "change voice to Kore").
+         */
+        fun parseVoicePersonaCommand(rawText: String): CompanionVoicePersona? {
+            val lower = rawText.lowercase().trim()
+            val mentionsVoiceIntent = lower.contains("voice") ||
+                lower.contains("speak as") ||
+                lower.contains("sound like") ||
+                lower.contains("switch to") ||
+                lower.contains("use ")
+            if (!mentionsVoiceIntent) return null
+            return CompanionVoicePersona.entries.firstOrNull { persona ->
+                lower.contains(persona.voiceId.lowercase())
             }
         }
 

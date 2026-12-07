@@ -551,6 +551,18 @@ class FastBlockStateStore(context: Context) {
         prefs.edit().putBoolean(KEY_COMPANION_VOICE_SPOKEN, enabled).apply()
     }
 
+    fun getCompanionVoicePersona(): com.example.companion.CompanionVoicePersona =
+        com.example.companion.CompanionVoicePersona.fromId(
+            prefs.getString(
+                KEY_COMPANION_VOICE_PERSONA,
+                com.example.companion.CompanionVoicePersona.CHARON.voiceId
+            )
+        )
+
+    fun setCompanionVoicePersona(persona: com.example.companion.CompanionVoicePersona) {
+        prefs.edit().putString(KEY_COMPANION_VOICE_PERSONA, persona.voiceId).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "freedom_fast_block_state_v3"
         private const val KEY_IS_ACTIVE = "is_active"
@@ -620,5 +632,6 @@ class FastBlockStateStore(context: Context) {
         private const val KEY_COMPANION_REASONING_MODE = "companion_reasoning_mode_v1"
         private const val KEY_COMPANION_BUBBLE_ENABLED = "companion_bubble_enabled_v1"
         private const val KEY_COMPANION_VOICE_SPOKEN = "companion_voice_spoken_v1"
+        private const val KEY_COMPANION_VOICE_PERSONA = "companion_voice_persona_v1"
     }
 }

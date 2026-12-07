@@ -80,8 +80,10 @@ import com.example.companion.CompanionInterventionKind
 import com.example.companion.CompanionMemoryRepository
 import com.example.companion.CompanionPulse
 import com.example.companion.CompanionTurn
+import com.example.companion.CompanionVoicePersona
 import com.example.companion.GovernanceTier
 import com.example.companion.LiveCaptionState
+import com.example.companion.LiveVoiceSessionState
 import com.example.companion.MemoryCategory
 import com.example.companion.ReasoningBackendMode
 import com.example.companion.ResearchReport
@@ -124,12 +126,17 @@ fun CompanionWorkspaceView(
     turnsFlow: StateFlow<List<CompanionTurn>>,
     liveCaptionFlow: StateFlow<LiveCaptionState>,
     reasoningModeFlow: StateFlow<ReasoningBackendMode>,
+    voicePersonaFlow: StateFlow<CompanionVoicePersona>,
+    liveVoiceStateFlow: StateFlow<LiveVoiceSessionState>,
     wisdomCardFlow: StateFlow<SituationalSpiritualWisdomEngine.SituationalWisdomCard>,
     bubbleEnabledFlow: StateFlow<Boolean>,
     voiceSpokenEnabledFlow: StateFlow<Boolean>,
     systemIntegrityFlow: StateFlow<SystemIntegrityDiagnostics>,
     hasMicPermission: () -> Boolean,
     onConversationActiveChanged: (Boolean) -> Unit,
+    onSelectVoicePersona: (CompanionVoicePersona) -> Unit,
+    onToggleLiveVoice: (onError: (String) -> Unit) -> Unit,
+    onStopLiveVoice: () -> Unit,
     onSendMessage: (String) -> Unit,
     onStartVoiceListening: (onPartial: (String) -> Unit, onError: (String) -> Unit) -> Unit,
     onStopVoiceListening: () -> Unit,
@@ -160,6 +167,8 @@ fun CompanionWorkspaceView(
     val turns by turnsFlow.collectAsStateWithLifecycle()
     val liveCaption by liveCaptionFlow.collectAsStateWithLifecycle()
     val reasoningMode by reasoningModeFlow.collectAsStateWithLifecycle()
+    val voicePersona by voicePersonaFlow.collectAsStateWithLifecycle()
+    val liveVoiceState by liveVoiceStateFlow.collectAsStateWithLifecycle()
     val wisdomCard by wisdomCardFlow.collectAsStateWithLifecycle()
     val bubbleEnabled by bubbleEnabledFlow.collectAsStateWithLifecycle()
     val voiceSpokenEnabled by voiceSpokenEnabledFlow.collectAsStateWithLifecycle()
@@ -218,12 +227,17 @@ fun CompanionWorkspaceView(
             0 -> CompanionGrowthTab(
                 pulse = pulse,
                 reasoningMode = reasoningMode,
+                voicePersona = voicePersona,
+                liveVoiceState = liveVoiceState,
                 liveCaption = liveCaption,
                 turns = turns,
                 wisdomCard = wisdomCard,
                 voiceSpokenEnabled = voiceSpokenEnabled,
                 hasMicPermission = hasMicPermission,
                 onConversationActiveChanged = onConversationActiveChanged,
+                onSelectVoicePersona = onSelectVoicePersona,
+                onToggleLiveVoice = onToggleLiveVoice,
+                onStopLiveVoice = onStopLiveVoice,
                 onSendMessage = onSendMessage,
                 onStartVoiceListening = onStartVoiceListening,
                 onStopVoiceListening = onStopVoiceListening,
@@ -315,12 +329,17 @@ fun CompanionWorkspaceView(
 private fun CompanionGrowthTab(
     pulse: CompanionPulse,
     reasoningMode: ReasoningBackendMode,
+    voicePersona: CompanionVoicePersona,
+    liveVoiceState: LiveVoiceSessionState,
     liveCaption: LiveCaptionState,
     turns: List<CompanionTurn>,
     wisdomCard: SituationalSpiritualWisdomEngine.SituationalWisdomCard,
     voiceSpokenEnabled: Boolean,
     hasMicPermission: () -> Boolean,
     onConversationActiveChanged: (Boolean) -> Unit,
+    onSelectVoicePersona: (CompanionVoicePersona) -> Unit,
+    onToggleLiveVoice: (onError: (String) -> Unit) -> Unit,
+    onStopLiveVoice: () -> Unit,
     onSendMessage: (String) -> Unit,
     onStartVoiceListening: (onPartial: (String) -> Unit, onError: (String) -> Unit) -> Unit,
     onStopVoiceListening: () -> Unit,
@@ -355,11 +374,16 @@ private fun CompanionGrowthTab(
         item(key = "voice_dialogue") {
             CompanionVoiceDialogueCard(
                 reasoningMode = reasoningMode,
+                voicePersona = voicePersona,
+                liveVoiceState = liveVoiceState,
                 liveCaption = liveCaption,
                 turns = turns,
                 voiceSpokenEnabled = voiceSpokenEnabled,
                 hasMicPermission = hasMicPermission,
                 onConversationActiveChanged = onConversationActiveChanged,
+                onSelectVoicePersona = onSelectVoicePersona,
+                onToggleLiveVoice = onToggleLiveVoice,
+                onStopLiveVoice = onStopLiveVoice,
                 onSendMessage = onSendMessage,
                 onStartListening = onStartVoiceListening,
                 onStopListening = onStopVoiceListening,

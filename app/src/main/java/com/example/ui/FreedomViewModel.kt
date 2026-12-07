@@ -122,6 +122,10 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
         intelligenceCoordinator.liveCaption
     val companionReasoningMode: StateFlow<com.example.companion.ReasoningBackendMode> =
         intelligenceCoordinator.reasoningMode
+    val companionVoicePersona: StateFlow<com.example.companion.CompanionVoicePersona> =
+        intelligenceCoordinator.voicePersona
+    val liveVoiceState: StateFlow<com.example.companion.LiveVoiceSessionState> =
+        container.geminiLiveVoiceManager.sessionState
     val companionWisdomCard: StateFlow<com.example.companion.SituationalSpiritualWisdomEngine.SituationalWisdomCard> =
         intelligenceCoordinator.currentWisdomCard
 
@@ -1090,6 +1094,40 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
 
     fun stopCompanionSpeaking() {
         container.companionVoiceEngine.stopSpeaking()
+    }
+
+    fun selectCompanionVoicePersona(persona: com.example.companion.CompanionVoicePersona) {
+        val wasLive = container.geminiLiveVoiceManager.isActiveOrConnecting()
+        intelligenceCoordinator.setVoicePersona(persona)
+        if (wasLive) {
+            container.geminiLiveVoiceManager.startLiveVoiceSession(
+                persona = persona,
+                onBeforeStart = { container.companionVoiceEngine.stopSpeaking() },
+                onError = { err -> _messages.tryEmit(err) }
+            )
+        } else {
+            _messages.tryEmit("Voice set to ${persona.displayName} (${persona.styleHint}).")
+        }
+    }
+
+    fun toggleGeminiLiveVoice(onError: (String) -> Unit = {}) {
+        if (container.geminiLiveVoiceManager.isActiveOrConnecting()) {
+            container.geminiLiveVoiceManager.stopLiveVoiceSession()
+        } else {
+            container.companionVoiceEngine.cancelListening()
+            container.geminiLiveVoiceManager.startLiveVoiceSession(
+                persona = intelligenceCoordinator.voicePersona.value,
+                onBeforeStart = { container.companionVoiceEngine.stopSpeaking() },
+                onError = { err ->
+                    onError(err)
+                    _messages.tryEmit(err)
+                }
+            )
+        }
+    }
+
+    fun stopGeminiLiveVoice() {
+        container.geminiLiveVoiceManager.stopLiveVoiceSession()
     }
 
     fun speakCurrentSituationalWisdom() {

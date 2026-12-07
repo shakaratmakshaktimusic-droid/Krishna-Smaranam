@@ -2,7 +2,10 @@ package com.example
 
 import com.example.blocker.BlockedPlaybackQuarantine
 import com.example.companion.BehavioralGrowthSummary
+import com.example.companion.CompanionVoiceEngine
+import com.example.companion.CompanionVoicePersona
 import com.example.companion.FirebaseAiLogicSpecialist
+import com.example.companion.GeminiLiveVoiceSessionManager
 import com.example.companion.MonthlyThreatResearchSync
 import com.example.companion.PreLoadContentInspector
 import com.example.companion.ReasoningBackendMode
@@ -307,5 +310,39 @@ class YouTubeAndCompanionRegressionTest {
         assertEquals("Devotional study discourse", meta.description)
         assertEquals("https://example.org/thumb.jpg", meta.ogImageUrl)
         assertNotNull(meta.bodySnippet)
+    }
+
+    @Test
+    fun naturalVoicePersonaSwitchingAndAudioDecodingWorkCleanly() {
+        assertEquals(
+            CompanionVoicePersona.AOEDE,
+            UnifiedIntelligenceCoordinator.parseVoicePersonaCommand("Use Aoede voice please")
+        )
+        assertEquals(
+            CompanionVoicePersona.KORE,
+            UnifiedIntelligenceCoordinator.parseVoicePersonaCommand("Switch voice to Kore")
+        )
+        assertEquals(
+            CompanionVoicePersona.CHARON,
+            UnifiedIntelligenceCoordinator.parseVoicePersonaCommand("Speak as Charon")
+        )
+        assertNull(
+            UnifiedIntelligenceCoordinator.parseVoicePersonaCommand("How do I focus on Bhagavatam?")
+        )
+
+        // Raw Gemini 24kHz 16-bit PCM response
+        val rawPcm = ByteArray(128) { it.toByte() }
+        val decodedPcm = CompanionVoiceEngine.decodeAudioBytesToPcm(
+            rawPcm,
+            "audio/L16;codec=pcm;rate=24000"
+        )
+        assertNotNull(decodedPcm)
+        assertEquals(24_000, decodedPcm!!.sampleRateHz)
+        assertEquals(128, decodedPcm.pcmBytes.size)
+
+        // Verify Gemini Live system instruction enforces honest non-fabrication guardrails
+        val prompt = GeminiLiveVoiceSessionManager.buildLiveSystemInstruction(CompanionVoicePersona.CHARON)
+        assertTrue(prompt.contains("Gaudiya Vaishnava"))
+        assertTrue(prompt.contains("NEVER fabricate"))
     }
 }

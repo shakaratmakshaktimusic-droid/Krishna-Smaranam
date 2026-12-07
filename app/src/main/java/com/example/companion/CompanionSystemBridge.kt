@@ -38,9 +38,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -325,6 +328,7 @@ class CompanionVoiceReplyActivity : ComponentActivity() {
                 CompanionVoiceSheetContent(
                     coordinator = container.intelligenceCoordinator,
                     voiceEngine = container.companionVoiceEngine,
+                    liveVoiceManager = container.geminiLiveVoiceManager,
                     allowVoiceOutput = container.fastStore.isCompanionVoiceSpokenEnabled(),
                     autoListenOnLaunch = autoListen,
                     onClose = { finish() }
@@ -335,7 +339,9 @@ class CompanionVoiceReplyActivity : ComponentActivity() {
 
     override fun onDestroy() {
         val app = application as? FreedomApplication
+        app?.container?.geminiLiveVoiceManager?.stopLiveVoiceSession()
         app?.container?.companionVoiceEngine?.cancelListening()
+        app?.container?.companionVoiceEngine?.stopSpeaking()
         app?.container?.intelligenceCoordinator?.setConversationActive(false)
         super.onDestroy()
     }
@@ -349,6 +355,7 @@ class CompanionVoiceReplyActivity : ComponentActivity() {
 private fun CompanionVoiceSheetContent(
     coordinator: UnifiedIntelligenceCoordinator,
     voiceEngine: CompanionVoiceEngine,
+    liveVoiceManager: GeminiLiveVoiceSessionManager,
     allowVoiceOutput: Boolean,
     autoListenOnLaunch: Boolean,
     onClose: () -> Unit
@@ -357,6 +364,8 @@ private fun CompanionVoiceSheetContent(
     val caption by coordinator.liveCaption.collectAsStateWithLifecycle()
     val wisdom by coordinator.currentWisdomCard.collectAsStateWithLifecycle()
     val mode by coordinator.reasoningMode.collectAsStateWithLifecycle()
+    val persona by coordinator.voicePersona.collectAsStateWithLifecycle()
+    val liveState by liveVoiceManager.sessionState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     var inputText by remember { mutableStateOf("") }
@@ -385,17 +394,46 @@ private fun CompanionVoiceSheetContent(
         )
     }
 
+    var pendingLiveStart by remember { mutableStateOf(false) }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) startVoiceCapture()
-        else voiceStatusNote = "Microphone permission declined — you can type your message below."
+        if (granted) {
+            if (pendingLiveStart) {
+                pendingLiveStart = false
+                liveVoiceManager.startLiveVoiceSession(
+                    persona = persona,
+                    onBeforeStart = { voiceEngine.stopSpeaking() },
+                    onError = { err -> voiceStatusNote = err }
+                )
+            } else {
+                startVoiceCapture()
+            }
+        } else {
+            pendingLiveStart = false
+            voiceStatusNote = "Microphone permission declined — you can type your message below."
+        }
     }
 
     LaunchedEffect(autoListenOnLaunch) {
         if (autoListenOnLaunch) {
-            if (voiceEngine.hasRecordAudioPermission()) startVoiceCapture()
-            else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            if (mode != ReasoningBackendMode.LOCAL_ONLY) {
+                if (voiceEngine.hasRecordAudioPermission()) {
+                    liveVoiceManager.startLiveVoiceSession(
+                        persona = persona,
+                        onBeforeStart = { voiceEngine.stopSpeaking() },
+                        onError = { err -> voiceStatusNote = err }
+                    )
+                } else {
+                    pendingLiveStart = true
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            } else if (voiceEngine.hasRecordAudioPermission()) {
+                startVoiceCapture()
+            } else {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
         }
     }
 
@@ -494,14 +532,24 @@ private fun CompanionVoiceSheetContent(
                     ) {
                         Text(
                             text = when {
+                                caption.isLiveConnecting -> "GEMINI LIVE · CONNECTING (${persona.displayName})…"
+                                caption.isLiveVoiceActive && caption.isSpeaking -> "GEMINI LIVE · SPEAKING (${persona.displayName})"
+                                caption.isLiveVoiceActive -> "GEMINI LIVE · LISTENING — SPEAK OR INTERRUPT ANYTIME"
                                 caption.isListening -> "LIVE CAPTION · LISTENING"
                                 caption.isThinking -> "LIVE CAPTION · REASONING (${caption.activeBackendLabel})"
-                                caption.isSpeaking -> "LIVE CAPTION · SPEAKING (${caption.activeBackendLabel})"
-                                else -> "REVIEWABLE CAPTION · ${caption.activeBackendLabel}"
+                                caption.isSpeaking -> "LIVE CAPTION · ${caption.voiceEngineLabel.uppercase()}"
+                                else -> "REVIEWABLE CAPTION · ${caption.voiceEngineLabel}"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = g.devotionalGold
                         )
+                        if (caption.isLiveVoiceActive && caption.liveUserTranscript.isNotBlank()) {
+                            Text(
+                                text = "You: ${caption.liveUserTranscript}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = g.primaryAccent
+                            )
+                        }
                         Text(
                             text = caption.currentCaptionText.ifBlank { wisdom.spokenMessage },
                             style = MaterialTheme.typography.bodyMedium,
@@ -515,6 +563,49 @@ private fun CompanionVoiceSheetContent(
                             )
                         }
                     }
+                }
+
+                // One-tap Gemini Live Full-Duplex Natural Voice Control
+                val isLiveOn = liveState == LiveVoiceSessionState.ACTIVE || liveState == LiveVoiceSessionState.CONNECTING
+                Button(
+                    onClick = {
+                        if (isLiveOn) {
+                            liveVoiceManager.stopLiveVoiceSession()
+                        } else if (voiceEngine.hasRecordAudioPermission()) {
+                            voiceStatusNote = null
+                            liveVoiceManager.startLiveVoiceSession(
+                                persona = persona,
+                                onBeforeStart = { voiceEngine.stopSpeaking() },
+                                onError = { err -> voiceStatusNote = err }
+                            )
+                        } else {
+                            pendingLiveStart = true
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isLiveOn) g.lotusRose else g.devotionalGold,
+                        contentColor = Color(0xFF141726)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("voice_sheet_live_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (isLiveOn) Icons.Rounded.Stop else Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = when (liveState) {
+                            LiveVoiceSessionState.ACTIVE -> "End Gemini Live Voice (${persona.displayName})"
+                            LiveVoiceSessionState.CONNECTING -> "Connecting Live Voice…"
+                            else -> "Start Gemini Live Voice · ${persona.displayName}"
+                        },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
                 }
 
                 // Situational Scripture & Teacher Card

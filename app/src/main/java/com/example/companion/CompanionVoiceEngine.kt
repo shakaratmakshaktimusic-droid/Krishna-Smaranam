@@ -5,7 +5,10 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,32 +17,91 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice as AndroidTtsVoice
+import android.util.Log
 import androidx.core.content.ContextCompat
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.InlineDataPart
+import com.google.firebase.ai.type.PublicPreviewAPI
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.SpeechConfig
+import com.google.firebase.ai.type.Voice as GeminiVoice
+import com.google.firebase.ai.type.generationConfig
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 /**
- * On-demand spoken voice and speech input controller for Krishna-Smaranam.
+ * Natural-voice & speech controller for Krishna-Smaranam.
  *
- * Design invariants:
- *  - Lazy TTS creation (zero idle memory or wake-locks until first spoken reply).
- *  - Respects Do Not Disturb and active voice calls so spoken output never interrupts calls.
- *  - Updates [UnifiedIntelligenceCoordinator.liveCaption] in real time so every spoken word stays
- *    readable as a reviewable caption.
- *  - Microphone recognition is strictly user-initiated (never continuous background listening) and
- *    immediately silences TTS when the user interrupts to speak.
+ * Voice Priority Architecture (Natural First, Graceful Offline Continuity):
+ *  1. **Gemini 3.8 Flash-Lite TTS** (`gemini-3.8-flash-lite-tts`, automatic failover to
+ *     `gemini-3.8-flash-tts`) via Firebase AI Logic with `ResponseModality.AUDIO` and
+ *     expressive prebuilt voice personas (`Charon`, `Aoede`, `Kore`, `Fenrir`, `Puck`).
+ *     Plays 24kHz studio-grade human audio smoothly over Android `AudioTrack` and caches recent
+ *     clips in a bounded RAM LRU (max 12 clips) so replaying wisdom cards is instant.
+ *  2. **Upgraded Local Neural TTS Fallback**: Automatically used when the user selects
+ *     `LOCAL_ONLY` mode, is offline, or if cloud synthesis is temporarily unavailable —
+ *     automatically choosing the highest-quality local neural voice installed on the device
+ *     rather than robotic legacy voices.
+ *  3. **Live Caption & Privacy Invariants**:
+ *     - Every spoken word is synchronized immediately into [UnifiedIntelligenceCoordinator.liveCaption].
+ *     - Respects Do Not Disturb and active voice calls.
+ *     - All text sent to Gemini neural speech passes through [FirebaseAiLogicSpecialist.sanitizeOutboundText].
+ *     - Instant barge-in cancellation: calling [stopSpeaking] or starting listening immediately
+ *       flushes and stops `AudioTrack` + cancels in-flight synthesis.
  */
 class CompanionVoiceEngine(
     private val appContext: Context,
     private val coordinator: UnifiedIntelligenceCoordinator
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val ttsLock = Any()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var ttsEngine: TextToSpeech? = null
-    private var ttsReady: Boolean = false
-    private var queuedSpeech: String? = null
+    private val ttsLock = Any()
+    private val audioLock = Any()
+    private val cacheLock = Any()
+
+    private var fallbackTts: TextToSpeech? = null
+    private var fallbackTtsReady: Boolean = false
+    private var queuedFallbackSpeech: String? = null
     private var activeRecognizer: SpeechRecognizer? = null
+
+    private var activeSpeechJob: Job? = null
+    private var activeAudioTrack: AudioTrack? = null
+
+    // Lazy cached Gemini TTS models keyed by persona voiceId
+    private val primaryTtsModels = HashMap<String, GenerativeModel>()
+    private val fallbackTtsModels = HashMap<String, GenerativeModel>()
+
+    // Bounded RAM-only LRU audio cache (max 12 clips, ~zero idle footprint)
+    private val audioCache = object : LinkedHashMap<String, DecodedPcmAudio>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecodedPcmAudio>?): Boolean =
+            size > MAX_CACHED_CLIPS
+    }
+
+    internal data class DecodedPcmAudio(
+        val pcmBytes: ByteArray,
+        val sampleRateHz: Int
+    )
 
     fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(
@@ -54,51 +116,270 @@ class CompanionVoiceEngine(
         val text = message.trim()
         if (text.isEmpty()) return
 
-        // Always push reviewable caption immediately, even if audio is muted or DND is active
-        coordinator.updateCaptionSpeaking(speaking = allowSpokenAudio, captionText = text)
+        // If Gemini Live full-duplex voice is active, do not double-speak over Live Audio
+        if (coordinator.liveCaption.value.isLiveVoiceActive) {
+            return
+        }
+
+        val persona = coordinator.voicePersona.value
+        val useGeminiNaturalVoice = allowSpokenAudio &&
+            coordinator.reasoningMode.value != ReasoningBackendMode.LOCAL_ONLY
+
+        // Push reviewable caption immediately so user sees text even while natural audio synthesizes
+        coordinator.updateCaptionSpeaking(
+            speaking = allowSpokenAudio,
+            captionText = text,
+            voiceEngineLabel = if (useGeminiNaturalVoice) {
+                "Gemini Natural Voice · ${persona.displayName}"
+            } else {
+                "Local Neural Voice"
+            }
+        )
+
         if (!allowSpokenAudio || shouldStaySilentForSystemState()) {
             coordinator.updateCaptionSpeaking(speaking = false, captionText = text)
             return
         }
 
-        mainHandler.post {
-            synchronized(ttsLock) {
-                val engine = ttsEngine
-                if (engine == null) {
-                    queuedSpeech = text
-                    ttsEngine = TextToSpeech(appContext) { status ->
-                        synchronized(ttsLock) {
-                            ttsReady = (status == TextToSpeech.SUCCESS)
-                            val readyEngine = ttsEngine
-                            if (ttsReady && readyEngine != null) {
-                                configureVoiceProfile(readyEngine)
-                                val pending = queuedSpeech
-                                queuedSpeech = null
-                                if (!pending.isNullOrBlank()) {
-                                    dispatchUtterance(readyEngine, pending)
-                                }
-                            } else {
-                                queuedSpeech = null
-                                coordinator.updateCaptionSpeaking(speaking = false)
-                            }
-                        }
+        // Cancel any previous playback immediately for crisp responsiveness
+        stopPlaybackOnly()
+
+        if (!useGeminiNaturalVoice) {
+            speakWithLocalFallback(text)
+            return
+        }
+
+        val speechSlice = FirebaseAiLogicSpecialist.sanitizeOutboundText(text).take(520)
+        if (speechSlice.isBlank()) {
+            coordinator.updateCaptionSpeaking(speaking = false)
+            return
+        }
+
+        val cacheKey = "${persona.voiceId}|${speechSlice.hashCode()}"
+        val cached = synchronized(cacheLock) { audioCache[cacheKey] }
+        if (cached != null) {
+            activeSpeechJob = ioScope.launch {
+                playPcmOnAudioTrack(cached, "Gemini Natural Voice · ${persona.displayName}")
+            }
+            return
+        }
+
+        activeSpeechJob = ioScope.launch {
+            try {
+                val decoded = synthesizeGeminiNaturalAudio(speechSlice, persona)
+                if (decoded != null && isActive) {
+                    synchronized(cacheLock) {
+                        audioCache[cacheKey] = decoded
                     }
-                } else if (ttsReady) {
-                    dispatchUtterance(engine, text)
-                } else {
-                    queuedSpeech = text
+                    playPcmOnAudioTrack(decoded, "Gemini Natural Voice · ${persona.displayName}")
+                } else if (isActive) {
+                    speakWithLocalFallback(text)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Gemini natural voice synthesis failed; falling back to local neural TTS", e)
+                if (isActive) {
+                    speakWithLocalFallback(text)
                 }
             }
         }
     }
 
     fun stopSpeaking() {
+        stopPlaybackOnly()
+        coordinator.updateCaptionSpeaking(speaking = false)
+    }
+
+    private fun stopPlaybackOnly() {
+        val job = activeSpeechJob
+        activeSpeechJob = null
+        job?.cancel()
+
+        synchronized(audioLock) {
+            val track = activeAudioTrack
+            activeAudioTrack = null
+            if (track != null) {
+                runCatching {
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.pause()
+                        track.flush()
+                    }
+                    track.stop()
+                    track.release()
+                }
+            }
+        }
+
         mainHandler.post {
             synchronized(ttsLock) {
-                queuedSpeech = null
-                runCatching { ttsEngine?.stop() }
+                queuedFallbackSpeech = null
+                runCatching { fallbackTts?.stop() }
+            }
+        }
+    }
+
+    private suspend fun synthesizeGeminiNaturalAudio(
+        text: String,
+        persona: CompanionVoicePersona
+    ): DecodedPcmAudio? {
+        val spokenPrompt =
+            "Read the following message aloud naturally in a warm, calm, human conversational voice without adding extra words:\n\n$text"
+
+        val primary = getOrCreateTtsModel(PRIMARY_TTS_MODEL, persona, primaryTtsModels)
+        val fallback = getOrCreateTtsModel(FALLBACK_TTS_MODEL, persona, fallbackTtsModels)
+
+        val response = try {
+            withTimeout(PRIMARY_TTS_TIMEOUT_MS) {
+                primary.generateContent(spokenPrompt)
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary Gemini TTS ($PRIMARY_TTS_MODEL) timed out; failing over to $FALLBACK_TTS_MODEL")
+            withTimeout(FALLBACK_TTS_TIMEOUT_MS) {
+                fallback.generateContent(spokenPrompt)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientTtsFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary Gemini TTS hit transient error; failing over to $FALLBACK_TTS_MODEL", e)
+            withTimeout(FALLBACK_TTS_TIMEOUT_MS) {
+                fallback.generateContent(spokenPrompt)
+            }
+        }
+
+        val audioPart = response.candidates
+            .firstOrNull()
+            ?.content
+            ?.parts
+            ?.filterIsInstance<InlineDataPart>()
+            ?.firstOrNull { part ->
+                part.mimeType.startsWith("audio/", ignoreCase = true) && part.inlineData.isNotEmpty()
+            } ?: return null
+
+        return decodeAudioBytesToPcm(audioPart.inlineData, audioPart.mimeType)
+    }
+
+    @OptIn(PublicPreviewAPI::class)
+    private fun getOrCreateTtsModel(
+        modelName: String,
+        persona: CompanionVoicePersona,
+        cache: HashMap<String, GenerativeModel>
+    ): GenerativeModel = synchronized(cache) {
+        cache.getOrPut(persona.voiceId) {
+            Firebase.ai.generativeModel(
+                modelName = modelName,
+                generationConfig = generationConfig {
+                    responseModalities = listOf(ResponseModality.AUDIO)
+                    speechConfig = SpeechConfig(voice = GeminiVoice(persona.voiceId))
+                }
+            )
+        }
+    }
+
+    private suspend fun playPcmOnAudioTrack(
+        audio: DecodedPcmAudio,
+        engineLabel: String
+    ) {
+        val sampleRate = audio.sampleRateHz.coerceIn(8_000, 48_000)
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(minBuf * 2)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        synchronized(audioLock) {
+            activeAudioTrack = track
+        }
+
+        try {
+            coordinator.updateCaptionSpeaking(speaking = true, voiceEngineLabel = engineLabel)
+            track.play()
+
+            val bytes = audio.pcmBytes
+            var offset = 0
+            val chunkSize = 4096
+            while (offset < bytes.size && currentCoroutineContext().isActive) {
+                val toWrite = minOf(chunkSize, bytes.size - offset)
+                val written = track.write(bytes, offset, toWrite, AudioTrack.WRITE_BLOCKING)
+                if (written <= 0) break
+                offset += written
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "AudioTrack natural voice playback error", e)
+        } finally {
+            synchronized(audioLock) {
+                if (activeAudioTrack === track) {
+                    activeAudioTrack = null
+                }
+            }
+            runCatching {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.stop()
+                }
+                track.release()
             }
             coordinator.updateCaptionSpeaking(speaking = false)
+        }
+    }
+
+    private fun speakWithLocalFallback(text: String) {
+        coordinator.updateCaptionSpeaking(
+            speaking = true,
+            captionText = text,
+            voiceEngineLabel = "Local Neural Voice (Offline Fallback)"
+        )
+        mainHandler.post {
+            synchronized(ttsLock) {
+                val engine = fallbackTts
+                if (engine == null) {
+                    queuedFallbackSpeech = text
+                    fallbackTts = TextToSpeech(appContext) { status ->
+                        synchronized(ttsLock) {
+                            fallbackTtsReady = (status == TextToSpeech.SUCCESS)
+                            val readyEngine = fallbackTts
+                            if (fallbackTtsReady && readyEngine != null) {
+                                configureBestLocalNeuralVoice(readyEngine)
+                                val pending = queuedFallbackSpeech
+                                queuedFallbackSpeech = null
+                                if (!pending.isNullOrBlank()) {
+                                    dispatchLocalUtterance(readyEngine, pending)
+                                }
+                            } else {
+                                queuedFallbackSpeech = null
+                                coordinator.updateCaptionSpeaking(speaking = false)
+                            }
+                        }
+                    }
+                } else if (fallbackTtsReady) {
+                    dispatchLocalUtterance(engine, text)
+                } else {
+                    queuedFallbackSpeech = text
+                }
+            }
         }
     }
 
@@ -116,7 +397,7 @@ class CompanionVoiceEngine(
             return
         }
 
-        // Interrupt any ongoing spoken output cleanly before listening
+        // Interrupt any ongoing natural voice or TTS immediately before listening
         stopSpeaking()
 
         mainHandler.post {
@@ -195,16 +476,17 @@ class CompanionVoiceEngine(
     }
 
     fun shutdown() {
+        stopPlaybackOnly()
         mainHandler.post {
             releaseRecognizerInternal()
             synchronized(ttsLock) {
-                queuedSpeech = null
-                ttsReady = false
+                queuedFallbackSpeech = null
+                fallbackTtsReady = false
                 runCatching {
-                    ttsEngine?.stop()
-                    ttsEngine?.shutdown()
+                    fallbackTts?.stop()
+                    fallbackTts?.shutdown()
                 }
-                ttsEngine = null
+                fallbackTts = null
             }
             coordinator.updateCaptionSpeaking(false)
             coordinator.updateCaptionListening(false)
@@ -220,13 +502,37 @@ class CompanionVoiceEngine(
         }
     }
 
-    private fun configureVoiceProfile(engine: TextToSpeech) {
-        val localeRes = engine.setLanguage(Locale.getDefault())
-        if (localeRes == TextToSpeech.LANG_MISSING_DATA || localeRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+    /**
+     * Upgrades the offline Android TTS fallback to choose the highest-quality local neural voice
+     * available on the device instead of legacy robotic voices.
+     */
+    private fun configureBestLocalNeuralVoice(engine: TextToSpeech) {
+        val targetLocale = Locale.getDefault()
+        val localeRes = engine.setLanguage(targetLocale)
+        val effectiveLocale = if (localeRes == TextToSpeech.LANG_MISSING_DATA ||
+            localeRes == TextToSpeech.LANG_NOT_SUPPORTED
+        ) {
             engine.setLanguage(Locale.US)
+            Locale.US
+        } else {
+            targetLocale
         }
-        engine.setSpeechRate(0.98f)
-        engine.setPitch(1.0f)
+
+        runCatching {
+            val voices = engine.voices.orEmpty()
+            val best = voices
+                .filter { v ->
+                    !v.isNetworkConnectionRequired &&
+                        v.locale.language.equals(effectiveLocale.language, ignoreCase = true)
+                }
+                .maxByOrNull { scoreLocalVoiceQuality(it, effectiveLocale) }
+            if (best != null) {
+                engine.voice = best
+            }
+        }
+
+        engine.setSpeechRate(0.96f)
+        engine.setPitch(0.98f)
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 coordinator.updateCaptionSpeaking(speaking = true)
@@ -247,7 +553,19 @@ class CompanionVoiceEngine(
         })
     }
 
-    private fun dispatchUtterance(engine: TextToSpeech, text: String) {
+    private fun scoreLocalVoiceQuality(voice: AndroidTtsVoice, preferred: Locale): Int {
+        var score = voice.quality
+        if (voice.locale.country.equals(preferred.country, ignoreCase = true)) score += 150
+        val nameLower = voice.name.lowercase()
+        if (nameLower.contains("neural") || nameLower.contains("wavenet") || nameLower.contains("studio")) {
+            score += 300
+        }
+        if (nameLower.contains("local")) score += 40
+        if (voice.latency <= AndroidTtsVoice.LATENCY_NORMAL) score += 50
+        return score
+    }
+
+    private fun dispatchLocalUtterance(engine: TextToSpeech, text: String) {
         val id = "smaranam_${UUID.randomUUID()}"
         val spokenSlice = text.take(650)
         runCatching {
@@ -274,6 +592,17 @@ class CompanionVoiceEngine(
             filter == NotificationManager.INTERRUPTION_FILTER_ALARMS
     }
 
+    private fun isTransientTtsFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || "400" in msg || "401" in msg || "403" in msg) return false
+            return "429" in msg || "503" in msg || "504" in msg ||
+                "unavailable" in msg || "overloaded" in msg || "quota" in msg
+        }
+        return false
+    }
+
     private fun describeSpeechError(code: Int): String = when (code) {
         SpeechRecognizer.ERROR_AUDIO -> "Audio input error."
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required."
@@ -283,5 +612,69 @@ class CompanionVoiceEngine(
             "No speech detected. Tap Speak to try again."
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy; try again shortly."
         else -> "Voice input paused."
+    }
+
+    companion object {
+        private const val TAG = "CompanionVoiceEngine"
+        const val PRIMARY_TTS_MODEL = "gemini-3.8-flash-lite-tts"
+        const val FALLBACK_TTS_MODEL = "gemini-3.8-flash-tts"
+        private const val PRIMARY_TTS_TIMEOUT_MS = 12_000L
+        private const val FALLBACK_TTS_TIMEOUT_MS = 18_000L
+        private const val DEFAULT_GEMINI_PCM_RATE_HZ = 24_000
+        private const val MAX_CACHED_CLIPS = 12
+        private val MIME_RATE_REGEX = Regex("rate=(\\d+)", RegexOption.IGNORE_CASE)
+
+        /**
+         * Pure-Kotlin decoder for Gemini TTS audio responses:
+         *  - Handles RIFF/WAV containers (extracts sample rate from header & strips data header cleanly).
+         *  - Handles raw `audio/L16;codec=pcm;rate=24000` (extracts rate from MIME type, defaults 24kHz).
+         */
+        internal fun decodeAudioBytesToPcm(rawBytes: ByteArray, mimeType: String): DecodedPcmAudio? {
+            if (rawBytes.size < 4) return null
+
+            // Check for RIFF/WAVE header
+            if (rawBytes.size > 44 &&
+                rawBytes[0] == 'R'.code.toByte() &&
+                rawBytes[1] == 'I'.code.toByte() &&
+                rawBytes[2] == 'F'.code.toByte() &&
+                rawBytes[3] == 'F'.code.toByte()
+            ) {
+                val sampleRate = ByteBuffer.wrap(rawBytes, 24, 4)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .int
+                    .takeIf { it in 8_000..48_000 } ?: DEFAULT_GEMINI_PCM_RATE_HZ
+                val dataStart = findWavDataChunkOffset(rawBytes) ?: 44
+                if (dataStart >= rawBytes.size) return null
+                return DecodedPcmAudio(
+                    pcmBytes = rawBytes.copyOfRange(dataStart, rawBytes.size),
+                    sampleRateHz = sampleRate
+                )
+            }
+
+            // Raw 16-bit PCM (audio/pcm or audio/L16;codec=pcm;rate=24000)
+            val rateFromMime = MIME_RATE_REGEX.find(mimeType)
+                ?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?.takeIf { it in 8_000..48_000 }
+                ?: DEFAULT_GEMINI_PCM_RATE_HZ
+
+            return DecodedPcmAudio(pcmBytes = rawBytes, sampleRateHz = rateFromMime)
+        }
+
+        private fun findWavDataChunkOffset(wav: ByteArray): Int? {
+            var pos = 12
+            while (pos + 8 <= wav.size) {
+                val isData = wav[pos] == 'd'.code.toByte() &&
+                    wav[pos + 1] == 'a'.code.toByte() &&
+                    wav[pos + 2] == 't'.code.toByte() &&
+                    wav[pos + 3] == 'a'.code.toByte()
+                if (isData) return pos + 8
+                val chunkSize = ByteBuffer.wrap(wav, pos + 4, 4)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                    .int
+                    .coerceAtLeast(0)
+                pos += 8 + chunkSize
+            }
+            return null
+        }
     }
 }

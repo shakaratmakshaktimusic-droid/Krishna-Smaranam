@@ -71,6 +71,8 @@ class FreedomContainer(app: Application) {
         )
     val companionVoiceEngine: com.example.companion.CompanionVoiceEngine =
         com.example.companion.CompanionVoiceEngine(app, intelligenceCoordinator)
+    val geminiLiveVoiceManager: com.example.companion.GeminiLiveVoiceSessionManager =
+        com.example.companion.GeminiLiveVoiceSessionManager(app, intelligenceCoordinator)
     val companionNotificationController: com.example.companion.CompanionNotificationController =
         com.example.companion.CompanionNotificationController(app, intelligenceCoordinator)
     val companionBubbleOverlayManager: com.example.companion.CompanionBubbleOverlayManager =

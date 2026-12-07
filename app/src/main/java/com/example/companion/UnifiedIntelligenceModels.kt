@@ -290,12 +290,40 @@ data class CompanionTurn(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+enum class CompanionVoicePersona(
+    val voiceId: String,
+    val displayName: String,
+    val styleHint: String
+) {
+    CHARON("Charon", "Charon", "Calm, grounded & steady"),
+    AOEDE("Aoede", "Aoede", "Warm, serene & gentle"),
+    KORE("Kore", "Kore", "Clear, crisp & devotional"),
+    FENRIR("Fenrir", "Fenrir", "Firm, disciplined & focused"),
+    PUCK("Puck", "Puck", "Friendly, light & conversational");
+
+    companion object {
+        fun fromId(raw: String?): CompanionVoicePersona =
+            entries.firstOrNull { it.voiceId.equals(raw, ignoreCase = true) } ?: CHARON
+    }
+}
+
+enum class LiveVoiceSessionState(val label: String) {
+    IDLE("Off"),
+    CONNECTING("Connecting Live Voice…"),
+    ACTIVE("Live Voice Active"),
+    ERROR("Live Voice Unavailable")
+}
+
 @Immutable
 data class LiveCaptionState(
     val isSpeaking: Boolean = false,
     val isListening: Boolean = false,
     val isThinking: Boolean = false,
+    val isLiveVoiceActive: Boolean = false,
+    val isLiveConnecting: Boolean = false,
     val activeBackendLabel: String = "Local AI Core",
+    val voiceEngineLabel: String = "Gemini Natural Voice",
+    val liveUserTranscript: String = "",
     val currentCaptionText: String = "",
     val recentTranscript: List<String> = emptyList(),
     val updatedAtMs: Long = 0L

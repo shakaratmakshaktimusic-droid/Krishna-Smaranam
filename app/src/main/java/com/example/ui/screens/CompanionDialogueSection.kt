@@ -32,12 +32,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,7 +69,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.companion.CompanionTurn
+import com.example.companion.CompanionVoicePersona
 import com.example.companion.LiveCaptionState
+import com.example.companion.LiveVoiceSessionState
 import com.example.companion.ReasoningBackendMode
 import com.example.companion.SituationalSpiritualWisdomEngine
 import com.example.companion.SystemIntegrityDiagnostics
@@ -87,11 +92,16 @@ import java.util.Locale
 @Composable
 fun CompanionVoiceDialogueCard(
     reasoningMode: ReasoningBackendMode,
+    voicePersona: CompanionVoicePersona,
+    liveVoiceState: LiveVoiceSessionState,
     liveCaption: LiveCaptionState,
     turns: List<CompanionTurn>,
     voiceSpokenEnabled: Boolean,
     hasMicPermission: () -> Boolean,
     onConversationActiveChanged: (Boolean) -> Unit,
+    onSelectVoicePersona: (CompanionVoicePersona) -> Unit,
+    onToggleLiveVoice: (onError: (String) -> Unit) -> Unit,
+    onStopLiveVoice: () -> Unit,
     onSendMessage: (String) -> Unit,
     onStartListening: (onPartial: (String) -> Unit, onError: (String) -> Unit) -> Unit,
     onStopListening: () -> Unit,
@@ -103,11 +113,13 @@ fun CompanionVoiceDialogueCard(
     val focusManager = LocalFocusManager.current
     var draft by remember { mutableStateOf("") }
     var micNotice by remember { mutableStateOf<String?>(null) }
+    var pendingLiveStart by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onConversationActiveChanged(true)
         onDispose {
             onStopListening()
+            onStopLiveVoice()
             onConversationActiveChanged(false)
         }
     }
@@ -117,11 +129,17 @@ fun CompanionVoiceDialogueCard(
     ) { granted ->
         if (granted) {
             micNotice = null
-            onStartListening(
-                { partial -> draft = partial },
-                { err -> micNotice = err }
-            )
+            if (pendingLiveStart) {
+                pendingLiveStart = false
+                onToggleLiveVoice { err -> micNotice = err }
+            } else {
+                onStartListening(
+                    { partial -> draft = partial },
+                    { err -> micNotice = err }
+                )
+            }
         } else {
+            pendingLiveStart = false
             micNotice = "Microphone permission declined — you can type your message below."
         }
     }
@@ -188,22 +206,113 @@ fun CompanionVoiceDialogueCard(
 
         Spacer(Modifier.height(10.dp))
 
+        // Gemini Live Full-Duplex Natural Voice Button (interruptible human voice like Gemini Live / ChatGPT Live)
+        val isLiveOn = liveVoiceState == LiveVoiceSessionState.ACTIVE ||
+            liveVoiceState == LiveVoiceSessionState.CONNECTING
+        Button(
+            onClick = {
+                if (isLiveOn) {
+                    onToggleLiveVoice { err -> micNotice = err }
+                } else if (hasMicPermission()) {
+                    micNotice = null
+                    onToggleLiveVoice { err -> micNotice = err }
+                } else {
+                    pendingLiveStart = true
+                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            },
+            shape = RoundedCornerShape(50),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (isLiveOn) g.lotusRose else g.devotionalGold,
+                contentColor = Color(0xFF141827)
+            ),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("companion_gemini_live_button")
+        ) {
+            Icon(
+                imageVector = if (isLiveOn) Icons.Rounded.Stop else Icons.Rounded.GraphicEq,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = when (liveVoiceState) {
+                    LiveVoiceSessionState.ACTIVE -> "End Live Voice · ${voicePersona.displayName}"
+                    LiveVoiceSessionState.CONNECTING -> "Connecting Gemini Live (${voicePersona.displayName})…"
+                    else -> "Start Live Voice · ${voicePersona.displayName} (${voicePersona.styleHint})"
+                },
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Natural Voice Persona selector chips (used by both Gemini Live & Gemini 3.8 Natural Voice)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CompanionVoicePersona.entries.forEach { persona ->
+                val selected = persona == voicePersona
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (selected) g.devotionalGold.copy(alpha = 0.22f)
+                            else g.glassSurfaceElevated
+                        )
+                        .border(
+                            1.dp,
+                            if (selected) g.devotionalGold else g.glassBorder,
+                            RoundedCornerShape(50)
+                        )
+                        .clickable { onSelectVoicePersona(persona) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .testTag("voice_persona_${persona.voiceId.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = persona.displayName,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (selected) g.devotionalGold else g.textSecondary
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
         // Reviewable Live Caption Transcript Strip
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(g.glassSurfaceElevated)
-                .border(1.dp, g.glassBorder, RoundedCornerShape(16.dp))
+                .border(
+                    1.dp,
+                    if (liveCaption.isLiveVoiceActive) g.devotionalGold.copy(alpha = 0.55f) else g.glassBorder,
+                    RoundedCornerShape(16.dp)
+                )
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = when {
+                    liveCaption.isLiveConnecting -> "GEMINI LIVE · CONNECTING (${voicePersona.displayName})…"
+                    liveCaption.isLiveVoiceActive && liveCaption.isSpeaking -> "GEMINI LIVE · SPEAKING (${voicePersona.displayName})"
+                    liveCaption.isLiveVoiceActive -> "GEMINI LIVE · LISTENING — SPEAK OR INTERRUPT ANYTIME"
                     liveCaption.isListening -> "LIVE CAPTION · LISTENING…"
                     liveCaption.isThinking -> "LIVE CAPTION · REASONING (${liveCaption.activeBackendLabel})"
-                    liveCaption.isSpeaking -> "LIVE CAPTION · SPEAKING (${liveCaption.activeBackendLabel})"
-                    else -> "REVIEWABLE CAPTION · ${liveCaption.activeBackendLabel}"
+                    liveCaption.isSpeaking -> "LIVE CAPTION · ${liveCaption.voiceEngineLabel.uppercase()}"
+                    else -> "REVIEWABLE CAPTION · ${liveCaption.voiceEngineLabel}"
                 },
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = FontWeight.Bold,
@@ -211,9 +320,16 @@ fun CompanionVoiceDialogueCard(
                 ),
                 color = g.devotionalGold
             )
+            if (liveCaption.isLiveVoiceActive && liveCaption.liveUserTranscript.isNotBlank()) {
+                Text(
+                    text = "You: ${liveCaption.liveUserTranscript}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = g.primaryAccent
+                )
+            }
             Text(
                 text = liveCaption.currentCaptionText.ifBlank {
-                    "Tap the mic to speak, or type below. Notifications pause automatically while you are talking."
+                    "Tap Start Live Voice for natural, interruptible conversation, or type below. Notifications pause while talking."
                 },
                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
                 color = g.textPrimary
