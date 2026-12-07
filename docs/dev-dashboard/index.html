@@ -27,6 +27,7 @@ footer{margin-top:22px;color:var(--muted);font-size:12px}button{background:#2439
 <div class="panel"><h2>Milestone tracker</h2><div id="milestones"></div></div>
 <div class="panel"><h2>App preview</h2><div class="phone"><div class="screen"><div class="small">KRISHNA SMARANAM · LAB</div><h2 style="margin:12px 0 4px">Your companion</h2><p class="small">Local-first intelligence · private context · user-controlled voice</p><div class="pill">Prototype preview — not a live emulator</div><p style="margin-top:18px">How can I help you today?</p></div></div><p class="small">This is a design preview. A real device/emulator stream requires a running Android emulator and a streaming host, which this GitHub-only setup does not currently provide.</p></div>
 </section>
+<section class="panel" style="margin-top:14px"><h2>Protection improvements under verification</h2><ul><li>Repeated retries no longer reset the pending protection recheck deadline</li><li>Visible YouTube feed/search/playlist thumbnails are pre-scanned locally</li><li>Canonical public video IDs may be checked in the background using the configured YouTube Data API key; unknown channels remain unapproved</li><li>Google/browser image results continue using local visible-image scanning</li></ul><p class="small">No automatic clicking. No screen captures, accessibility trees, search queries or raw URLs are sent to cloud AI.</p></section>
 <section class="panel" style="margin-top:14px"><h2>Recent development activity</h2><ul id="commits"><li class="muted">Loading commits…</li></ul></section>
 <footer>Auto-refreshes every 5 minutes · Read-only GitHub API · No device content or personal activity is collected.</footer>
 </main>
@@ -38,7 +39,9 @@ const stages=[
 ["3","Unified intelligence","Privacy-safe event/context links added; broader integration remains"],
 ["4","Proactive behaviour","Local rules and quiet nudges added; tuning remains"],
 ["5","Natural interaction","On-device voice controls added; device testing remains"],
-["6","Spiritual knowledge","Next milestone"]
+["6","Spiritual knowledge","Next milestone"],
+["P1","Retry-safe protection","Non-resetting recheck gates added; CI and device verification pending"],
+["P2","Predictive YouTube preflight","Visible thumbnail scan and bounded metadata prefetch added; CI and device verification pending"]
 ];
 document.getElementById("milestones").innerHTML=stages.map((s,i)=>'<div class="row"><div><b>'+s[0]+'. '+s[1]+'</b><div class="small">'+s[2]+'</div></div><span class="small">'+(i<5?'ACTIVE':'QUEUED')+'</span></div>').join("");
 async function get(url){const r=await fetch(url,{headers:{Accept:"application/vnd.github+json"}});if(!r.ok)throw Error("GitHub API "+r.status);return r.json()}
