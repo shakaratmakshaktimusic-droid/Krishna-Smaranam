@@ -13,11 +13,11 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.aicontentguard.qvzmxr"
+    applicationId = "com.aistudio.aicontentguard.qvzmxr.companionlab"
     minSdk = 24
     targetSdk = 36
-    versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 214
-    versionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "2.1.4"
+    versionCode = 1
+    versionName = "0.1.0-companion-lab"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
