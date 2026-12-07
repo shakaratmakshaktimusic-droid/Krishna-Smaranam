@@ -211,9 +211,11 @@ class FreedomApplication : Application() {
         com.example.companion.MonthlyThreatResearchSync.loadPersistedPatternsIntoEngine(this)
         container = FreedomContainer(this)
         container.companionNotificationController.ensureChannel()
-        container.intelligenceCoordinator.initializeAsync()
         com.example.companion.MonthlyThreatResearchSync.scheduleMonthlyJob(this)
         appScope.launch {
+            // Scrub any sensitive legacy records before the Companion loads persistent history.
+            container.companionMemoryRepository.purgeSensitiveStoredData()
+            container.intelligenceCoordinator.initializeAsync()
             container.repository.initialize()
         }
     }
