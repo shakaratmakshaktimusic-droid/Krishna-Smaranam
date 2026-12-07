@@ -225,6 +225,55 @@ class FreedomAccessibilityService : AccessibilityService() {
 
     private val ytVerificationTracker = YouTubeChannelVerificationTracker()
 
+    // RAM-only cooldown for public YouTube video-ID metadata prefetches from visible candidate cards.
+    private val recentCandidateVideoPrefetch = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Prefetches only canonical public video IDs already exposed by visible YouTube cards.
+     * Results are written to the existing local verified-video cache so a later tap can use
+     * metadata already resolved in the background. No title, search query, URL, screenshot,
+     * accessibility tree, or personal browsing history is sent to a remote service.
+     */
+    private fun prefetchVisibleYouTubeCandidates(videoIds: List<String>) {
+        val container = (applicationContext as? FreedomApplication)?.container ?: return
+        if (container.fastStore.readContentProtectionConfig().youtubeDataApiKey.isBlank()) return
+
+        val now = SystemClock.elapsedRealtime()
+        val candidates = videoIds.asSequence()
+            .filter { YouTubeStudyEngine.isValidVideoId(it) }
+            .distinct()
+            .take(4)
+            .filter { videoId ->
+                val previous = recentCandidateVideoPrefetch[videoId]
+                if (previous != null && now - previous < CANDIDATE_PREFETCH_COOLDOWN_MS) {
+                    false
+                } else {
+                    recentCandidateVideoPrefetch[videoId] = now
+                    true
+                }
+            }
+            .toList()
+
+        if (candidates.isEmpty()) return
+        if (recentCandidateVideoPrefetch.size > 128) {
+            val cutoff = now - CANDIDATE_PREFETCH_CACHE_TTL_MS
+            recentCandidateVideoPrefetch.entries.removeAll { it.value < cutoff }
+        }
+
+        serviceScope.launch(Dispatchers.IO) {
+            for (videoId in candidates) {
+                try {
+                    withTimeoutOrNull(CANDIDATE_PREFETCH_TIMEOUT_MS) {
+                        container.repository.verifyAndCacheDirectVideoChannel(videoId)
+                    }
+                } catch (_: Exception) {
+                    // A failed prefetch is never treated as approval. The active playback path
+                    // performs its normal verification and conservative decision on demand.
+                }
+            }
+        }
+    }
+
     @Volatile
     private var persistentFloatingShieldActive: Boolean = false
 
@@ -1690,6 +1739,12 @@ class FreedomAccessibilityService : AccessibilityService() {
                     screenHeight = screenHeight,
                     collectSubscriptionRows = guidedScanActive
                 )
+
+                // Resolve public channel metadata for a few visible candidates before they are tapped.
+                // This is best-effort enrichment only; unknown or unresolved channels stay unapproved.
+                if (contentConfig.youtubeStudyModeEnabled && ytSnapshot.candidateVideoIds.isNotEmpty()) {
+                    prefetchVisibleYouTubeCandidates(ytSnapshot.candidateVideoIds)
+                }
 
                 // Automatic YouTube Subscription Sync (Guided "Subscriptions -> All" Scan & Live "Subscribed" detection).
                 // Strictly paused whenever a Locked Mode session is active to prevent bypasses.
@@ -3902,6 +3957,9 @@ class FreedomAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val COMPANION_EVALUATION_INTERVAL_MS = 60_000L
+        private const val CANDIDATE_PREFETCH_COOLDOWN_MS = 30_000L
+        private const val CANDIDATE_PREFETCH_CACHE_TTL_MS = 10 * 60_000L
+        private const val CANDIDATE_PREFETCH_TIMEOUT_MS = 5_000L
 
         @Volatile
         private var instance: FreedomAccessibilityService? = null
