@@ -65,7 +65,7 @@ class BehavioralRhythmLearner(
                 isWeekend = weekend,
                 hourOfDay = hour,
                 addActiveUsageMinutes = wholeMinutes,
-                addFocusMinutes = if (isStudy) wholeMinutes else 0
+                addFocusMinutes = if (lastObservedBucket in STUDY_BUCKETS) wholeMinutes else 0
             )
             lastPersistedMinuteElapsedMs = now
             persistedMinute = true
@@ -108,6 +108,7 @@ class BehavioralRhythmLearner(
 
     suspend fun onPracticalSevaActivated(): BehavioralRhythmSnapshot {
         resetContinuousAttachmentTimer()
+        lastObservedBucket = AppBehaviorBucket.DEVOTIONAL_STUDY
         return refreshSnapshot()
     }
 
