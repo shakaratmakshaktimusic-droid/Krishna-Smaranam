@@ -51,9 +51,12 @@ jobs:
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Build installable debug APK
+        id: debug_apk
+        if: always()
         run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Upload debug APK for device testing
+        if: always() && steps.debug_apk.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: smaranam-local-assistant-debug-apk
