@@ -524,6 +524,17 @@ class UnifiedCompanionIntelligenceTest {
             valueText = "UPI ID: ram@okaxis"
         )
         assertTrue(dao.getAllLearnedPreferences().isEmpty())
+
+        repository.upsertHourlyBehaviorSlot(
+            hourSlotKey = "WD_07",
+            isWeekend = false,
+            hourOfDay = 7,
+            triggerChainKey = "com.example.browser"
+        )
+        assertEquals(
+            "OTHER_PROTECTION_EVENT=1",
+            dao.getHourlyBehaviorProfile("WD_07")?.triggerChainCountsCsv
+        )
     }
 
     @Test
