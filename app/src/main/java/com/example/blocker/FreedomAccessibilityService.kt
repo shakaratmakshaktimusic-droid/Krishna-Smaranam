@@ -1835,7 +1835,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                     // If the user switched to a different video, IMMEDIATELY invalidate prior approval
                     // so the previous video's identity NEVER carries over to the new video!
                     if (resolution != null && resolution.videoSwitched &&
-                        ytSnapshot.screenMode != YouTubeStudyEngine.ScreenMode.MINI_PLAYER &&
                         lastApprovedYouTubePkg == pkg
                     ) {
                         lastApprovedYouTubePkg = ""
@@ -1854,12 +1853,16 @@ class FreedomAccessibilityService : AccessibilityService() {
                         lastApprovedYouTubeSessionKey.isNotEmpty() &&
                         resolution?.sessionKey == lastApprovedYouTubeSessionKey
                     val withinShortHeaderlessGrace = (nowElapsedMs - lastApprovedYouTubeTimeMs) in 0L..12_000L
+                    val exactApprovedVideoMatches = lastApprovedYouTubeVideoId.isNotBlank() &&
+                        ytSnapshot.activeVideoId == lastApprovedYouTubeVideoId
                     val sameApprovedSession = isRecentApprovedYouTubeWatch(pkg) && (
-                        hasMatchingSessionKey ||
+                        (hasMatchingSessionKey &&
+                            (ytSnapshot.activeVideoId.isNullOrBlank() || exactApprovedVideoMatches)) ||
                             (resolution?.sessionKey.isNullOrBlank() &&
                                 (ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.MINI_PLAYER ||
                                     ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.LIVE_PLAYER) &&
-                                withinShortHeaderlessGrace)
+                                withinShortHeaderlessGrace &&
+                                exactApprovedVideoMatches)
                         )
 
                     // Track how long WATCH_PLAYER has stayed UNKNOWN without attribution so newly
@@ -1942,6 +1945,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                                 lastApprovedYouTubePkg = ""
                                 lastApprovedYouTubeSessionKey = ""
                                 lastApprovedYouTubeWasLive = false
+                                lastApprovedYouTubeVideoId = ""
                             }
                             lastUnverifiedYouTubePkg = pkg
                             lastUnverifiedYouTubeTimeMs = nowElapsedMs
@@ -1956,6 +1960,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                                 lastApprovedYouTubePkg = ""
                                 lastApprovedYouTubeSessionKey = ""
                                 lastApprovedYouTubeWasLive = false
+                                lastApprovedYouTubeVideoId = ""
                             }
                             enforceYouTubeInAppVideoCut(
                                 blockedPackage = pkg,
