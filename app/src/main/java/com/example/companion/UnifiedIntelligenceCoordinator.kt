@@ -86,6 +86,8 @@ class UnifiedIntelligenceCoordinator(
         fastStore?.getReasoningBackendMode() ?: ReasoningBackendMode.LOCAL_ONLY
     )
     val reasoningMode: StateFlow<ReasoningBackendMode> = _reasoningMode.asStateFlow()
+    val optionalCloudAvailable: Boolean
+        get() = cloudSpecialist.isApprovedAndEnabled
 
     // Selected natural voice persona for optional Gemini Live Audio
     private val _voicePersona = MutableStateFlow(
