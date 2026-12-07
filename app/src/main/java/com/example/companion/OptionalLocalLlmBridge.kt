@@ -184,7 +184,7 @@ class OptionalLocalLlmBridge(
                 val generated = withTimeout(GENERATION_TIMEOUT_MS) {
                     buildString {
                         activeConversation.sendMessageAsync(cleanPrompt).collect { message ->
-                            append(message.text)
+                            append(message.toString())
                         }
                     }
                 }.trim().take(MAX_RESPONSE_CHARS)
