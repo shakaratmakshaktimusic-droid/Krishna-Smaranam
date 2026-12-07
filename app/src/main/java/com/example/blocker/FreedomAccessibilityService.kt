@@ -507,8 +507,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                         lastVisualContentKey = ""
                         delayedImageRecheckPendingKey = ""
                         container.visualClassifier.invalidateFrameCache()
-                        mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-                        mainHandler.postDelayed(trailingContentRecheckRunnable, 180L)
+                        scheduleTrailingContentRecheck(180L)
                     }
                     val transitionDue = nextWall > 0L && nowWall >= nextWall
                     val activeJustExpired = snapshot.isActive && !snapshot.isStillActive(nowWall, nowElapsed)
