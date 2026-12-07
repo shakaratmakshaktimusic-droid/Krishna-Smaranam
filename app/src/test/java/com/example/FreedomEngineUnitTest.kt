@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.companion.SafeHttpsFetcher
 import com.example.data.sync.FilterListSyncEngine
 import com.example.domain.BlockDecisionEngine
 import com.example.domain.CompactDomainIndex
