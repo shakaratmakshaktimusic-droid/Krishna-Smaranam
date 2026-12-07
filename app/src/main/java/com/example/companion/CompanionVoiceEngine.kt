@@ -200,7 +200,8 @@ class CompanionVoiceEngine(
 
         val persona = coordinator.voicePersona.value
         val useGeminiNaturalVoice = allowSpokenAudio &&
-            coordinator.reasoningMode.value != ReasoningBackendMode.LOCAL_ONLY
+            coordinator.reasoningMode.value != ReasoningBackendMode.LOCAL_ONLY &&
+            coordinator.optionalCloudAvailable
 
         // Push reviewable caption immediately so user sees text even while natural audio synthesizes
         coordinator.updateCaptionSpeaking(
