@@ -900,6 +900,30 @@ class UnifiedIntelligenceCoordinator(
             rhythmSnapshot = rhythmSnapshot,
             hourOfDay = hour
         )
+
+        // Optional imported LiteRT-LM is a local phrasing layer only. It cannot execute agent
+        // actions, replace verified verse retrieval, or receive sensitive credentials.
+        val optionalLocalResponse = if (
+            optionalLocalLlmBridge != null &&
+            localResult.memoryToSave == null &&
+            localResult.requestedActionProposal == null &&
+            localResult.matchedVerse == null &&
+            !FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(trimmed)
+        ) {
+            val prompt = buildString {
+                appendLine("User request: $trimmed")
+                appendLine("Trusted local answer: ${localResult.spokenAndDisplayedText}")
+                appendLine("Rephrase the trusted local answer without adding facts, advice, quotations, or new scripture references.")
+            }
+            runCatching { optionalLocalLlmBridge.generateIfAvailable(prompt) }.getOrNull()
+                ?.takeIf { generated ->
+                    generated.isNotBlank() &&
+                        !FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(generated) &&
+                        !InAppAdultFilterEngine.evaluateQueryOrUrl(generated).isFlagged
+                }
+        } else {
+            null
+        }
         localResult.memoryToSave?.let { (title, content) ->
             scope.launch {
                 runCatching {
@@ -924,12 +948,18 @@ class UnifiedIntelligenceCoordinator(
         }
         val finalWisdom = localResult.wisdomCard ?: situationalCard
         _currentWisdomCard.value = finalWisdom
-        val backendTag = if (escalateToCloud && mode != ReasoningBackendMode.LOCAL_ONLY) {
-            "Local AI Core (Offline Fallback)"
-        } else {
-            localResult.backendLabel
+        val backendTag = when {
+            optionalLocalResponse != null -> "Optional LiteRT-LM (On-Device)"
+            escalateToCloud && mode != ReasoningBackendMode.LOCAL_ONLY -> "Local AI Core (Offline Fallback)"
+            else -> localResult.backendLabel
         }
-        return finalizeAssistantTurn(localResult.spokenAndDisplayedText, backendTag, finalWisdom, onStreamingCaption, entryPoint)
+        return finalizeAssistantTurn(
+            optionalLocalResponse ?: localResult.spokenAndDisplayedText,
+            backendTag,
+            finalWisdom,
+            onStreamingCaption,
+            entryPoint
+        )
     }
 
     suspend fun inspectLinkOrVideoBeforeOpening(
