@@ -29,6 +29,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import com.example.FreedomApplication
 import com.example.assistant.CompanionProtectionSignal
+import com.example.assistant.CompanionIntervention
+import com.example.assistant.CompanionNudgeNotifier
 import com.example.domain.BlockDecisionEngine
 import com.example.domain.ContentProtectionConfig
 import com.example.domain.DomainBlockMatcher
@@ -94,6 +96,18 @@ class FreedomAccessibilityService : AccessibilityService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var overlayManager: FreedomOverlayManager
+
+    // Re-evaluate elapsed activity time even when the foreground app does not change.
+    private val companionEvaluationRunnable = object : Runnable {
+        override fun run() {
+            val appContainer = (applicationContext as? FreedomApplication)?.container
+            val decision = appContainer?.companionCore?.evaluate(SystemClock.elapsedRealtime())
+            if (decision != null && decision.intervention != CompanionIntervention.NONE) {
+                CompanionNudgeNotifier.show(this@FreedomAccessibilityService, decision)
+            }
+            mainHandler.postDelayed(this, COMPANION_EVALUATION_INTERVAL_MS)
+        }
+    }
 
     // Per-target throttling prevents one busy package from suppressing enforcement for another.
     private val lastEnforcementTimesMs = ConcurrentHashMap<String, Long>()
@@ -505,6 +519,8 @@ class FreedomAccessibilityService : AccessibilityService() {
         // Immediately reconcile schedules & arm transition timer even if OS restarted
         // the AccessibilityService in the background without opening Smaranam.
         requestScheduleReconciliation(force = true)
+        mainHandler.removeCallbacks(companionEvaluationRunnable)
+        mainHandler.postDelayed(companionEvaluationRunnable, COMPANION_EVALUATION_INTERVAL_MS)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -3822,6 +3838,8 @@ class FreedomAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val COMPANION_EVALUATION_INTERVAL_MS = 60_000L
+
         @Volatile
         private var instance: FreedomAccessibilityService? = null
 
