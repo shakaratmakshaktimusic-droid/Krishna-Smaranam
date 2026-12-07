@@ -59,6 +59,14 @@ object SafeHttpsFetcher {
         }.getOrDefault(false)
     }
 
+    private fun containsSensitiveUrlData(rawUrl: String): Boolean =
+        FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(rawUrl) ||
+            SENSITIVE_URL_PARAMETER_REGEX.containsMatchIn(rawUrl)
+
+    private val SENSITIVE_URL_PARAMETER_REGEX = Regex(
+        "(?i)(?:[?&]|%3[fF]|%26)(?:password|passwd|pwd|otp|one_time_password|access_token|refresh_token|token|auth|authorization|session|sessionid|api_key|apikey|secret|pin|cvv|card_number|account_number|upi_id|aadhaar|pan|ssn)=([^&#]+)"
+    )
+
     internal fun isPublicAddress(addr: InetAddress): Boolean {
         if (addr.isLoopbackAddress ||
             addr.isSiteLocalAddress ||
@@ -110,7 +118,7 @@ object SafeHttpsFetcher {
         allowedHostSuffixes: Set<String>? = null
     ): ByteArray? {
         val trimmed = urlStr.trim()
-        if (trimmed.isBlank()) return null
+        if (trimmed.isBlank() || containsSensitiveUrlData(trimmed)) return null
 
         var currentUrl = if (trimmed.startsWith("http://", ignoreCase = true)) {
             // Upgrade insecure http:// to https:// rather than transmitting cleartext
@@ -122,6 +130,7 @@ object SafeHttpsFetcher {
         return runCatching {
             var hops = 0
             while (hops <= MAX_REDIRECT_HOPS) {
+                if (containsSensitiveUrlData(currentUrl)) return null
                 val parsed = URL(currentUrl)
                 if (!parsed.protocol.equals("https", ignoreCase = true)) return null
                 val host = parsed.host?.trim()?.lowercase().orEmpty()
