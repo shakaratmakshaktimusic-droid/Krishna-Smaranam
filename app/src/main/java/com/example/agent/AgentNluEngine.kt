@@ -72,7 +72,7 @@ class AgentNluEngine {
 
     private fun parseSingleClause(
         clause: String,
-        installedApps: List<InstalledAppInfo>,
+        installedApps: List<InstalledAppsProvider.InstalledAppInfo>,
         contextMemory: AgentContextMemory
     ): AgentIntent {
         val lower = clause.lowercase(Locale.ROOT).trim()
@@ -241,7 +241,7 @@ class AgentNluEngine {
             if (appName.isBlank()) {
                 return AgentIntent.Ambiguous("Which app would you like me to open?")
             }
-            if (ProhibitedOttAndPiracyPolicy.evaluateNativePackage("", appName).shouldBlock ||
+            if (ProhibitedOttAndPiracyPolicy.evaluateNativePackage("", appName).isBlocked ||
                 BLOCKED_OTT_NAMES.any { appName.contains(it, ignoreCase = true) }
             ) {
                 return AgentIntent.BlockedByPolicy("OTT/streaming app \"$appName\" is restricted by Smaranam's strict protection policy.")
