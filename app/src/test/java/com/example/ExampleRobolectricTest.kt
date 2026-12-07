@@ -53,7 +53,7 @@ class ExampleRobolectricTest {
             strictMode = true,
             fullInternetBrowsingBlock = true,
             allowedPackages = setOf("com.android.chrome", "com.example.notes"),
-            allowedWebPatterns = setOf("wikipedia.org", "youtube.com/@veritasium"),
+            allowedWebPatterns = setOf("vedabase.io", "youtube.com/@veritasium"),
             customBlockedDomains = setOf("distracting.example"),
             blockedWebCategories = setOf(WebsiteCategory.SOCIAL, WebsiteCategory.ADULT)
         )
@@ -76,7 +76,7 @@ class ExampleRobolectricTest {
         assertTrue(snap.strictMode)
         assertTrue(snap.fullInternetBrowsingBlock)
         assertTrue("com.example.notes" in snap.allowedPackages)
-        assertTrue("wikipedia.org" in snap.allowedWebPatterns)
+        assertTrue("vedabase.io" in snap.allowedWebPatterns)
         assertTrue("distracting.example" in snap.customBlockedDomains)
         assertEquals(setOf(WebsiteCategory.SOCIAL, WebsiteCategory.ADULT), snap.blockedWebCategories)
         assertEquals(expiry, snap.settingsUnlockedUntilElapsedMs)
@@ -123,10 +123,10 @@ class ExampleRobolectricTest {
             assertEquals(listOf("com.example.anki"), allowedApps)
 
             // 2. Website Allowlist (URL Exceptions) + Custom Blocked Websites
-            dao.upsertAllowedWebsite(AllowedWebsiteEntity(pattern = "wikipedia.org", isPathRule = false))
+            dao.upsertAllowedWebsite(AllowedWebsiteEntity(pattern = "vedabase.io", isPathRule = false))
             dao.upsertAllowedWebsite(AllowedWebsiteEntity(pattern = "youtube.com/@3blue1brown", isPathRule = true))
             val allowPatterns = dao.getAllowedWebsitePatterns().toSet()
-            assertEquals(setOf("wikipedia.org", "youtube.com/@3blue1brown"), allowPatterns)
+            assertEquals(setOf("vedabase.io", "youtube.com/@3blue1brown"), allowPatterns)
 
             dao.upsertCustomBlockedWebsite(CustomBlockedWebsiteEntity(domain = "distracting-site.com"))
             assertEquals(listOf("distracting-site.com"), dao.getCustomBlockedDomains())
