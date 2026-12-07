@@ -1859,15 +1859,18 @@ class FreedomAccessibilityService : AccessibilityService() {
                         approvedVideoId = lastApprovedYouTubeVideoId,
                         observedVideoId = ytSnapshot.activeVideoId
                     )
-                    val sameApprovedSession = isRecentApprovedYouTubeWatch(pkg) && (
-                        (hasMatchingSessionKey &&
-                            (ytSnapshot.activeVideoId.isNullOrBlank() || exactApprovedVideoMatches)) ||
-                            (resolution?.sessionKey.isNullOrBlank() &&
-                                (ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.MINI_PLAYER ||
-                                    ytSnapshot.screenMode == YouTubeStudyEngine.ScreenMode.LIVE_PLAYER) &&
-                                withinShortHeaderlessGrace &&
-                                exactApprovedVideoMatches)
-                        )
+                    val sameApprovedSession = isRecentApprovedYouTubeWatch(pkg) && when (ytSnapshot.screenMode) {
+                        // A mini-player must prove it is the exact video previously approved.
+                        // Package identity or a recent approval timestamp is never enough.
+                        YouTubeStudyEngine.ScreenMode.MINI_PLAYER -> exactApprovedVideoMatches
+                        YouTubeStudyEngine.ScreenMode.LIVE_PLAYER ->
+                            (hasMatchingSessionKey &&
+                                (ytSnapshot.activeVideoId.isNullOrBlank() || exactApprovedVideoMatches)) ||
+                                (resolution?.sessionKey.isNullOrBlank() &&
+                                    withinShortHeaderlessGrace && exactApprovedVideoMatches)
+                        else -> hasMatchingSessionKey &&
+                            (ytSnapshot.activeVideoId.isNullOrBlank() || exactApprovedVideoMatches)
+                    }
 
                     // Track how long WATCH_PLAYER has stayed UNKNOWN without attribution so newly
                     // opened screens get a brief 1.6s Litho hydration grace, after which persistent
