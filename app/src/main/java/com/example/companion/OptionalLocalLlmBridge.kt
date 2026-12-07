@@ -4,23 +4,38 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.Immutable
-import kotlinx.coroutines.Dispatchers
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import java.io.File
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
+import kotlinx.coroutines.withTimeout
 
 /**
- * Manages the OPTIONAL user-imported on-device `.litertlm` / `.task` local model file.
+ * Manages an OPTIONAL user-imported on-device .litertlm model.
  *
- * Resource & APK Guarantees:
- *  - ZERO large model bundled inside the APK (keeps APK tiny and fast to install).
- *  - Uses zero-permission Android Storage Access Framework (`OpenDocument`) to import a
- *    user-provided `.litertlm` / `.task` file into app-private storage (`filesDir/local_models/`).
- *  - Enforces strict 90-second idle auto-unload and immediate memory release on `onTrimMemory`.
- *  - Never pretends a model is loaded when no model file is installed — transparently routes to
- *    [LocalConversationalEngine] (Built-in Local Core, <35 MB RAM, <50ms latency).
+ * Resource & APK guarantees:
+ *  - No model weights are bundled in the APK; the user imports a model through Android SAF.
+ *  - Model inference is available only on devices with at least 6 GB physical RAM and sufficient
+ *    currently available memory. Low-memory devices continue using the built-in Local AI Core.
+ *  - Engine initialization, generation, and close operations share one dedicated single thread.
+ *  - The model is loaded only when an ordinary text response needs it and is released after 90 s idle.
+ *  - No screenshots, accessibility trees, app names, browsing history, or cloud calls are sent here.
  */
 class OptionalLocalLlmBridge(
     private val context: Context
@@ -37,16 +52,29 @@ class OptionalLocalLlmBridge(
     private val _status = MutableStateFlow(LocalModelStatus())
     val status: StateFlow<LocalModelStatus> = _status.asStateFlow()
 
+    private val modelDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "Smaranam-LiteRT-LM").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val modelScope = CoroutineScope(SupervisorJob() + modelDispatcher)
+
     @Volatile
     private var lastUsedElapsedMs: Long = 0L
 
     @Volatile
+    private var installedModelFile: File? = null
+
+    @Volatile
     private var loadedModelFile: File? = null
+
+    // Accessed only on modelDispatcher.
+    private var engine: Engine? = null
+    private var conversation: Conversation? = null
+    private var idleUnloadJob: Job? = null
 
     fun refreshFromStoredPath(storedPath: String): LocalModelStatus {
         val cleanPath = storedPath.trim()
         if (cleanPath.isEmpty()) {
-            loadedModelFile = null
+            installedModelFile = null
             return updateStatus(
                 LocalModelStatus(
                     isModelInstalled = false,
@@ -54,92 +82,257 @@ class OptionalLocalLlmBridge(
                 )
             )
         }
+
         val file = File(cleanPath)
-        if (!file.exists() || !file.isFile || file.length() <= 0L) {
-            loadedModelFile = null
+        if (
+            !file.exists() ||
+            !file.isFile ||
+            file.length() <= 0L ||
+            !file.name.endsWith(".litertlm", ignoreCase = true)
+        ) {
+            installedModelFile = null
             return updateStatus(
                 LocalModelStatus(
                     isModelInstalled = false,
-                    statusSummary = "Stored local model file not found — using Built-in Local AI Core"
+                    statusSummary = "Stored .litertlm model not found or invalid — using Built-in Local AI Core"
                 )
             )
         }
+
+        installedModelFile = file
+        return statusForInstalledFile(file)
+    }
+
+    /**
+     * Copies a user-selected .litertlm file through SAF into app-private storage.
+     * The previous imported model is kept until the new file has been copied and validated.
+     */
+    suspend fun importModelFromUri(
+        uri: Uri,
+        displayNameHint: String = "local_companion.litertlm"
+    ): Result<String> = withContext(modelDispatcher) {
+        runCatching {
+            val safeName = displayNameHint
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .take(96)
+                .ifBlank { "local_companion.litertlm" }
+            if (!safeName.endsWith(".litertlm", ignoreCase = true)) {
+                throw IllegalArgumentException("Please select a compatible .litertlm model file.")
+            }
+
+            val dir = File(context.filesDir, "local_models").apply { mkdirs() }
+            val temp = File(dir, "$safeName.importing")
+            runCatching { temp.delete() }
+
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Could not read selected model file.")
+            input.use { src ->
+                temp.outputStream().use { dst ->
+                    src.copyTo(dst, bufferSize = 64 * 1024)
+                }
+            }
+            if (temp.length() < MIN_MODEL_FILE_BYTES) {
+                temp.delete()
+                throw IllegalArgumentException("Selected .litertlm file appears empty or incomplete.")
+            }
+
+            closeModelResources()
+            val target = File(dir, safeName)
+            if (target.exists() && !target.delete()) {
+                temp.delete()
+                throw IllegalStateException("Could not replace the previous local model.")
+            }
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+
+            dir.listFiles()?.filter { it != target }?.forEach { stale ->
+                runCatching { stale.delete() }
+            }
+            installedModelFile = target
+            statusForInstalledFile(target)
+            target.absolutePath
+        }
+    }
+
+    /**
+     * Generates a local phrasing refinement if a compatible model is installed and the device
+     * has adequate physical and currently available RAM. Returns null for the built-in fallback.
+     */
+    suspend fun generateIfAvailable(prompt: String): String? {
+        val cleanPrompt = prompt.trim().take(MAX_PROMPT_CHARS)
+        if (cleanPrompt.isBlank()) return null
+
+        val modelFile = installedModelFile ?: return null
+        if (!isDeviceEligible()) {
+            updateStatus(
+                statusForInstalledFile(
+                    modelFile,
+                    suffix = "Not loaded: optional local LLM requires 6 GB+ RAM and adequate free memory."
+                )
+            )
+            return null
+        }
+
+        return withContext(modelDispatcher) {
+            try {
+                val activeConversation = ensureLoaded(modelFile)
+                idleUnloadJob?.cancel()
+                lastUsedElapsedMs = SystemClock.elapsedRealtime()
+
+                val generated = withTimeout(GENERATION_TIMEOUT_MS) {
+                    buildString {
+                        activeConversation.sendMessageAsync(cleanPrompt).collect { message ->
+                            append(message.text)
+                        }
+                    }
+                }.trim().take(MAX_RESPONSE_CHARS)
+
+                lastUsedElapsedMs = SystemClock.elapsedRealtime()
+                scheduleIdleUnload()
+                generated.ifBlank { null }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                closeModelResources()
+                updateStatus(
+                    statusForInstalledFile(
+                        modelFile,
+                        suffix = "Local model unavailable (${error.javaClass.simpleName}); Built-in Local AI Core will respond."
+                    )
+                )
+                null
+            }
+        }
+    }
+
+    suspend fun removeInstalledModel(): Boolean = withContext(modelDispatcher) {
+        idleUnloadJob?.cancel()
+        closeModelResources()
+        val dir = File(context.filesDir, "local_models")
+        val deleted = dir.listFiles()?.all { it.delete() } ?: true
+        installedModelFile = null
+        updateStatus(
+            LocalModelStatus(
+                isModelInstalled = false,
+                statusSummary = "Built-in Local AI Core active (optional model removed)"
+            )
+        )
+        deleted
+    }
+
+    /** Called on memory-trim events; severe pressure releases the model immediately. */
+    fun unloadIfIdle(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        if (
+            loadedModelFile != null &&
+            nowElapsedMs - lastUsedElapsedMs >= IDLE_UNLOAD_MS
+        ) {
+            unloadModel("Auto-unloaded after 90s idle")
+        }
+    }
+
+    fun unloadModel(reason: String = "Released by user") {
+        idleUnloadJob?.cancel()
+        modelScope.launch {
+            closeModelResources()
+            installedModelFile?.let { file ->
+                updateStatus(statusForInstalledFile(file, suffix = "Standby ($reason)"))
+            } ?: updateStatus(
+                LocalModelStatus(statusSummary = "Built-in Local AI Core active")
+            )
+        }
+    }
+
+    private suspend fun ensureLoaded(file: File): Conversation {
+        val existing = conversation
+        if (existing != null && loadedModelFile?.absolutePath == file.absolutePath) {
+            return existing
+        }
+
+        closeModelResources()
+        val candidate = Engine(
+            EngineConfig(
+                modelPath = file.absolutePath,
+                backend = Backend.CPU()
+            )
+        )
+
+        // Blocking initialization runs only on modelDispatcher, never on the UI thread.
+        candidate.initialize()
+        engine = candidate
+
+        return try {
+            val createdConversation = candidate.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of(LOCAL_MODEL_SYSTEM_INSTRUCTION)
+                )
+            )
+            conversation = createdConversation
+            loadedModelFile = file
+            lastUsedElapsedMs = SystemClock.elapsedRealtime()
+            updateStatus(statusForInstalledFile(file, loaded = true))
+            createdConversation
+        } catch (error: Exception) {
+            runCatching { candidate.close() }
+            engine = null
+            throw error
+        }
+    }
+
+    private fun scheduleIdleUnload() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = modelScope.launch {
+            delay(IDLE_UNLOAD_MS)
+            if (SystemClock.elapsedRealtime() - lastUsedElapsedMs >= IDLE_UNLOAD_MS) {
+                closeModelResources()
+                installedModelFile?.let { file ->
+                    updateStatus(statusForInstalledFile(file, suffix = "Auto-unloaded after 90s idle"))
+                }
+            }
+        }
+    }
+
+    /** Must be called only on modelDispatcher. */
+    private fun closeModelResources() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        runCatching { conversation?.close() }
+        conversation = null
+        runCatching { engine?.close() }
+        engine = null
+        loadedModelFile = null
+        lastUsedElapsedMs = 0L
+    }
+
+    private fun isDeviceEligible(): Boolean {
+        val snapshot = runCatching { DeviceResourceProfiler.captureSnapshot(context) }.getOrNull()
+            ?: return false
+        return snapshot.totalRamMb >= MIN_TOTAL_RAM_MB &&
+            snapshot.availableRamMb >= MIN_AVAILABLE_RAM_MB &&
+            !snapshot.isLowRamDevice
+    }
+
+    private fun statusForInstalledFile(
+        file: File,
+        loaded: Boolean = loadedModelFile?.absolutePath == file.absolutePath,
+        suffix: String? = null
+    ): LocalModelStatus {
         val sizeMb = (file.length() / (1024L * 1024L)).coerceAtLeast(1L)
+        val base = if (loaded) {
+            "Local .litertlm model loaded on demand (${file.name} · ${sizeMb} MB)"
+        } else {
+            "Local .litertlm model installed (${file.name} · ${sizeMb} MB · loads only during text generation)"
+        }
         return updateStatus(
             LocalModelStatus(
                 isModelInstalled = true,
                 modelFileName = file.name,
                 modelSizeMb = sizeMb,
-                isLoadedInRam = loadedModelFile?.absolutePath == file.absolutePath,
-                statusSummary = "Local model installed (${file.name} · ${sizeMb} MB · auto-unloads after 90s idle)"
+                isLoadedInRam = loaded,
+                statusSummary = listOfNotNull(base, suffix).joinToString(" · ")
             )
         )
-    }
-
-    /**
-     * Copies a user-selected `.litertlm` or `.task` file via SAF Uri into app-private storage.
-     */
-    suspend fun importModelFromUri(uri: Uri, displayNameHint: String = "local_companion.litertlm"): Result<String> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val safeName = displayNameHint
-                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    .take(64)
-                    .ifBlank { "local_companion.litertlm" }
-                if (!safeName.endsWith(".litertlm", ignoreCase = true) &&
-                    !safeName.endsWith(".task", ignoreCase = true) &&
-                    !safeName.endsWith(".bin", ignoreCase = true)
-                ) {
-                    throw IllegalArgumentException("Please select a .litertlm, .task, or .bin on-device model file.")
-                }
-
-                val dir = File(context.filesDir, "local_models").apply { mkdirs() }
-                // Clean any older imported models so internal storage never balloons
-                dir.listFiles()?.forEach { old -> runCatching { old.delete() } }
-
-                val target = File(dir, safeName)
-                val input = context.contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("Could not read selected model file.")
-                input.use { src ->
-                    target.outputStream().use { dst ->
-                        src.copyTo(dst, bufferSize = 64 * 1024)
-                    }
-                }
-                if (target.length() < 1024L) {
-                    target.delete()
-                    throw IllegalArgumentException("Selected model file appears empty or incomplete.")
-                }
-                refreshFromStoredPath(target.absolutePath)
-                target.absolutePath
-            }
-        }
-
-    fun removeInstalledModel(): Boolean {
-        unloadModel("Removed by user")
-        val dir = File(context.filesDir, "local_models")
-        val deleted = dir.listFiles()?.all { it.delete() } ?: true
-        refreshFromStoredPath("")
-        return deleted
-    }
-
-    fun unloadIfIdle(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
-        val loaded = loadedModelFile ?: return
-        if (nowElapsedMs - lastUsedElapsedMs >= IDLE_UNLOAD_MS) {
-            unloadModel("Auto-unloaded ${loaded.name} after 90s idle to keep RAM free")
-        }
-    }
-
-    fun unloadModel(reason: String = "Released on demand") {
-        loadedModelFile = null
-        val cur = _status.value
-        if (cur.isModelInstalled) {
-            updateStatus(
-                cur.copy(
-                    isLoadedInRam = false,
-                    statusSummary = "${cur.modelFileName} (${cur.modelSizeMb} MB) · standby ($reason)"
-                )
-            )
-        }
     }
 
     private fun updateStatus(next: LocalModelStatus): LocalModelStatus {
@@ -148,6 +341,21 @@ class OptionalLocalLlmBridge(
     }
 
     companion object {
+        private const val MIN_MODEL_FILE_BYTES = 1_024L
+        private const val MIN_TOTAL_RAM_MB = 6_144
+        private const val MIN_AVAILABLE_RAM_MB = 1_536
         private const val IDLE_UNLOAD_MS = 90_000L
+        private const val GENERATION_TIMEOUT_MS = 60_000L
+        private const val MAX_PROMPT_CHARS = 4_000
+        private const val MAX_RESPONSE_CHARS = 2_000
+
+        private const val LOCAL_MODEL_SYSTEM_INSTRUCTION = """
+            You are only the local phrasing layer for Krishna-Smaranam.
+            The built-in local engine has already applied protection rules and selected the response.
+            Rephrase only the supplied trusted local response in clear, natural language.
+            Do not add facts, new advice, new scripture references, verse numbers, or quotations.
+            Preserve any supplied scripture citation and quoted translation exactly.
+            Do not suggest Android actions or claim that any action has been executed.
+        """
     }
 }
