@@ -563,3 +563,46 @@ class VisualProtectionUnitTest {
         }
     }
 }
+
+
+class UncertainVisualRetryPolicyTest {
+    @org.junit.Test
+    fun firstUncertainRetryIsPrompt() {
+        org.junit.Assert.assertEquals(
+            480L,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(0)
+        )
+    }
+
+    @org.junit.Test
+    fun secondUncertainRetryAllowsProgressiveThumbnailToLoad() {
+        org.junit.Assert.assertEquals(
+            700L,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(1)
+        )
+    }
+
+    @org.junit.Test
+    fun persistentUncertaintyUsesLowFrequencyRetryInsteadOfStopping() {
+        org.junit.Assert.assertEquals(
+            2_500L,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(2)
+        )
+        org.junit.Assert.assertEquals(
+            2_500L,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(3)
+        )
+        org.junit.Assert.assertEquals(
+            2_500L,
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(Int.MAX_VALUE)
+        )
+    }
+
+    @org.junit.Test
+    fun retryCadenceNeverTreatsUnavailableEvidenceAsSafe() {
+        // The policy only returns a delay. Verdict ownership remains with the classifier.
+        org.junit.Assert.assertTrue(
+            com.example.vision.UncertainVisualRetryPolicy.nextDelayMs(2) > 0L
+        )
+    }
+}

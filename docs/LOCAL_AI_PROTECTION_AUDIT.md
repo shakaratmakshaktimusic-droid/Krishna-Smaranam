@@ -91,3 +91,16 @@ The app must not rewrite its own blocking policy from unreviewed observations. L
 - A model cannot remove Android platform limits, inaccessible content, missed events, or OEM-specific behavior by itself.
 - A single “AI” label does not guarantee fewer bugs. Reliability comes from a defined contract, complete evidence handling, regression tests, observability, and safe rollback.
 - Do not ship a blocking behavior change based only on hosted JVM CI.
+
+
+## First targeted reliability remediation (branch work)
+
+The first production-path fix addresses the confirmed image-preview uncertainty gap in `FreedomAccessibilityService`:
+
+- Both `SkippedStatic` and unavailable/blank visual results now continue reinspection after the two prompt retries when the surface is an image preview.
+- The cadence is 480 ms, then 700 ms, then a steady 2.5 seconds while the same preview remains active.
+- The steady cadence avoids the previous “two retries, then abandon” behavior without creating a screenshot busy loop.
+- The policy does not change `UNCERTAIN` into `SAFE`, does not cache an uncertain result as safe, and does not claim to bypass Android secure-surface restrictions.
+- Added JVM tests for first, second, steady and saturated retry cadence.
+
+This is a targeted mitigation, not a claim that all blocking glitches are fixed. Android instrumentation and device testing are still required to validate event timing, capture availability, battery impact and OEM behavior.
