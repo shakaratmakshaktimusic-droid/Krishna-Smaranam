@@ -106,7 +106,7 @@ object SafeHttpsFetcher {
     fun fetchBytesBounded(
         urlStr: String,
         maxBytes: Int = 64 * 1024,
-        blockWikipedia: Boolean = false,
+        blockWikipedia: Boolean = true,
         allowedHostSuffixes: Set<String>? = null
     ): ByteArray? {
         val trimmed = urlStr.trim()
