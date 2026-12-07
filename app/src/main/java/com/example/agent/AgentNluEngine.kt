@@ -247,7 +247,7 @@ class AgentNluEngine {
                 return AgentIntent.BlockedByPolicy("OTT/streaming app \"$appName\" is restricted by Smaranam's strict protection policy.")
             }
             val matched = findInstalledApp(appName, installedApps)
-            if (matched != null && ProhibitedOttAndPiracyPolicy.evaluateNativePackage(matched.packageName, matched.label).isBlocked) {
+            if (matched != null && ProhibitedOttAndPiracyPolicy.evaluateNativePackage(matched.packageName, matched.label).shouldBlock) {
                 return AgentIntent.BlockedByPolicy("${matched.label} is blocked under Smaranam's OTT protection policy.")
             }
             return AgentIntent.LaunchApp(
