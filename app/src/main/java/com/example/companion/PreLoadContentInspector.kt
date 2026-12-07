@@ -123,6 +123,16 @@ class PreLoadContentInspector(
     ): SearchTabGateVerdict = withContext(Dispatchers.IO) {
         val cleanQuery = rawQuery.trim().replace(MULTI_SPACE_REGEX, " ").take(180)
         val nowMs = SystemClock.elapsedRealtime()
+        if (FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(cleanQuery)) {
+            return@withContext SearchTabGateVerdict(
+                query = "[Sensitive query omitted]",
+                overallVerdict = AiVerdict.UNSAFE,
+                blockImageAndVideoTabs = true,
+                blockEntireSearch = true,
+                reason = "Sensitive credentials or identity details are never sent to external search apps or providers.",
+                cachedAtElapsedMs = nowMs
+            )
+        }
         if (cleanQuery.length < 2) {
             return@withContext SearchTabGateVerdict(
                 query = cleanQuery,
