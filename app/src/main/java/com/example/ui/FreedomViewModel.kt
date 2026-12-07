@@ -1420,7 +1420,22 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
 
     fun importLocalModelUri(uri: Uri, displayName: String) {
         viewModelScope.launch {
-            val res = container.optionalLocalLlmBridge.importModelFromUri(uri, displayName)
+            val providerDisplayName = runCatching {
+                getApplication<Application>().contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: displayName
+            val res = container.optionalLocalLlmBridge.importModelFromUri(uri, providerDisplayName)
             _resourceSnapshot.value = com.example.companion.DeviceResourceProfiler.captureSnapshot(
                 context = getApplication(),
                 overrideProfile = _deviceProfileOverride.value
