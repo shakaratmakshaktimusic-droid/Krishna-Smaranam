@@ -2766,7 +2766,8 @@ class FreedomAccessibilityService : AccessibilityService() {
         rawUrl: String? = null,
         videoPlayerBounds: Rect? = null,
         isPortraitWatchLayout: Boolean = false,
-        activeMediaTitle: String? = null
+        activeMediaTitle: String? = null,
+        isPictureInPictureWindow: Boolean = false
     ) {
         if (!contentConfig.visualProtectionEnabled) return
         val container = (applicationContext as? FreedomApplication)?.container ?: return
@@ -2942,7 +2943,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                             semanticEvaluation = semanticEvaluation,
                             videoPlayerBounds = scaledVideoBounds,
                             isPortraitWatchLayout = isPortraitWatchLayout,
-                            activeMediaTitle = activeMediaTitle
+                            activeMediaTitle = activeMediaTitle,
+                            isPictureInPictureWindow = isPictureInPictureWindow
                         )
                     } else {
                         scheduleScreenshotFailureRetry(pkg, captureEpoch, showVeil, isImageSearchOrPreview)
@@ -3071,7 +3073,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                                         semanticEvaluation = semanticEvaluation,
                                         videoPlayerBounds = scaledVideoBounds,
                                         isPortraitWatchLayout = isPortraitWatchLayout,
-                                        activeMediaTitle = activeMediaTitle
+                                        activeMediaTitle = activeMediaTitle,
+                                        isPictureInPictureWindow = isPictureInPictureWindow
                                     )
                                 } finally {
                                     try {
@@ -3157,7 +3160,8 @@ class FreedomAccessibilityService : AccessibilityService() {
         semanticEvaluation: SemanticEvaluationResult? = null,
         videoPlayerBounds: VisualRegionAnalyzer.PixelRect? = null,
         isPortraitWatchLayout: Boolean = false,
-        activeMediaTitle: String? = null
+        activeMediaTitle: String? = null,
+        isPictureInPictureWindow: Boolean = false
     ) {
         val container = (applicationContext as? FreedomApplication)?.container ?: run {
             if (veilShown && !tabRevalidationState.isEpochStale(captureEpoch)) {
@@ -3330,7 +3334,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                         sessionId = sessionId,
                         screenWidth = screenWidth,
                         screenHeight = screenHeight,
-                        isNativeThirdPartyApp = isNativeThirdPartyApp
+                        isNativeThirdPartyApp = isNativeThirdPartyApp,
+                        isPictureInPictureWindow = isPictureInPictureWindow
                     )
                     overlayManager.dismissTransientInspectionVeil()
                 }
@@ -3435,8 +3440,13 @@ class FreedomAccessibilityService : AccessibilityService() {
         sessionId: Long,
         screenWidth: Int,
         screenHeight: Int,
-        isNativeThirdPartyApp: Boolean
+        isNativeThirdPartyApp: Boolean,
+        isPictureInPictureWindow: Boolean = false
     ) {
+        if (isYouTubeClient && isPictureInPictureWindow) {
+            closeCurrentYouTubePipWindow(pkg, sessionId, screenWidth, screenHeight)
+            return
+        }
         if (isYouTubeClient) {
             val cutAction = when (ytScreenMode) {
                 YouTubeStudyEngine.ScreenMode.WATCH_PLAYER,
@@ -3472,6 +3482,45 @@ class FreedomAccessibilityService : AccessibilityService() {
             sessionId = sessionId,
             isNativeThirdPartyApp = isNativeThirdPartyApp
         )
+    }
+
+    private fun closeCurrentYouTubePipWindow(
+        pkg: String,
+        sessionId: Long,
+        screenWidth: Int,
+        screenHeight: Int
+    ) {
+        val allWindows = runCatching { windows }.getOrNull().orEmpty()
+        val targetWindow = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            allWindows.firstOrNull { window ->
+                if (!window.isInPictureInPictureMode) return@firstOrNull false
+                val root = runCatching { window.root }.getOrNull()
+                root?.packageName?.toString() == pkg
+            }
+        } else {
+            null
+        }
+        val targetRoot = targetWindow?.let { runCatching { it.root }.getOrNull() }
+        if (targetWindow != null && targetRoot != null) {
+            val bounds = Rect()
+            targetWindow.getBoundsInScreen(bounds)
+            closeYouTubePipWindow(
+                pkg = pkg,
+                targetRoot = targetRoot,
+                targetBounds = bounds,
+                allWindows = allWindows,
+                screenWidth = screenWidth,
+                screenHeight = screenHeight,
+                sessionId = sessionId
+            )
+        } else {
+            // If the OEM hides the PiP window from Accessibility enumeration, fail closed:
+            // stop audio and evict the client rather than leaving an unsafe floating player alive.
+            stopBackgroundYouTubePlayback(pkg, sessionId, notify = false)
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            scheduleBackgroundProcessKill(pkg)
+            scheduleThrottledRecheck(420L)
+        }
     }
 
     private fun requestTransientAudioPauseForVisualBlock() {
