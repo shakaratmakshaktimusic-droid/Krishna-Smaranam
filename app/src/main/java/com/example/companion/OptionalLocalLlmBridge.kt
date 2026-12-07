@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -195,7 +196,18 @@ class OptionalLocalLlmBridge(
                 lastUsedElapsedMs = SystemClock.elapsedRealtime()
                 scheduleIdleUnload()
                 generated.ifBlank { null }
+            } catch (timeout: TimeoutCancellationException) {
+                closeModelResources()
+                updateStatus(
+                    statusForInstalledFile(
+                        modelFile,
+                        suffix = "Generation timed out; Built-in Local AI Core will respond."
+                    )
+                )
+                null
             } catch (cancelled: CancellationException) {
+                lastUsedElapsedMs = SystemClock.elapsedRealtime()
+                scheduleIdleUnload()
                 throw cancelled
             } catch (error: Exception) {
                 closeModelResources()
