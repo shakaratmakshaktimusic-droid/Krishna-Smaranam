@@ -295,7 +295,7 @@ class UnifiedCompanionIntelligenceTest {
     }
 
     @Test
-    fun researchAgent_parsesMockedWikipediaDuckDuckGoAndYouTubeTimestampsSafely() = runBlocking {
+    fun researchAgent_rejectsWikipediaAndParsesDuckDuckGoAndYouTubeTimestampsSafely() = runBlocking {
         val sampleYouTubeHtml = """
             <html><head><title>Srimad Bhagavatam Class 1.2.6 - YouTube</title></head>
             <body>
@@ -311,14 +311,17 @@ class UnifiedCompanionIntelligenceTest {
             </transcript>
         """.trimIndent()
 
+        val wikipediaRequests = AtomicInteger(0)
         val fakeHttp: (String, Int) -> String? = { url, _ ->
             when {
                 url.contains("youtube.com/watch") -> sampleYouTubeHtml
                 url.contains("captions.example") -> sampleCaptionsXml
                 url.contains("action=opensearch") ->
                     """["Bhagavad Gita",["Bhagavad Gita"]]"""
-                url.contains("wikipedia.org/api/rest_v1/page/summary") ->
-                    """{"title":"Bhagavad Gita","extract":"The Bhagavad Gita is a 700-verse Hindu scripture that is part of the Mahabharata.","content_urls":{"desktop":{"page":"https://en.wikipedia.org/wiki/Bhagavad_Gita"}}}"""
+                url.contains("wikipedia.org", ignoreCase = true) -> {
+                    wikipediaRequests.incrementAndGet()
+                    """{"title":"Bhagavad Gita","extract":"Wikipedia content must never be fetched or cited."}"""
+                }
                 url.contains("api.duckduckgo.com") ->
                     """{"Heading":"Bhagavad Gita","AbstractText":"Dialogue between Arjuna and Krishna on dharma and devotion.","AbstractURL":"https://vedabase.io/en/library/bg/","AbstractSource":"DuckDuckGo"}"""
                 else -> null
@@ -339,8 +342,15 @@ class UnifiedCompanionIntelligenceTest {
 
         val webReport = agent.research("Bhagavad Gita dharma", onlineResearchAllowed = true)
         assertFalse(webReport.isBlockedBySafetyPolicy)
-        assertTrue(webReport.webAndVideoCitations.size >= 2)
-        assertTrue(webReport.sourceComparisonNote.contains("Cross-checked"))
+        assertEquals(1, webReport.webAndVideoCitations.size)
+        assertFalse(webReport.sourceComparisonNote.contains("Cross-checked"))
+        assertTrue(webReport.webAndVideoCitations.none {
+            it.url.contains("wikipedia.org", ignoreCase = true) ||
+                it.url.contains("wikimedia.org", ignoreCase = true) ||
+                it.sourceName.contains("wikipedia", ignoreCase = true) ||
+                it.sourceName.contains("wikimedia", ignoreCase = true)
+        })
+        assertEquals(0, wikipediaRequests.get())
     }
 
     // -------------------------------------------------------------------------
