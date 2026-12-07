@@ -11,6 +11,7 @@ import com.example.data.local.CustomBlockedWebsiteEntity
 import com.example.data.local.DailyBehavioralSummaryEntity
 import com.example.data.local.FilterFeedStatusEntity
 import com.example.data.local.FocusSessionEntity
+import com.example.data.local.HourlyBehaviorProfileEntity
 import com.example.data.local.FreedomDao
 import com.example.data.local.SafeSearchProviderRuleEntity
 import com.example.data.local.ScheduleEntity
@@ -500,6 +501,28 @@ class UnifiedCompanionIntelligenceTest {
         override suspend fun clearAllCompanionMemories() {
             memories.clear()
             memoriesState.value = emptyList()
+        }
+
+        private val hourlyProfiles = LinkedHashMap<String, HourlyBehaviorProfileEntity>()
+        private val hourlyProfilesState = MutableStateFlow<List<HourlyBehaviorProfileEntity>>(emptyList())
+
+        override fun observeHourlyBehaviorProfiles(): Flow<List<HourlyBehaviorProfileEntity>> =
+            hourlyProfilesState
+
+        override suspend fun getAllHourlyBehaviorProfiles(): List<HourlyBehaviorProfileEntity> =
+            hourlyProfiles.values.sortedWith(compareBy<HourlyBehaviorProfileEntity> { it.isWeekend }.thenBy { it.hourOfDay })
+
+        override suspend fun getHourlyBehaviorProfile(slotKey: String): HourlyBehaviorProfileEntity? =
+            hourlyProfiles[slotKey]
+
+        override suspend fun upsertHourlyBehaviorProfile(profile: HourlyBehaviorProfileEntity) {
+            hourlyProfiles[profile.hourSlotKey] = profile
+            hourlyProfilesState.value = getAllHourlyBehaviorProfiles()
+        }
+
+        override suspend fun clearHourlyBehaviorProfiles() {
+            hourlyProfiles.clear()
+            hourlyProfilesState.value = emptyList()
         }
 
         override suspend fun pruneOldestUnpinnedMemories(excessCount: Int) {
