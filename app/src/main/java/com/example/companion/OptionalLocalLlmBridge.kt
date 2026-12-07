@@ -201,6 +201,15 @@ class OptionalLocalLlmBridge(
                     )
                 )
                 null
+            } catch (linkage: LinkageError) {
+                closeModelResources()
+                updateStatus(
+                    statusForInstalledFile(
+                        modelFile,
+                        suffix = "Optional local model runtime is unavailable for this CPU architecture; Built-in Local AI Core will respond."
+                    )
+                )
+                null
             } catch (timeout: TimeoutCancellationException) {
                 closeModelResources()
                 updateStatus(
