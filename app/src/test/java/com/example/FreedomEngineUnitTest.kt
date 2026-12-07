@@ -337,14 +337,15 @@ class FreedomEngineUnitTest {
         )
         assertNull(inactiveCat)
 
-        // Must skip safe domains like Wikipedia & .edu
-        val safeWiki = UnknownSiteClassifier.classify(
+        // Wikipedia is not a classifier safe-domain bypass; page signals remain enforceable.
+        val wikiGamblingHit = UnknownSiteClassifier.classify(
             host = "en.wikipedia.org",
             fullUrl = "en.wikipedia.org/wiki/Online_gambling",
             visibleTextSnippets = listOf("online casino", "sports betting", "place your bet"),
             activeCategories = setOf(WebsiteCategory.GAMBLING)
         )
-        assertNull(safeWiki)
+        assertNotNull(wikiGamblingHit)
+        assertEquals(WebsiteCategory.GAMBLING, wikiGamblingHit!!.category)
 
         val safeEdu = UnknownSiteClassifier.classify(
             host = "cs.stanford.edu",
