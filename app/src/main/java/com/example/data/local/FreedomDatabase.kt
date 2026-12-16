@@ -19,16 +19,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FocusSessionEntity::class,
         BlockEventEntity::class,
         ApprovedYouTubeChannelEntity::class,
-        YouTubeVideoChannelCacheEntity::class,
-        SafeSearchProviderRuleEntity::class,
-        CompanionMemoryEntity::class,
-        DailyBehavioralSummaryEntity::class,
-        CompanionConversationTurnEntity::class,
-        AgentTaskExecutionEntity::class,
-        CompanionLearnedPreferenceEntity::class,
-        HourlyBehaviorProfileEntity::class
+        YouTubeVideoChannelCacheEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class FreedomDatabase : RoomDatabase() {
@@ -218,6 +211,24 @@ abstract class FreedomDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Remove obsolete companion, agent, behavioural-learning and legacy search-rule tables.
+         * Core blocklists, explicit website rules, schedules, sessions and devotional data remain.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                listOf(
+                    "safesearch_provider_rules",
+                    "companion_memories",
+                    "daily_behavioral_summaries",
+                    "companion_conversation_turns",
+                    "agent_task_executions",
+                    "companion_learned_preferences",
+                    "hourly_behavior_profile"
+                ).forEach { table -> db.execSQL("DROP TABLE IF EXISTS `$table`") }
+            }
+        }
+
         fun getInstance(context: Context): FreedomDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -225,7 +236,7 @@ abstract class FreedomDatabase : RoomDatabase() {
                     FreedomDatabase::class.java,
                     "freedom_blocker.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
