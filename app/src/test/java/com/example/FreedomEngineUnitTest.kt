@@ -607,6 +607,17 @@ class FreedomEngineUnitTest {
     }
 
     @Test
+    fun genericVideoCategoryNeverBlocksYouTubeWithoutExplicitStudyMode() {
+        assertEquals(
+            null,
+            domainIndex.containsDomain("youtube.com", setOf(WebsiteCategory.TV_VIDEO))
+        )
+        assertEquals(
+            null,
+            domainIndex.containsDomain("youtu.be", setOf(WebsiteCategory.TV_VIDEO))
+        )
+    }
+    @Test
     fun decisionEngine_ignoresFocusedOmniboxTypingAndIntersectsOverlappingProfiles() {
         val snap = BlockDecisionEngine.ActiveBlockSnapshot(
             isActive = true,
