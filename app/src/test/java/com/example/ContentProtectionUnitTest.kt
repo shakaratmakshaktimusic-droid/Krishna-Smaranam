@@ -30,7 +30,6 @@ class ContentProtectionUnitTest {
 
     private val studyConfig = ContentProtectionConfig(
         youtubeStudyModeEnabled = true,
-        youtubeMaskFeedCards = true,
         youtubeAllowShortsFromApproved = false,
         youtubeAllowLiveFromApproved = false,
     )
