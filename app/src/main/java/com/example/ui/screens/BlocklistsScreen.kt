@@ -143,7 +143,7 @@ fun BlocklistsScreen(
             draftProfileId = 0L
             draftName = ""
             draftFullBrowsing = false
-            draftCategories = setOf(WebsiteCategory.SOCIAL, WebsiteCategory.ADULT)
+            draftCategories = setOf(WebsiteCategory.SOCIAL)
             draftAllowedApps = emptyMap()
         } else {
             draftProfileId = profile.id
