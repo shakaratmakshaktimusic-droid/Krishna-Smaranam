@@ -6,6 +6,7 @@ A lightweight Android focus-session blocker with devotional visual design, app a
 
 - Keep the devotional artwork, visual identity, colors and polished transitions.
 - Keep focus sessions, saved schedules, app allowlist profiles, website exceptions and reliable session recovery.
+- Force SafeSearch on in the native Google app and supported browser search engines. Do not apply SafeSearch rules to YouTube.
 - Keep YouTube Study Mode, approved channels and subscription retrieval. YouTube remains unrestricted whenever Study Mode is off.
 - Keep blocking deterministic, understandable, privacy-preserving and lightweight.
 - Remove the Companion/chatbot, agentic OS, voice assistant, memory and behavioral-learning systems.
