@@ -203,9 +203,6 @@ class FreedomAccessibilityService : AccessibilityService() {
     private var lastAudioFocusPauseMs: Long = 0L
     private val pendingBgKillJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
-    @Volatile
-    private var lastAudioFocusPauseMs: Long = 0L
-
     private fun scheduleThrottledRecheck(delayMs: Long) {
         mainHandler.removeCallbacks(throttledEnforcementRecheckRunnable)
         mainHandler.postDelayed(throttledEnforcementRecheckRunnable, delayMs.coerceIn(220L, 650L))
@@ -229,8 +226,6 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
         }
     }
-
-    private val lastDbAuditTimesMs = ConcurrentHashMap<String, Long>()
 
     private fun recordThrottledBlockEvent(
         sessionId: Long,
@@ -425,6 +420,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                 mainHandler.removeCallbacks(trailingContentRecheckRunnable)
                 mainHandler.postDelayed(trailingContentRecheckRunnable, 180L)
             }
+        }
         // Per-package throttle with trailing debounce for priority apps so SystemUI or overlay
         // events can NEVER drop a Google App, browser, or YouTube tab-switch event.
         if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
