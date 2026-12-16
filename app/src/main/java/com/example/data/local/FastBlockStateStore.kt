@@ -209,10 +209,6 @@ class FastBlockStateStore(context: Context) {
     private var cachedApprovedChannels: com.example.domain.YouTubeStudyEngine.ApprovedChannelSnapshot? = null
 
     @Volatile
-    private var cachedSafeSearchRules: List<com.example.domain.SafeSearchProviderRule> =
-        com.example.domain.SafeSearchEngine.DEFAULT_PROVIDER_RULES
-
-    @Volatile
     private var cachedGuidedSubscriptionScanUntilMs: Long = Long.MIN_VALUE
 
     fun getGuidedSubscriptionScanUntilMs(): Long {
@@ -240,12 +236,8 @@ class FastBlockStateStore(context: Context) {
                 youtubeAllowLiveFromApproved = prefs.getBoolean(KEY_YT_ALLOW_LIVE_V2, true),
                 youtubeAutoSyncSubscriptionsEnabled = prefs.getBoolean(KEY_YT_AUTO_SYNC_SUBSCRIPTIONS, false),
                 youtubeDataApiKey = prefs.getString(KEY_YT_API_KEY, "") ?: "",
-                safeSearchEnabled = true,
-                blockUnverifiedSearchEnginesInStrictMode = false,
-                inAppAdultFilterEnabled = false,
                 visualProtectionEnabled = false,
                 strictRomanticKissingEnabled = false,
-                blockImageSearchInStrictMode = false,
                 blockUnfilterableAppsInStrictMode = false
             )
             cachedContentProtectionConfig = loaded
@@ -256,12 +248,8 @@ class FastBlockStateStore(context: Context) {
     fun writeContentProtectionConfig(config: com.example.domain.ContentProtectionConfig) = synchronized(stateLock) {
         val enforced = config.copy(
             youtubeMaskFeedCards = false,
-            safeSearchEnabled = true,
-            blockUnverifiedSearchEnginesInStrictMode = false,
-            inAppAdultFilterEnabled = false,
             visualProtectionEnabled = false,
             strictRomanticKissingEnabled = false,
-            blockImageSearchInStrictMode = false,
             blockUnfilterableAppsInStrictMode = false
         )
         prefs.edit()
@@ -345,14 +333,6 @@ class FastBlockStateStore(context: Context) {
         val pairs = updatedMap.entries.take(300).map { "${it.key}|${it.value}" }.toSet()
         prefs.edit().putStringSet(KEY_YT_VIDEO_CACHE_PAIRS, pairs).apply()
         cachedApprovedChannels = current.copy(videoToChannelIdCache = updatedMap)
-    }
-
-    fun getSafeSearchRules(): List<com.example.domain.SafeSearchProviderRule> = cachedSafeSearchRules
-
-    fun updateSafeSearchRulesInMemory(rules: List<com.example.domain.SafeSearchProviderRule>) {
-        if (rules.isNotEmpty()) {
-            cachedSafeSearchRules = rules
-        }
     }
 
     // -------------------------------------------------------------------------
@@ -721,13 +701,8 @@ class FastBlockStateStore(context: Context) {
         private const val KEY_YT_AUTO_SYNC_SUBSCRIPTIONS = "cp_yt_auto_sync_subscriptions"
         private const val KEY_YT_GUIDED_SCAN_UNTIL_MS = "cp_yt_guided_scan_until_ms"
         private const val KEY_YT_API_KEY = "cp_yt_api_key"
-        private const val KEY_SAFE_SEARCH_ENABLED = "cp_safe_search_enabled"
-        private const val KEY_BLOCK_UNVERIFIED_SEARCH = "cp_block_unverified_search"
-        private const val KEY_IN_APP_ADULT_FILTER = "cp_in_app_adult_filter"
         private const val KEY_VISUAL_PROTECTION_ENABLED = "cp_visual_protection_enabled"
         private const val KEY_STRICT_ROMANTIC_KISSING = "cp_strict_romantic_kissing"
-        private const val KEY_BLOCK_IMAGE_SEARCH_STRICT = "cp_block_image_search_strict"
-        private const val KEY_BLOCK_UNFILTERABLE_APPS_STRICT = "cp_block_unfilterable_apps_strict"
         private const val KEY_APPROVED_YT_IDS = "cp_approved_yt_ids"
         private const val KEY_APPROVED_YT_HANDLES = "cp_approved_yt_handles"
         private const val KEY_APPROVED_YT_TITLES = "cp_approved_yt_titles"
