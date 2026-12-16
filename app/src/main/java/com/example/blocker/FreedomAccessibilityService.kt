@@ -1685,7 +1685,9 @@ class FreedomAccessibilityService : AccessibilityService() {
             //    (Official YouTube, Morphe YT, ReVanced/RVX, NewPipe, LibreTube)
             // -----------------------------------------------------------------
             val ytClient = YouTubeClientRegistry.identifyClient(pkg, appLabel)
-            if (ytClient != null) {
+            // Outside explicitly enabled YouTube Study Mode, never inspect or enforce YouTube playback.
+            // This keeps ordinary YouTube, Shorts, Live, PiP and background playback untouched.
+            if (ytClient != null && contentConfig.youtubeStudyModeEnabled) {
                 // A0. Android System PiP & Third-Party Popup Floating Player Mode (NewPipe/LibreTube):
                 //  - Allowed ONLY for verified approved/subscribed channels; unapproved, unknown, or
                 //    uncertain PiP/Popup players (or Live when disabled) are closed & paused immediately.
