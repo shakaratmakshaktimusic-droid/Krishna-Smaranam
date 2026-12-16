@@ -234,8 +234,13 @@ class ExampleRobolectricTest {
         )
         assertFalse(enabledNotConnected.isCoreBlockingReady)
 
-        val enabledAndConnected = enabledNotConnected.copy(accessibilityServiceConnected = true)
-        assertTrue(enabledAndConnected.isCoreBlockingReady)
+        val accessibilityReady = enabledNotConnected.copy(accessibilityServiceConnected = true)
+        assertFalse(accessibilityReady.isCoreBlockingReady)
+        val accessibilityAndAdminReady = accessibilityReady.copy(deviceAdminEnabled = true)
+        assertFalse(accessibilityAndAdminReady.isCoreBlockingReady)
+        assertTrue(
+            accessibilityAndAdminReady.copy(notificationListenerEnabled = true).isCoreBlockingReady
+        )
     }
 }
 
