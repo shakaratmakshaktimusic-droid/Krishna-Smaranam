@@ -31,11 +31,7 @@ import com.example.FreedomApplication
 import com.example.domain.BlockDecisionEngine
 import com.example.domain.ContentProtectionConfig
 import com.example.domain.DomainBlockMatcher
-import com.example.domain.InAppAdultFilterEngine
-import com.example.domain.MatureMediaCatalog
 import com.example.domain.ProhibitedOttAndPiracyPolicy
-import com.example.domain.SafeSearchEngine
-import com.example.domain.UnknownSiteClassifier
 import com.example.domain.WebsiteCategory
 import com.example.domain.YouTubeChannelVerificationTracker
 import com.example.domain.YouTubeClientRegistry
@@ -86,7 +82,6 @@ import kotlinx.coroutines.withTimeoutOrNull
  *  3. Locked Mode 5-minute continuous Emergency Settings Waiting Room -> 3-minute unlock.
  *  4. Highest-precedence Website Allowlist, Full Internet Browsing Block across browsers &
  *     in-app WebViews, 16 hidden filter categories (<0.01ms CompactDomainIndex), and
- *     lightweight (<2ms) UnknownSiteClassifier auto-learning.
  */
 class FreedomAccessibilityService : AccessibilityService() {
 
@@ -104,15 +99,6 @@ class FreedomAccessibilityService : AccessibilityService() {
     private var consecutiveScreenshotFailures: Int = 0
 
     @Volatile
-    private var lastClassifiedUrlKey: String = ""
-
-    @Volatile
-    private var lastClassifiedEvidenceCount: Int = 0
-
-    @Volatile
-    private var lastClassifiedAttempts: Int = 0
-
-    @Volatile
     private var lastMiniRecheckScheduledAtMs: Long = 0L
 
     @Volatile
@@ -120,13 +106,6 @@ class FreedomAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastRhythmObservedElapsedMs: Long = 0L
-
-    @Volatile
-    private var lastGoogleAppPreLoadQuery: String = ""
-
-    // Per-(browserPkg, providerId, normalizedQuery) 10-minute dedup map so SafeSearch NEVER
-    // reload-loops or spams new tabs even when Bing/Brave/Google strip URL params after load.
-    private val recentEnforcedSafeSearchQueries = ConcurrentHashMap<String, Long>()
 
     // RAM-only per-browser last loaded host cache so scrolling down (which auto-hides Chrome/Brave/
     // Samsung Internet's URL bar) never drops website/category/domain enforcement.
@@ -723,7 +702,6 @@ class FreedomAccessibilityService : AccessibilityService() {
 
         val observedWindows = mutableListOf<BlockDecisionEngine.ObservedWindow>()
         val windowNodesByPkg = HashMap<String, Pair<AccessibilityNodeInfo?, Rect>>()
-        var webRootForClassifier: Pair<AccessibilityNodeInfo, BrowserUrlExtractor.WebInspectionResult>? = null
 
         val shouldInspectWebContent =
             snapshot.fullInternetBrowsingBlock ||
@@ -767,10 +745,6 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
             val webInspection = resolveEffectiveWebInspection(pkg, rawWebInspection, nowElapsed)
 
-            if (webRootForClassifier == null && !webInspection.extractedHost.isNullOrBlank() && !webInspection.isUrlBarFocused) {
-                webRootForClassifier = root to webInspection
-            }
-
             observedWindows.add(
                 BlockDecisionEngine.ObservedWindow(
                     packageName = pkg,
@@ -799,7 +773,6 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
             val webInspection = resolveEffectiveWebInspection(triggerPackage, rawWebInspection, nowElapsed)
             if (root != null && !webInspection.extractedHost.isNullOrBlank() && !webInspection.isUrlBarFocused) {
-                webRootForClassifier = root to webInspection
             }
             observedWindows.add(
                 BlockDecisionEngine.ObservedWindow(
@@ -826,68 +799,6 @@ class FreedomAccessibilityService : AccessibilityService() {
             nowWallMs = nowWall,
             nowElapsedRealtimeMs = nowElapsed
         )
-
-        // Stage 2: Lightweight (<2ms) UnknownSiteClassifier — runs ONLY once per newly navigated unknown URL
-        if (decision is BlockDecisionEngine.Decision.Allow &&
-            snapshot.autoDetectUnknownSites &&
-            snapshot.blockedWebCategories.isNotEmpty()
-        ) {
-            val pair = webRootForClassifier
-            if (pair != null) {
-                val (root, webInfo) = pair
-                val host = webInfo.extractedHost
-                val fullUrl = webInfo.extractedFullUrl ?: host
-                if (!host.isNullOrBlank() &&
-                    !DomainBlockMatcher.isAllowedByWebsiteAllowlist(host, fullUrl, snapshot.allowedWebPatterns)
-                ) {
-                    val urlKey = "${host}:${fullUrl?.hashCode()}"
-                    val isNewUrl = urlKey != lastClassifiedUrlKey
-                    val shouldCheckDelayedDom = !isNewUrl &&
-                        lastClassifiedAttempts < 2 &&
-                        lastClassifiedEvidenceCount < 6
-                    if (isNewUrl || shouldCheckDelayedDom) {
-                        val evidence = BrowserUrlExtractor.collectCombinedContentEvidence(
-                            root = root,
-                            displayWidth = screenWidth,
-                            displayHeight = screenHeight,
-                            maxPageSnippets = 40,
-                            maxCards = 14,
-                            maxTotalEvidence = 56
-                        ).mergedEvidence
-                        if (shouldEvaluateUnknownSiteClassification(
-                                isNewUrl = isNewUrl,
-                                lastEvidenceCount = lastClassifiedEvidenceCount,
-                                lastAttempts = lastClassifiedAttempts,
-                                currentEvidenceCount = evidence.size
-                            )
-                        ) {
-                            lastClassifiedUrlKey = urlKey
-                            lastClassifiedEvidenceCount = evidence.size
-                            lastClassifiedAttempts = if (isNewUrl) 1 else (lastClassifiedAttempts + 1)
-                            val match = UnknownSiteClassifier.classify(
-                                host = host,
-                                fullUrl = fullUrl ?: host,
-                                visibleTextSnippets = evidence,
-                                activeCategories = snapshot.blockedWebCategories
-                            )
-                            if (match != null) {
-                                val hash64 = DomainBlockMatcher.fnv1a64(match.normalizedHost)
-                                container.domainIndex.addAutoLearnedHash(match.category, hash64)
-                                serviceScope.launch {
-                                    container.repository.recordAutoLearnedDomainHash(hash64, match.category)
-                                }
-                                val pkg = root.packageName?.toString() ?: triggerPackage.orEmpty()
-                                decision = BlockDecisionEngine.Decision.BlockWebsite(
-                                    packageName = pkg,
-                                    categoryTitle = "${match.category.title} (Auto-Detected)",
-                                    isMultiWindowOrPip = hasSplitDivider
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
 
         when (decision) {
             is BlockDecisionEngine.Decision.Allow -> {
@@ -2011,86 +1922,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                 if (webInfo.isKnownBrowser && webInfo.isUrlBarFocused) {
                     continue
                 }
-                // Automatic Strict Mode safeguard for Google App's native unfilterable views
-                if (pkg == "com.google.android.googlequicksearchbox" && strictMode) {
-                    enforceContentProtectionEviction(
-                        blockedPackage = pkg,
-                        navigateHome = true,
-                        reason = "Unfilterable search app blocked during Strict Mode",
-                        notificationText = "Google App blocked in Strict Mode — use a browser with SafeSearch.",
-                        sessionId = sessionId
-                    )
-                    return
-                }
-
-                // Native Google App Zero-Loophole Pre-Load Search-Before-User + Images/Videos Tab-Switch Gate
-                if (isGoogleApp && container.fastStore.isGoogleAppTabGuardEnabled()) {
-                    val activeTabGate = container.preLoadContentInspector.getActiveGoogleTabGate()
-                    if (activeTabGate != null && activeTabGate.blockImageAndVideoTabs &&
-                        isGoogleAppMediaTabSelected(root)
-                    ) {
-                        enforceContentProtectionEviction(
-                            blockedPackage = pkg,
-                            navigateHome = false,
-                            reason = "Pre-Load Shield blocked Google Images/Videos tab before thumbnails rendered",
-                            notificationText = "Blocked Google Images/Videos tab — pre-load safety guard active.",
-                            sessionId = sessionId
-                        )
-                        serviceScope.launch(Dispatchers.IO) {
-                            runCatching {
-                                val rhythm = container.behavioralRhythmLearner.onRiskOrShieldEvent(
-                                    targetSurfaceTag = "GOOGLE_IMAGES_TAB",
-                                    isPreLoadBlock = true
-                                )
-                                container.companionAutoInvoker.invokeIfPermitted(
-                                    trigger = com.example.companion.CompanionAutoInvoker.AutoInvokeTrigger.PRELOAD_SHIELD_BLOCK,
-                                    activeBucket = com.example.companion.AppBehaviorBucket.BROWSER_GENERAL,
-                                    rhythmSnapshot = rhythm,
-                                    detailHint = "Google Images/Videos tab"
-                                )
-                            }
-                        }
-                        return
-                    }
-
-                    val googleQuery = webInfo.googleAppSearchQuery?.trim().orEmpty()
-                    if (googleQuery.length >= 2 && !googleQuery.equals(lastGoogleAppPreLoadQuery, ignoreCase = true)) {
-                        lastGoogleAppPreLoadQuery = googleQuery
-                        val posture = container.behavioralRhythmLearner.snapshot.value.posture
-                        serviceScope.launch(Dispatchers.IO) {
-                            runCatching {
-                                val preVerdict = container.preLoadContentInspector.preInspectSearchQueryAndTabs(
-                                    rawQuery = googleQuery,
-                                    packageName = pkg,
-                                    strictRomanticKissingEnabled = contentConfig.strictRomanticKissingEnabled,
-                                    vigilancePosture = posture
-                                )
-                                if (preVerdict.overallVerdict == AiVerdict.UNSAFE) {
-                                    val rhythm = container.behavioralRhythmLearner.onRiskOrShieldEvent(
-                                        targetSurfaceTag = "GOOGLE_SEARCH_PRELOAD",
-                                        isPreLoadBlock = true
-                                    )
-                                    mainHandler.post {
-                                        enforceContentProtectionEviction(
-                                            blockedPackage = pkg,
-                                            navigateHome = false,
-                                            reason = "Pre-Load Search-Before-User blocked unsafe Google query: ${preVerdict.reason}",
-                                            notificationText = "Search blocked before results loaded.",
-                                            sessionId = sessionId
-                                        )
-                                    }
-                                    container.companionAutoInvoker.invokeIfPermitted(
-                                        trigger = com.example.companion.CompanionAutoInvoker.AutoInvokeTrigger.PRELOAD_SHIELD_BLOCK,
-                                        activeBucket = com.example.companion.AppBehaviorBucket.BROWSER_GENERAL,
-                                        rhythmSnapshot = rhythm,
-                                        detailHint = "Google Search pre-load"
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 val rawUrl = webInfo.rawUrlWithQuery ?: webInfo.extractedFullUrl
                 val extractedHost = webInfo.extractedHost
                 val fullUrl = webInfo.extractedFullUrl ?: rawUrl
@@ -2174,94 +2005,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                val safeDecision = if (!rawUrl.isNullOrBlank()) {
-                    SafeSearchEngine.evaluateUrl(
-                        rawUrl = rawUrl,
-                        config = contentConfig,
-                        strictMode = strictMode,
-                        rules = container.fastStore.getSafeSearchRules()
-                    )
-                } else {
-                    SafeSearchEngine.Decision.NotASearchUrl
-                }
-
-                val activeSearchQuery: String? = when (safeDecision) {
-                    is SafeSearchEngine.Decision.EnforceRedirect -> safeDecision.searchQuery
-                    is SafeSearchEngine.Decision.Compliant -> safeDecision.searchQuery
-                    else -> webInfo.googleAppSearchQuery
-                }
-
-                val queryOrUrlTarget = activeSearchQuery ?: rawUrl
-                val queryCheck = InAppAdultFilterEngine.evaluateQueryOrUrl(queryOrUrlTarget)
-                // Deterministic URL/query rules only; no semantic AI classification.
-                val shouldBlockQuery = !isUserAllowlisted && queryCheck.isFlagged
-                if (shouldBlockQuery) {
-                    enforceContentProtectionEviction(
-                        blockedPackage = pkg,
-                        navigateHome = false,
-                        reason = queryCheck.reason.ifBlank { "Blocked search query or URL" },
-                        notificationText = "This search or URL is blocked by your protection rules.",
-                        sessionId = sessionId
-                    )
-                    return
-                }
-
-                // B3. Loop-Free, Tab-Safe, Incognito-Preserving Universal SafeSearch Enforcement
-                when (safeDecision) {
-                    is SafeSearchEngine.Decision.EnforceRedirect -> {
-                        // NEVER fire ACTION_VIEW out of Incognito/Private mode (that would kick the user
-                        // to a Normal tab!) — inside Incognito, Freedom's direct query + DOM + domain
-                        // filters protect the page in-place with zero reload or mode-switch.
-                        if (!webInfo.isIncognitoOrPrivateMode) {
-                            val didRedirect = enforceSafeSearchUrlRedirectOnce(
-                                browserPackage = pkg,
-                                providerId = safeDecision.providerId,
-                                providerName = safeDecision.providerName,
-                                searchQuery = safeDecision.searchQuery,
-                                enforcedUrl = safeDecision.enforcedUrl,
-                                sessionId = sessionId
-                            )
-                            if (didRedirect) return
-                        }
-                    }
-
-                    is SafeSearchEngine.Decision.BlockSettingsTamper -> {
-                        enforceContentProtectionEviction(
-                            blockedPackage = pkg,
-                            navigateHome = false,
-                            reason = safeDecision.reason,
-                            notificationText = "${safeDecision.providerName} settings are locked during Strict Mode.",
-                            sessionId = sessionId
-                        )
-                        return
-                    }
-
-                    is SafeSearchEngine.Decision.BlockImageSearch -> {
-                        enforceContentProtectionEviction(
-                            blockedPackage = pkg,
-                            navigateHome = false,
-                            reason = "Image Search blocked in Strict Mode (${safeDecision.providerName})",
-                            notificationText = "Image Search is blocked during Strict Mode.",
-                            sessionId = sessionId
-                        )
-                        return
-                    }
-
-                    is SafeSearchEngine.Decision.BlockUnverifiedSearchEngine -> {
-                        enforceContentProtectionEviction(
-                            blockedPackage = pkg,
-                            navigateHome = false,
-                            reason = "Unverified search engine blocked during Strict Mode",
-                            notificationText = "Unverified search engines are blocked during Strict Mode.",
-                            sessionId = sessionId
-                        )
-                        return
-                    }
-
-                    is SafeSearchEngine.Decision.Compliant,
-                    SafeSearchEngine.Decision.NotASearchUrl -> Unit
-                }
-
                 // B4. Deep Browser/WebView DOM Inspection (Works across Chrome, Brave, Edge, Firefox,
                 //     Samsung Internet, Opera, Vivo Browser, Reddit In-App WebView, etc.)
                 //     Anti-bounce guard: ONLY skip DOM eviction on genuine empty browser chrome
@@ -2271,7 +2014,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                 val shouldSkipIdleBrowserChrome = isKnownBrowserOrGoogle &&
                     !isGoogleApp &&
                     extractedHost.isNullOrBlank() &&
-                    activeSearchQuery.isNullOrBlank() &&
                     (webInfo.isBrowserHomeOrHistoryScreen || !webInfo.isCustomTabOrWebView)
                 if (shouldSkipIdleBrowserChrome) {
                     continue
@@ -2335,70 +2077,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // Native Google App SafeSearch enforcement (works even outside Strict Mode!):
-                // blocks SafeSearch settings tampering, redirects off-banner searches to a browser
-                // with `safe=active&ssui=on`, and flags active Google Images views for fast visual scans.
-                var nativeGoogleImageSearchActive = false
-                if (isGoogleApp && contentConfig.safeSearchEnabled) {
-                    when (val googleAppSafe = SafeSearchEngine.evaluateNativeGoogleApp(
-                        query = activeSearchQuery,
-                        visibleSnippets = pageSnippets,
-                        config = contentConfig,
-                        strictMode = strictMode
-                    )) {
-                        is SafeSearchEngine.NativeGoogleAppDecision.BlockSafeSearchTamper -> {
-                            enforceContentProtectionEviction(
-                                blockedPackage = pkg,
-                                navigateHome = false,
-                                reason = googleAppSafe.reason,
-                                notificationText = "Google SafeSearch is protected by Smaranam.",
-                                sessionId = sessionId,
-                                isNativeThirdPartyApp = true
-                            )
-                            return
-                        }
-
-                        is SafeSearchEngine.NativeGoogleAppDecision.EnforceSafeSearchInBrowser -> {
-                            val targetBrowser = dynamicBrowsers.firstOrNull { it != pkg } ?: "com.android.chrome"
-                            val redirected = enforceSafeSearchUrlRedirectOnce(
-                                browserPackage = targetBrowser,
-                                providerId = "google_native_app",
-                                providerName = "Google SafeSearch",
-                                searchQuery = googleAppSafe.searchQuery,
-                                enforcedUrl = googleAppSafe.enforcedUrl,
-                                sessionId = sessionId
-                            )
-                            if (redirected) return
-                        }
-
-                        is SafeSearchEngine.NativeGoogleAppDecision.ImageSearchActive -> {
-                            nativeGoogleImageSearchActive = true
-                        }
-
-                        SafeSearchEngine.NativeGoogleAppDecision.None -> Unit
-                    }
-                }
-
-                // Detect visible SafeSearch toggle tampering in browser settings UI (always active when SafeSearch ON)
-                if ((strictMode || contentConfig.safeSearchEnabled) && !extractedHost.isNullOrBlank()) {
-                    if (SafeSearchEngine.detectSafeSearchSettingsTamperText(
-                            host = extractedHost,
-                            visibleSnippets = pageSnippets,
-                            strictMode = strictMode,
-                            alwaysOnSafeSearchEnabled = contentConfig.safeSearchEnabled
-                        )
-                    ) {
-                        enforceContentProtectionEviction(
-                            blockedPackage = pkg,
-                            navigateHome = false,
-                            reason = "Attempt to disable SafeSearch blocked",
-                            notificationText = "SafeSearch cannot be weakened while protection is active.",
-                            sessionId = sessionId
-                        )
-                        return
-                    }
-                }
-
                 // Always-On Prohibited DRM/OTT, FMHY, Redirect & Piracy Mirror Enforcement
                 // (Netflix, Prime Video, Hotstar, amazon.*/gp/video, fmhy.*, github.com/fmhy,
                 //  reddit.com/r/FREEMEDIAHECKYEAH, OTT WebViews, & rotating piracy mirrors;
@@ -2435,22 +2113,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // Deterministic visible-text/domain rules only. AI semantic and visual
-                // inspection has been removed from the lightweight Smaranam protection path.
-                val pageCheck = InAppAdultFilterEngine.evaluateActiveContent(
-                    urlOrQuery = activeSearchQuery ?: rawUrl,
-                    visibleSnippets = pageSnippets
-                )
-                if (!isUserAllowlisted && pageCheck.isFlagged) {
-                    enforceContentProtectionEviction(
-                        blockedPackage = pkg,
-                        navigateHome = false,
-                        reason = pageCheck.reason.ifBlank { "Blocked page content" },
-                        notificationText = "This page is blocked by your protection rules.",
-                        sessionId = sessionId
-                    )
-                    return
-                }
             } else {
                 // Native apps are governed by the user's explicit app blocklists and focus sessions.
                 // No AI, visual, semantic, or automatic in-app content scanning is performed.
@@ -3543,69 +3205,6 @@ class FreedomAccessibilityService : AccessibilityService() {
             appLabel = appLabel,
             reason = "Unapproved YouTube PiP stopped"
         )
-    }
-
-    /**
-     * Strictly single-shot, loop-free SafeSearch enforcement:
-     *  - Deduplicates per `(browserPackage, providerId, normalizedQuery)` for 10 minutes so even if
-     *    Bing, Brave Search, or Google strips the query parameter from the address bar after load,
-     *    Freedom NEVER reloads again or spams new tabs!
-     *  - Uses Freedom's own `packageName` as `Browser.EXTRA_APPLICATION_ID` so Chrome reuses its
-     *    single Freedom tab instead of spawning extra tabs.
-     *  - Returns true if a redirect was dispatched, false if already enforced for this query.
-     */
-    private fun enforceSafeSearchUrlRedirectOnce(
-        browserPackage: String,
-        providerId: String,
-        providerName: String,
-        searchQuery: String?,
-        enforcedUrl: String,
-        sessionId: Long
-    ): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        val normQuery = searchQuery?.trim()?.lowercase().orEmpty()
-        val dedupKey = "$browserPackage:$providerId:${normQuery.hashCode()}"
-        val lastAt = recentEnforcedSafeSearchQueries[dedupKey]
-        if (lastAt != null && (now - lastAt) < 600_000L) {
-            return false
-        }
-        // Keep dedup cache tiny in memory
-        if (recentEnforcedSafeSearchQueries.size > 64) {
-            val cutoff = now - 600_000L
-            recentEnforcedSafeSearchQueries.entries.removeIf { it.value < cutoff }
-        }
-        recentEnforcedSafeSearchQueries[dedupKey] = now
-
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(enforcedUrl)).apply {
-            setPackage(browserPackage)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra(Browser.EXTRA_APPLICATION_ID, packageName)
-        }
-        val launched = runCatching {
-            startActivity(intent)
-            true
-        }.getOrDefault(false)
-
-        if (!launched) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-        }
-
-        FreedomBlockNotifier.showBlockedAlert(
-            context = this,
-            message = "$providerName enforced by Freedom."
-        )
-
-        val container = (applicationContext as? FreedomApplication)?.container ?: return true
-        val appLabel = container.installedAppsProvider.getAppLabel(browserPackage)
-        serviceScope.launch {
-            container.repository.recordBlockEvent(
-                sessionId = sessionId,
-                packageName = browserPackage,
-                appLabel = appLabel,
-                reason = "$providerName enforced"
-            )
-        }
-        return true
     }
 
     private fun invalidateProtectionStateAfterEviction(blockedPackage: String) {
