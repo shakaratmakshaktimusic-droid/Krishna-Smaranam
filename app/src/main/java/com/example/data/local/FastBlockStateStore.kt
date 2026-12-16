@@ -60,7 +60,6 @@ class FastBlockStateStore(context: Context) {
                 allowedWebPatterns = prefs.getStringSet(KEY_ALLOWED_WEB_PATTERNS, emptySet())?.toSet() ?: emptySet(),
                 customBlockedDomains = prefs.getStringSet(KEY_CUSTOM_BLOCKED_DOMAINS, emptySet())?.toSet() ?: emptySet(),
                 blockedWebCategories = WebsiteCategory.parseCsv(prefs.getString(KEY_BLOCKED_WEB_CATS, "") ?: ""),
-                autoDetectUnknownSites = prefs.getBoolean(KEY_AUTO_DETECT_UNKNOWN, true),
                 enableDndDuringSession = prefs.getBoolean(KEY_DND_ENABLED, false),
                 hideBlockedNotifications = prefs.getBoolean(KEY_HIDE_NOTIFS_ENABLED, false)
             )
@@ -186,14 +185,6 @@ class FastBlockStateStore(context: Context) {
 
     fun setHideBlockedNotificationsEnabled(enabled: Boolean) = synchronized(stateLock) {
         prefs.edit().putBoolean(KEY_HIDE_NOTIFS_ENABLED, enabled).apply()
-        cachedSnapshot = null
-    }
-
-    fun isAutoDetectUnknownSitesEnabled(): Boolean =
-        prefs.getBoolean(KEY_AUTO_DETECT_UNKNOWN, true)
-
-    fun setAutoDetectUnknownSitesEnabled(enabled: Boolean) = synchronized(stateLock) {
-        prefs.edit().putBoolean(KEY_AUTO_DETECT_UNKNOWN, enabled).apply()
         cachedSnapshot = null
     }
 
@@ -719,7 +710,6 @@ class FastBlockStateStore(context: Context) {
         private const val KEY_DND_ENABLED = "dnd_enabled"
         private const val KEY_DND_MODE = "dnd_mode"
         private const val KEY_HIDE_NOTIFS_ENABLED = "hide_notifs_enabled"
-        private const val KEY_AUTO_DETECT_UNKNOWN = "auto_detect_unknown"
         private const val KEY_FILTER_UPDATE_FREQ = "filter_update_freq"
         private const val KEY_LAST_FILTER_SYNC_MS = "last_filter_sync_ms"
 
