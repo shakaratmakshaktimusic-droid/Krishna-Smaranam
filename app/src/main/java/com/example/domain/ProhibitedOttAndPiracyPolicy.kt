@@ -265,7 +265,7 @@ object ProhibitedOttAndPiracyPolicy {
 
         // Inspect only explicit URL-valued redirect parameters. Ordinary search terms and
         // arbitrary query text are never classified or blocked.
-        val redirectTarget = extractRedirectTarget(normHost, pathOnly, fullUrl)
+        val redirectTarget = extractRedirectTarget(normHost, fullUrl)
         if (redirectTarget != null) {
             evaluateRedirectTarget(redirectTarget)?.let { return it }
         }
@@ -287,10 +287,11 @@ object ProhibitedOttAndPiracyPolicy {
         return OttPiracyDecision(false)
     }
 
-    private fun extractRedirectTarget(normalizedHost: String, pathOnly: String, fullUrl: String?): String? {
+    private fun extractRedirectTarget(normalizedHost: String, fullUrl: String?): String? {
         val query = fullUrl?.substringAfter('?', "")?.substringBefore('#').orEmpty()
         if (query.isBlank()) return null
-        val googleRedirect = matchesDomainSet(normalizedHost, setOf("google.com")) && pathOnly == "/url"
+        val requestPath = fullUrl?.let { runCatching { java.net.URI(it).rawPath.orEmpty() }.getOrDefault("") }.orEmpty()
+        val googleRedirect = matchesDomainSet(normalizedHost, setOf("google.com")) && requestPath == "/url"
         val redirectKeys = setOf("url", "u", "target", "redirect", "redirect_url", "dest", "destination", "to", "continue") +
             if (googleRedirect) setOf("q") else emptySet()
         for (pair in query.split('&')) {
