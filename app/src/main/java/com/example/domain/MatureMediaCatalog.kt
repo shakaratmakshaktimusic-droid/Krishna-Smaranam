@@ -16,107 +16,6 @@ package com.example.domain
  */
 object MatureMediaCatalog {
 
-    data class MatureMatch(
-        val isFlagged: Boolean,
-        val reason: String = ""
-    )
-
-    // Known 18+ / TV-MA / explicit web series, TV shows, and erotic movie titles (exact phrase matches)
-    private val MATURE_SERIES_AND_MOVIE_PHRASES: Set<String> = setOf(
-        // International 18+ / TV-MA / explicit series & movies
-        "shameless",
-        "euphoria",
-        "spartacus",
-        "sex education",
-        "sex life",
-        "sex/life",
-        "365 days",
-        "fifty shades",
-        "50 shades",
-        "californication",
-        "banshee",
-        "true blood",
-        "dark desire",
-        "bridgerton",
-        "nymphomaniac",
-        "blue is the warmest",
-        "eyes wide shut",
-        "basic instinct",
-        "american pie",
-        "love island",
-        "too hot to handle",
-        "game of thrones",
-        "house of the dragon",
-        "masters of sex",
-        "the idol",
-        "obsessions",
-        "fatal attraction",
-        "after we collided",
-        "after ever happy",
-        "kama sutra",
-        "kamasutra",
-        "emmanuelle",
-        "caligula",
-        "showgirls",
-        "wild things",
-        "y tu mama tambien",
-        "last tango in paris",
-        "secretary movie",
-        "love 2015",
-        "gaspar noe",
-        // Indian 18+ / adult OTT web series & erotic films
-        "gandii baat",
-        "gandi baat",
-        "charmsukh",
-        "palang tod",
-        "mastram",
-        "ragini mms",
-        "lust stories",
-        "xxx uncensored",
-        "four more shots",
-        "bekaaboo",
-        "aashram",
-        "mirzapur",
-        "sacred games",
-        "kavita bhabhi",
-        "rita sanyal",
-        "jalebi bai",
-        "walkman web series",
-        "jane anjane mein",
-        "malkin bhabhi",
-        "bhabhi ji",
-        "hate story",
-        "jism 2",
-        "murder 2",
-        "murder 3",
-        "nashaa",
-        "ba pass",
-        "b a pass",
-        "ek paheli leela",
-        "great grand masti",
-        "kya kool hain hum",
-        "mastizaade",
-        "hunterrr",
-        "dev d",
-        "tantra das geheimnis"
-    )
-
-    // Secondary context cues that confirm a single-word title like "shameless" or "euphoria"
-    // refers to the 18+ TV show / web series / clips rather than ordinary vocabulary usage.
-    private val AMBIGUOUS_SINGLE_WORD_TITLES: Set<String> = setOf(
-        "shameless", "euphoria", "spartacus", "banshee", "bridgerton",
-        "aashram", "mirzapur", "mastram", "bekaaboo", "californication"
-    )
-
-    private val MEDIA_CONTEXT_CUES: List<String> = listOf(
-        "web series", "webseries", "series", "season", "episode", "ep ", "s01", "s02",
-        "scene", "scenes", "clip", "clips", "hot", "bold", "kiss", "romance", "romantic",
-        "cast", "trailer", "watch", "stream", "download", "full movie", "hd", "480p",
-        "720p", "1080p", "web-dl", "netflix", "hbo", "showtime", "ullu", "altbalaji",
-        "mx player", "amazon prime", "hindi dubbed", "dual audio", "uncut", "unrated",
-        "best moments", "funny moments", "edits", "status", "shorts"
-    )
-
     // Structural host substrings common across rotating free-movie / piracy download sites
     private val PIRACY_HOST_TOKENS: List<String> = listOf(
         "movies4u", "vegamovies", "hdhub4u", "bollyflix", "filmyzilla", "filmywap",
@@ -159,36 +58,6 @@ object MatureMediaCatalog {
     )
 
     /**
-     * Checks a search query, video title, or visible page text against the on-device
-     * database of 18+/mature TV shows, adult web series, and explicit films.
-     */
-    fun evaluateMatureMediaText(
-        primaryText: String?,
-        visibleSnippets: List<String> = emptyList()
-    ): MatureMatch {
-        val combined = buildString {
-            if (!primaryText.isNullOrBlank()) append(primaryText).append(' ')
-            visibleSnippets.take(36).forEach { append(it).append(' ') }
-        }.lowercase().trim()
-
-        if (combined.length < 4) return MatureMatch(false)
-
-        val hasMediaCue = MEDIA_CONTEXT_CUES.any { combined.contains(it) }
-
-        for (title in MATURE_SERIES_AND_MOVIE_PHRASES) {
-            if (!containsWholePhrase(combined, title)) continue
-            val isAmbiguousSingle = title in AMBIGUOUS_SINGLE_WORD_TITLES
-            if (!isAmbiguousSingle || hasMediaCue) {
-                return MatureMatch(
-                    isFlagged = true,
-                    reason = "Mature or 18+ series/movie filtered by Freedom"
-                )
-            }
-        }
-        return MatureMatch(false)
-    }
-
-    /**
      * Permanent structural detector for free movie streaming sites, piracy download portals,
      * and stream-aggregator directories (including offline saved pages and rotating mirrors
      * like `movies4u.vet`, `atlantic.bz`, `fmhy.net`, `vegamovies.*`, `hdhub4u.*`, etc.).
@@ -201,7 +70,7 @@ object MatureMediaCatalog {
         visibleTextSnippets: List<String>
     ): Int {
         val normalizedHost = DomainBlockMatcher.normalizeDomain(host) ?: return 0
-        if (UnknownSiteClassifier.isSafeDomain(normalizedHost)) return 0
+        if (isSafeDomain(normalizedHost)) return 0
 
         val lowerHost = normalizedHost.lowercase()
         val lowerUrl = fullUrl.lowercase()
@@ -262,12 +131,12 @@ object MatureMediaCatalog {
         return strongSignals.count { joined.contains(it) } >= 3
     }
 
-    private fun containsWholePhrase(haystack: String, phrase: String): Boolean {
-        val idx = haystack.indexOf(phrase)
-        if (idx < 0) return false
-        val beforeOk = idx == 0 || !haystack[idx - 1].isLetterOrDigit()
-        val afterIdx = idx + phrase.length
-        val afterOk = afterIdx >= haystack.length || !haystack[afterIdx].isLetterOrDigit()
-        return beforeOk && afterOk
+    private fun isSafeDomain(normalizedHost: String): Boolean {
+        if (WebsiteCatalog.CLASSIFIER_SAFE_TLDS.any { normalizedHost.endsWith(it) }) return true
+        var safe = false
+        DomainBlockMatcher.forEachParentDomain(normalizedHost) { parent ->
+            if (parent in WebsiteCatalog.CLASSIFIER_SAFE_DOMAINS) safe = true
+        }
+        return safe
     }
 }
