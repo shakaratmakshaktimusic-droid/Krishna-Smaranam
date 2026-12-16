@@ -642,16 +642,6 @@ class FreedomRepository(
         if (enabled) FreedomNotificationListenerService.sweepNow()
     }
 
-    fun isAutoDetectUnknownSitesEnabled(): Boolean = fastStore.isAutoDetectUnknownSitesEnabled()
-    fun setAutoDetectUnknownSitesEnabled(enabled: Boolean): StrictModePolicy.GuardResult {
-        if (!enabled) {
-            val guard = StrictModePolicy.canDisableAutoDetect(isStrictModeCurrentlyActive())
-            if (guard is StrictModePolicy.GuardResult.Denied) return guard
-        }
-        fastStore.setAutoDetectUnknownSitesEnabled(enabled)
-        return StrictModePolicy.GuardResult.Permitted
-    }
-
     fun getFilterUpdateFrequency(): FilterUpdateFrequency = fastStore.getFilterUpdateFrequency()
     fun setFilterUpdateFrequency(freq: FilterUpdateFrequency) = fastStore.setFilterUpdateFrequency(freq)
 
