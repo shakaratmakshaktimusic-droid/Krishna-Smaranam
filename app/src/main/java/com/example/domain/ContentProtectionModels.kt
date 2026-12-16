@@ -5,10 +5,8 @@ import androidx.compose.runtime.Immutable
 /**
  * Content Protection configuration.
  *
- * Universal SafeSearch and In-App Adult/Mature-Media Protection run silently and
- * permanently in the background whenever Freedom's Accessibility Service is enabled
- * (zero UI off-switches). YouTube Study Mode remains user-configurable and
- * automatically locks against disabling or editing during Strict Mode.
+ * Google SafeSearch is configured in Google Search settings. Smaranam does not inspect
+ * search terms or page text for adult content. YouTube Study Mode remains user-configurable.
  */
 @Immutable
 data class ContentProtectionConfig(
@@ -19,12 +17,12 @@ data class ContentProtectionConfig(
     val youtubeAutoSyncSubscriptionsEnabled: Boolean = false,
     val youtubeDataApiKey: String = "",
     val safeSearchEnabled: Boolean = true,
-    val blockUnverifiedSearchEnginesInStrictMode: Boolean = true,
-    val inAppAdultFilterEnabled: Boolean = true,
-    val visualProtectionEnabled: Boolean = true,
-    val strictRomanticKissingEnabled: Boolean = true,
-    val blockImageSearchInStrictMode: Boolean = true,
-    val blockUnfilterableAppsInStrictMode: Boolean = true
+    val blockUnverifiedSearchEnginesInStrictMode: Boolean = false,
+    val inAppAdultFilterEnabled: Boolean = false,
+    val visualProtectionEnabled: Boolean = false,
+    val strictRomanticKissingEnabled: Boolean = false,
+    val blockImageSearchInStrictMode: Boolean = false,
+    val blockUnfilterableAppsInStrictMode: Boolean = false
 ) {
     val anyProtectionEnabled: Boolean
         get() = true
