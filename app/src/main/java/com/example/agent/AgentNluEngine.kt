@@ -2,7 +2,6 @@ package com.example.agent
 
 import android.provider.Settings
 import com.example.data.repository.InstalledAppInfo
-import com.example.domain.InAppAdultFilterEngine
 import com.example.domain.ProhibitedOttAndPiracyPolicy
 import java.util.Locale
 
@@ -13,8 +12,7 @@ import java.util.Locale
  * "Turn on DND and start a 45-minute focus session", "Open YouTube and search Bhagavatam class",
  * "Put phone down for 30 minutes of practical seva", "Now turn it off", "Mute volume", "Check notifications").
  *
- * Strictly checks Smaranam's protection policy BEFORE planning any app launch or web search so
- * OTT/piracy or adult requests are blocked at Tier-1.
+ * Parses Android commands without inspecting or filtering the user's search terms.
  */
 class AgentNluEngine {
 
@@ -26,11 +24,6 @@ class AgentNluEngine {
         val cleaned = rawInput.trim().replace(Regex("\\s+"), " ")
         if (cleaned.length < 2) return AgentIntent.NotAnAgentCommand
 
-        // Tier-1 policy gate before any agentic planning
-        val lexical = InAppAdultFilterEngine.evaluateQueryOrUrl(cleaned)
-        if (lexical.isFlagged) {
-            return AgentIntent.BlockedByPolicy("Blocked by Smaranam protection policy: ${lexical.reason}")
-        }
         val ottPiracy = ProhibitedOttAndPiracyPolicy.evaluateWebOrWebView(
             host = cleaned,
             fullUrl = cleaned
@@ -213,10 +206,6 @@ class AgentNluEngine {
                 .trim()
             if (query.isBlank()) {
                 return AgentIntent.Ambiguous("What topic or lecture would you like me to search for?")
-            }
-            val queryPolicy = InAppAdultFilterEngine.evaluateQueryOrUrl(query)
-            if (queryPolicy.isFlagged) {
-                return AgentIntent.BlockedByPolicy("Blocked unsafe search query: ${queryPolicy.reason}")
             }
             val appHint = when {
                 lower.contains("youtube") -> "YouTube"
