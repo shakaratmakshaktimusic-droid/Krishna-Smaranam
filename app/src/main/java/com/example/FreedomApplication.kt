@@ -12,6 +12,7 @@ import com.example.blocker.FreedomMonitorService
 import com.example.blocker.PermissionStatusChecker
 import com.example.blocker.SessionAlarmScheduler
 import com.example.companion.BehavioralRhythmLearner
+import com.example.companion.CompanionAutoInvoker
 import com.example.companion.DevotionalVisualFetcher
 import com.example.companion.LocalConversationalEngine
 import com.example.companion.OptionalLocalLlmBridge
