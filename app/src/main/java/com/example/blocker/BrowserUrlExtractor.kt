@@ -12,9 +12,7 @@ import com.example.vision.VisualRegionAnalyzer
  *  - Extracts both normalized hostname and normalized host+path URL (for Website Allowlist path rules).
  *  - Detects embedded android.webkit.WebView surfaces so Full Internet Browsing Block
  *    catches links clicked inside other apps without requiring a VPN.
- *  - Collects a strictly bounded (~40 short text snippets) page-header sample ONLY when
- *    UnknownSiteClassifier needs to score a newly navigated unknown domain.
- */
+ * */
 object BrowserUrlExtractor {
 
     data class WebInspectionResult(
@@ -467,9 +465,9 @@ object BrowserUrlExtractor {
 
     /**
      * Collects a strictly bounded sample (max 48 short snippets) of visible text and
-     * contentDescription nodes for UnknownSiteClassifier and InAppAdultFilterEngine.
+     * contentDescription nodes for YouTube Study Mode and website-policy checks.
      * Reaches deep enough into Chrome/browser WebView DOM hierarchies (depth <= 16)
-     * while preserving short maturity badges ("R", "A", "18+") and truncating long paragraphs.
+     * while bounding the number and size of collected snippets.
      */
     fun collectBoundedPageSnippets(root: AccessibilityNodeInfo?, maxSnippets: Int = 48): List<String> {
         if (root == null) return emptyList()
