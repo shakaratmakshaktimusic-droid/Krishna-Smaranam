@@ -1,7 +1,7 @@
 package com.example.domain
 
 /**
- * 16 hidden website filter categories matching the clean reference taxonomy.
+ * User-selectable website categories. Adult-content categories are intentionally absent.
  * Underlying built-in, synced community, and auto-learned domain lists are NEVER
  * shown in the UI — users only toggle categories and add explicit Website Allowlist URLs.
  */
@@ -25,18 +25,19 @@ enum class WebsiteCategory(
     TIME_WASTERS("TIME_WASTERS", "Time Wasters", "Memes, viral quizzes, and endless scroll hubs"),
     DATING("DATING", "Dating", "Dating apps and matchmaking web portals"),
     GAMBLING("GAMBLING", "Gambling", "Betting, sportsbooks, poker, and online casinos"),
-    ADULT("ADULT", "Adult", "Explicit adult content, tubes, and mirror sites");
+    @Deprecated("Removed from user-facing blocking; retained only to read legacy saved profiles")
+    ADULT("ADULT", "Adult", "Disabled legacy category");
 
     companion object {
         fun fromId(id: String?): WebsiteCategory? = entries.firstOrNull { it.id == id }
 
         fun parseCsv(csv: String): Set<WebsiteCategory> {
             if (csv.isBlank()) return emptySet()
-            return csv.split(',').mapNotNull { fromId(it.trim()) }.toSet()
+            return csv.split(',').mapNotNull { fromId(it.trim()) }.filterNot { it == ADULT }.toSet()
         }
 
         fun toCsv(categories: Collection<WebsiteCategory>): String =
-            categories.distinct().sortedBy { it.ordinal }.joinToString(",") { it.id }
+            categories.distinct().filterNot { it == ADULT }.sortedBy { it.ordinal }.joinToString(",") { it.id }
     }
 }
 
@@ -83,16 +84,6 @@ object WebsiteCatalog {
      * streamed directly into compact 64-bit hash files on-device.
      */
     val COMMUNITY_FEEDS: List<CommunityFilterFeed> = listOf(
-        CommunityFilterFeed(
-            id = "stevenblack_porn",
-            category = WebsiteCategory.ADULT,
-            url = "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts"
-        ),
-        CommunityFilterFeed(
-            id = "blocklistproject_porn",
-            category = WebsiteCategory.ADULT,
-            url = "https://raw.githubusercontent.com/blocklistproject/Lists/master/alt-version/porn-nl.txt"
-        ),
         CommunityFilterFeed(
             id = "stevenblack_gambling",
             category = WebsiteCategory.GAMBLING,
@@ -190,7 +181,7 @@ object WebsiteCatalog {
         ),
         WebsiteCategory.TV_VIDEO to setOf(
             // Mainstream OTT & video platforms
-            "youtube.com", "youtu.be", "tiktok.com", "netflix.com", "twitch.tv",
+            "tiktok.com", "netflix.com", "twitch.tv",
             "disneyplus.com", "hotstar.com", "jiocinema.com", "primevideo.com",
             "hulu.com", "max.com", "hbomax.com", "peacocktv.com", "paramountplus.com",
             "crunchyroll.com", "vimeo.com", "dailymotion.com", "rumble.com", "kick.com",
@@ -256,16 +247,7 @@ object WebsiteCatalog {
             "unibet.com", "paddypower.com", "betfair.com", "dream11.com", "mpl.live",
             "rummycircle.com", "jungleerummy.com", "my11circle.com", "roobet.com", "bc.game"
         ),
-        WebsiteCategory.ADULT to setOf(
-            "pornhub.com", "xvideos.com", "xnxx.com", "xhamster.com", "redtube.com",
-            "youporn.com", "spankbang.com", "eporner.com", "beeg.com", "tube8.com",
-            "chaturbate.com", "onlyfans.com", "stripchat.com", "bongacams.com",
-            "livejasmin.com", "cam4.com", "myfreecams.com", "rule34.xxx", "nhentai.net",
-            "hanime.tv", "hentaihaven.xxx", "brazzers.com", "bangbros.com", "realitykings.com",
-            "naughtyamerica.com", "motherless.com", "tnaflix.com", "txxx.com", "hqporner.com",
-            "daftsex.com", "porntrex.com", "youjizz.com", "ixxx.com", "drtuber.com",
-            "fapello.com", "coomer.su", "kemono.su", "erome.com", "fansly.com", "manyvids.com"
-        )
+
     )
 
     /**

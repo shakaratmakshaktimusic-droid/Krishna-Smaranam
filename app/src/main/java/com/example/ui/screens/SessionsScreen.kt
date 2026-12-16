@@ -311,7 +311,7 @@ fun SessionsScreen(
                                                 color = if (strictMode) g.lockedAmber else g.devotionalGold
                                             )
                                             Text(
-                                                text = selectedBlocklist?.name ?: "Default Blocklist",
+                                                text = selectedBlocklist?.name ?: "Default Allowlist",
                                                 style = MaterialTheme.typography.titleMedium.copy(
                                                     fontFamily = LoraFontFamily,
                                                     fontWeight = FontWeight.SemiBold
@@ -367,9 +367,9 @@ fun SessionsScreen(
                             item(key = "now_config_card") {
                                 GlassCard(contentPadding = PaddingValues(vertical = 2.dp)) {
                                     GlassGroupedRow(
-                                        title = "Blocklist",
+                                        title = "Allowlist Profile",
                                         leadingIcon = Icons.Rounded.Shield,
-                                        trailingText = selectedBlocklist?.name ?: "Choose",
+                                        trailingText = selectedBlocklist?.name ?: "Choose Allowlist",
                                         onClick = { showBlocklistSheet = true },
                                         modifier = Modifier.testTag("session_blocklist_row")
                                     )
@@ -554,9 +554,9 @@ fun SessionsScreen(
                             item(key = "later_config_card") {
                                 GlassCard(contentPadding = PaddingValues(vertical = 2.dp)) {
                                     GlassGroupedRow(
-                                        title = "Blocklist",
+                                        title = "Allowlist Profile",
                                         leadingIcon = Icons.Rounded.Shield,
-                                        trailingText = selectedBlocklist?.name ?: "Choose",
+                                        trailingText = selectedBlocklist?.name ?: "Choose Allowlist",
                                         onClick = { showBlocklistSheet = true }
                                     )
                                     GlassDivider()
@@ -729,7 +729,7 @@ fun SessionsScreen(
                                 }
                             } else {
                                 items(recurringList, key = { it.id }) { sched ->
-                                    val profileName = blocklistNamesById[sched.blocklistId] ?: "Blocklist"
+                                    val profileName = blocklistNamesById[sched.blocklistId] ?: "Allowlist"
                                     GlassCard(
                                         contentPadding = PaddingValues(18.dp),
                                         onClick = { editingRecurring = sched }
@@ -880,7 +880,7 @@ fun SessionsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Choose Blocklist",
+                        text = "Choose Allowlist Profile",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = g.textPrimary
                     )

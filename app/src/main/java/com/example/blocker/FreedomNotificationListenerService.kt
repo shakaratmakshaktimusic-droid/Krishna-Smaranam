@@ -11,7 +11,6 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.example.FreedomApplication
 import com.example.domain.BlockDecisionEngine
-import com.example.domain.InAppAdultFilterEngine
 import com.example.domain.YouTubeClientRegistry
 import com.example.domain.YouTubeStudyEngine
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -121,8 +120,12 @@ class FreedomNotificationListenerService : NotificationListenerService() {
         val mediaSubtitle = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
             ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
 
-        // 1. ALWAYS-ON Hard Kill for Quarantined / Adult / Explicit Background Playback
-        //    (Active even when YouTube Study Mode is OFF so blocked videos NEVER leak to background audio!)
+        // YouTube must remain unrestricted whenever Study Mode is off, including after
+        // a previous Study Mode block left a short-lived playback quarantine.
+        val contentConfig = container.fastStore.readContentProtectionConfig()
+        if (!contentConfig.youtubeStudyModeEnabled) return
+
+        // 1. Stop playback only when a video was explicitly quarantined by a Study Mode rule.
         val nowMs = SystemClock.elapsedRealtime()
         val inHardKillWindow = BlockedPlaybackQuarantine.isPackageInHardKillWindow(pkg, nowMs)
         val quarantineReason = BlockedPlaybackQuarantine.findQuarantineReason(
@@ -130,21 +133,7 @@ class FreedomNotificationListenerService : NotificationListenerService() {
             title = mediaTitle,
             nowElapsedMs = nowMs
         )
-        val adultMediaTitleFlagged = !mediaTitle.isNullOrBlank() &&
-            InAppAdultFilterEngine.evaluateActiveContent(
-                urlOrQuery = mediaTitle,
-                visibleSnippets = listOfNotNull(mediaSubtitle)
-            ).isFlagged
-
-        if (inHardKillWindow || quarantineReason != null || adultMediaTitleFlagged) {
-            if (adultMediaTitleFlagged && quarantineReason == null) {
-                BlockedPlaybackQuarantine.recordBlockedPlayback(
-                    packageName = pkg,
-                    title = mediaTitle,
-                    reason = "Explicit background playback stopped",
-                    nowElapsedMs = nowMs
-                )
-            }
+        if (inHardKillWindow || quarantineReason != null) {
             terminateMediaSessionsForPackageInternal(pkg)
             triggerTransportStopActions(notification)
             runCatching { cancelNotification(sbn.key) }
@@ -153,9 +142,6 @@ class FreedomNotificationListenerService : NotificationListenerService() {
         }
 
         // 2. YouTube Study Mode background audio allowlist verification
-        val contentConfig = container.fastStore.readContentProtectionConfig()
-        if (!contentConfig.youtubeStudyModeEnabled) return
-
         val approved = container.fastStore.readApprovedChannelsSnapshot()
         val hasApprovedSession = FreedomAccessibilityService.isApprovedYouTubeSessionActive(pkg)
 

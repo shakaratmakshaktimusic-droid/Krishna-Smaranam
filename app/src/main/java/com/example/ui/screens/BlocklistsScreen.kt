@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -143,7 +144,7 @@ fun BlocklistsScreen(
             draftProfileId = 0L
             draftName = ""
             draftFullBrowsing = false
-            draftCategories = setOf(WebsiteCategory.SOCIAL, WebsiteCategory.ADULT)
+            draftCategories = setOf(WebsiteCategory.SOCIAL)
             draftAllowedApps = emptyMap()
         } else {
             draftProfileId = profile.id
@@ -208,7 +209,7 @@ fun BlocklistsScreen(
                     onSave = {
                         onSaveBlocklist(
                             draftProfileId,
-                            draftName.ifBlank { "My Blocklist" },
+                            draftName.ifBlank { "My Allowlist" },
                             draftFullBrowsing,
                             draftCategories,
                             draftAllowedApps
@@ -290,6 +291,7 @@ private fun BlocklistListView(
     modifier: Modifier = Modifier
 ) {
     val g = FreedomGlass.colors
+    val uriHandler = LocalUriHandler.current
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -301,7 +303,7 @@ private fun BlocklistListView(
                     drawableResId = R.drawable.img_blocker_vrindavan_foliage,
                     contentDescription = "Nocturnal Vrindavan Kadamba foliage illuminated by warm golden fireflies",
                     overline = "YOUR DIGITAL BOUNDARIES",
-                    title = "Blocklists",
+                    title = "Allowlist",
                     subtitle = "Shape the apps and websites that can reach you during focus.",
                     minHeight = 136.dp,
                     badgeText = "${uiState.blocklists.size} Profiles",
@@ -378,7 +380,7 @@ private fun BlocklistListView(
                 }
             }
 
-            // YouTube Study Mode (SafeSearch & Adult Protection run silently in backend)
+            // YouTube Study Mode is independent and only runs when explicitly enabled.
             item(key = "blocklists_youtube_study") {
                 val studyOn = uiState.contentProtection.youtubeStudyModeEnabled
                 Spacer(Modifier.height(6.dp))
@@ -430,7 +432,7 @@ private fun BlocklistListView(
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
             GlassPillButton(
-                text = "Create a Blocklist",
+                text = "Create an Allowlist Profile",
                 onClick = onCreateNew,
                 testTag = "create_blocklist_button"
             )
@@ -471,7 +473,7 @@ private fun BlocklistEditorView(
                         Text("Cancel", color = g.primaryAccent, fontWeight = FontWeight.Medium)
                     }
                     Text(
-                        text = if (isNew) "Create Blocklist" else "Edit Blocklist",
+                        text = if (isNew) "Create Allowlist Profile" else "Edit Allowlist Profile",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = g.textPrimary,
                         textAlign = TextAlign.Center,
@@ -489,7 +491,7 @@ private fun BlocklistEditorView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Blocklist Name",
+                            text = "Profile Name",
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = g.textPrimary
                         )
@@ -618,7 +620,7 @@ private fun BlocklistEditorView(
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
             GlassPillButton(
-                text = if (isNew) "Create Blocklist" else "Save Blocklist",
+                text = if (isNew) "Create Profile" else "Save Profile",
                 onClick = onSave,
                 testTag = "save_blocklist_button"
             )
@@ -906,7 +908,7 @@ private fun WebFilterCategoriesView(
                 }
             }
 
-            // 16 Clean Hidden Filter Categories matching Screenshot 7
+            // User-selectable website categories (adult filtering is intentionally removed)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -915,7 +917,7 @@ private fun WebFilterCategoriesView(
                         color = g.textPrimary
                     )
                     Text(
-                        text = "Powered by regularly updated hidden domain lists and smart auto-detection.",
+                        text = "Choose categories to block, or add specific websites above. Search terms and page text are never used to block content.",
                         style = MaterialTheme.typography.bodySmall,
                         color = g.textSecondary
                     )
@@ -924,7 +926,8 @@ private fun WebFilterCategoriesView(
 
             item {
                 GlassCard(contentPadding = PaddingValues(vertical = 4.dp)) {
-                    WebsiteCategory.entries.forEachIndexed { idx, cat ->
+                    val visibleCategories = WebsiteCategory.entries.filterNot { it == WebsiteCategory.ADULT }
+                    visibleCategories.forEachIndexed { idx, cat ->
                         val enabled = cat in selectedCategories
                         Row(
                             modifier = Modifier
@@ -952,7 +955,7 @@ private fun WebFilterCategoriesView(
                                 onCheckedChange = { onToggleCategory(cat, it) }
                             )
                         }
-                        if (idx < WebsiteCategory.entries.lastIndex) {
+                        if (idx < visibleCategories.lastIndex) {
                             GlassDivider()
                         }
                     }

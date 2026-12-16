@@ -71,7 +71,6 @@ object BlockDecisionEngine {
         val allowedWebPatterns: Set<String> = emptySet(),
         val customBlockedDomains: Set<String> = emptySet(),
         val blockedWebCategories: Set<WebsiteCategory> = emptySet(),
-        val autoDetectUnknownSites: Boolean = true,
         val enableDndDuringSession: Boolean = false,
         val hideBlockedNotifications: Boolean = false
     ) {
@@ -386,7 +385,7 @@ object BlockDecisionEngine {
 
             val categoryMatch = domainIndex.containsDomain(
                 candidateHost = window.extractedHost,
-                activeCategories = snapshot.blockedWebCategories
+                activeCategories = snapshot.blockedWebCategories - WebsiteCategory.ADULT
             )
             if (categoryMatch != null) {
                 return Decision.BlockWebsite(

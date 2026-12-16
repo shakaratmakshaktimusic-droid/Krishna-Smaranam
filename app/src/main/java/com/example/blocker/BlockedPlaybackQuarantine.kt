@@ -1,13 +1,12 @@
 package com.example.blocker
 
-import com.example.domain.InAppAdultFilterEngine
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure-Kotlin thread-safe Blocked-Video & Media-Session Quarantine Latch.
  *
  * Guarantees that once a YouTube / Morphe / ReVanced / NewPipe / LibreTube video (or URL) is
- * blocked by adult, semantic, visual, or pre-load inspection:
+ * blocked by an explicit user-selected website or YouTube Study Mode rule:
  *  1. Its `videoId` and normalized `title` remain quarantined for a bounded TTL so pressing Back,
  *     switching apps, restoring a mini-player, entering PiP, or tapping back into the recently
  *     opened video IMMEDIATELY terminates playback before rendering or audio buffering resumes.
@@ -123,7 +122,7 @@ object BlockedPlaybackQuarantine {
 
     internal fun normalizeTitleKey(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
-        return InAppAdultFilterEngine.normalizeUnicodeForMatching(raw)
+        return com.example.domain.TextNormalizer.normalizeUnicodeForMatching(raw)
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(120)

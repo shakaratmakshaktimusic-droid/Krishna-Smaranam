@@ -5,26 +5,21 @@ import androidx.compose.runtime.Immutable
 /**
  * Content Protection configuration.
  *
- * Universal SafeSearch and In-App Adult/Mature-Media Protection run silently and
- * permanently in the background whenever Freedom's Accessibility Service is enabled
- * (zero UI off-switches). YouTube Study Mode remains user-configurable and
- * automatically locks against disabling or editing during Strict Mode.
+ * SafeSearch is forced on for the native Google app and supported browser search engines.
+ * YouTube is excluded from SafeSearch and remains user-configurable through Study Mode only.
+ * Smaranam does not perform AI-based adult-content inspection of page text or media.
  */
 @Immutable
 data class ContentProtectionConfig(
     val youtubeStudyModeEnabled: Boolean = false,
-    val youtubeMaskFeedCards: Boolean = false,
     val youtubeAllowShortsFromApproved: Boolean = false,
     val youtubeAllowLiveFromApproved: Boolean = true,
     val youtubeAutoSyncSubscriptionsEnabled: Boolean = false,
     val youtubeDataApiKey: String = "",
+    // Forced on by the app; there is intentionally no user-facing off switch.
     val safeSearchEnabled: Boolean = true,
-    val blockUnverifiedSearchEnginesInStrictMode: Boolean = true,
-    val inAppAdultFilterEnabled: Boolean = true,
-    val visualProtectionEnabled: Boolean = true,
-    val strictRomanticKissingEnabled: Boolean = true,
-    val blockImageSearchInStrictMode: Boolean = true,
-    val blockUnfilterableAppsInStrictMode: Boolean = true
+    val blockUnverifiedSearchEnginesInStrictMode: Boolean = false,
+    val blockImageSearchInStrictMode: Boolean = false,
 ) {
     val anyProtectionEnabled: Boolean
         get() = true
@@ -97,6 +92,8 @@ sealed class ChannelLookupState {
         val suggestedFallback: String
     ) : ChannelLookupState()
 }
+
+
 
 enum class SafeSearchEnforceMethod(val label: String) {
     URL_PARAM("Strict URL Enforcement"),

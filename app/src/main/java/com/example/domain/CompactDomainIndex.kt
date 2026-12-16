@@ -30,6 +30,7 @@ class CompactDomainIndex {
         val snapshot = categoryHashes
 
         for (category in activeCategories) {
+            if (category == WebsiteCategory.ADULT) continue
             val sortedHashes = snapshot[category]
             val learned = autoLearnedByCategory[category]
 
@@ -50,18 +51,15 @@ class CompactDomainIndex {
     }
 
     fun addAutoLearnedHash(category: WebsiteCategory, hash64: Long) {
-        val set = autoLearnedByCategory.getOrPut(category) {
-            ConcurrentHashMap.newKeySet()
-        }
-        set.add(hash64)
+        if (category == WebsiteCategory.ADULT) return
+        autoLearnedByCategory.getOrPut(category) { ConcurrentHashMap.newKeySet() }.add(hash64)
     }
 
     fun replaceAutoLearnedHashes(hashesByCategory: Map<WebsiteCategory, Set<Long>>) {
         autoLearnedByCategory.clear()
-        for ((cat, set) in hashesByCategory) {
-            val concurrent = ConcurrentHashMap.newKeySet<Long>()
-            concurrent.addAll(set)
-            autoLearnedByCategory[cat] = concurrent
+        for ((category, hashes) in hashesByCategory) {
+            if (category == WebsiteCategory.ADULT) continue
+            autoLearnedByCategory[category] = ConcurrentHashMap.newKeySet<Long>().apply { addAll(hashes) }
         }
     }
 
@@ -90,12 +88,8 @@ class CompactDomainIndex {
 
     fun totalIndexedDomainCount(): Int {
         var total = 0
-        for (arr in categoryHashes.values) {
-            total += arr.size
-        }
-        for (set in autoLearnedByCategory.values) {
-            total += set.size
-        }
+        for (arr in categoryHashes.values) total += arr.size
+        for (set in autoLearnedByCategory.values) total += set.size
         return total
     }
 

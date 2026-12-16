@@ -1,13 +1,9 @@
 package com.example
 
-import android.Manifest
-import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -42,13 +38,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WbSunny
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WbSunny
@@ -60,12 +56,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,7 +69,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -83,23 +76,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.companion.CompanionQuickSettingsTileService
 import com.example.ui.FreedomViewModel
 import com.example.ui.screens.BlocklistsScreen
 import com.example.ui.screens.SessionsScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.TodayScreen
+import com.example.ui.screens.FocusHomeScreen
 import com.example.ui.screens.YouTubeStudyManagerView
-import com.example.ui.screens.companion.CompanionAgenticOsScreen
-import com.example.ui.screens.companion.CompanionOsCallbacks
 import com.example.ui.theme.BackdropMood
 import com.example.ui.theme.ForestGlassBackdrop
 import com.example.ui.theme.FreedomGlass
 import com.example.ui.theme.FreedomMotion
 import com.example.ui.theme.FreedomTheme
 import com.example.ui.theme.rememberFreedomHaptics
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 
 private enum class FreedomTab(
     val label: String,
@@ -107,10 +95,9 @@ private enum class FreedomTab(
     val unselectedIcon: ImageVector,
     val tag: String
 ) {
-    TODAY("Today", Icons.Rounded.WbSunny, Icons.Outlined.WbSunny, "nav_today"),
-    COMPANION("Companion", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_companion"),
+    TODAY("Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
     SESSIONS("Sessions", Icons.Rounded.Flag, Icons.Outlined.Flag, "nav_sessions"),
-    BLOCKLISTS("Blocklists", Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_blocklists"),
+    BLOCKLISTS("Allowlist", Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_allowlist"),
     SETTINGS("Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
 }
 
@@ -120,196 +107,37 @@ private val DockCapsuleShape = RoundedCornerShape(20.dp)
 class MainActivity : ComponentActivity() {
 
     private val viewModel: FreedomViewModel by viewModels()
-    private val pendingNavigationIntent = MutableStateFlow<Intent?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // CRITICAL: Initialize Firebase App Check BEFORE setContent or any ViewModel / Firebase AI access.
-        com.example.companion.configureAppCheck(this, intent)
-        pendingNavigationIntent.value = intent
         enableEdgeToEdge()
         setContent {
             val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
             FreedomTheme(themeMode = themeMode) {
-                FreedomAppRoot(
-                    viewModel = viewModel,
-                    pendingIntentFlow = pendingNavigationIntent,
-                    onConsumeIntent = { pendingNavigationIntent.value = null }
-                )
+                FreedomAppRoot(viewModel = viewModel)
             }
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        pendingNavigationIntent.value = intent
     }
 
     override fun onResume() {
         super.onResume()
         viewModel.refreshPermissions()
-        viewModel.refreshDailyVerseIfNeeded()
-        viewModel.refreshDailySadhanaIfNewDay()
-        viewModel.refreshCompanionPulse()
     }
 
-    companion object {
-        const val EXTRA_OPEN_TAB = "extra_open_tab"
-        const val EXTRA_START_SEVA_FOCUS = "extra_start_seva_focus"
-    }
 }
 
 @Composable
-private fun FreedomAppRoot(
-    viewModel: FreedomViewModel,
-    pendingIntentFlow: MutableStateFlow<Intent?>,
-    onConsumeIntent: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+private fun FreedomAppRoot(viewModel: FreedomViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val companionOsState by viewModel.companionOsUiState.collectAsStateWithLifecycle()
-    val companionMemories by viewModel.companionMemories.collectAsStateWithLifecycle()
-    val pendingIntent by pendingIntentFlow.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(FreedomTab.TODAY) }
     var openBlockingSettingsDirectly by remember { mutableStateOf(false) }
     var showContentProtection by rememberSaveable { mutableStateOf(false) }
 
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        viewModel.refreshPermissions()
-        viewModel.refreshCompanionPulse()
-        if (granted) {
-            viewModel.startCompanionVoiceListening()
-        } else {
-            scope.launch {
-                snackbarHostState.showSnackbar("Microphone permission denied — you can still type commands anytime.")
-            }
-        }
-    }
-
-    LaunchedEffect(pendingIntent) {
-        val intent = pendingIntent ?: return@LaunchedEffect
-        val openTab = intent.getStringExtra(MainActivity.EXTRA_OPEN_TAB)
-        val startSeva = intent.getBooleanExtra(MainActivity.EXTRA_START_SEVA_FOCUS, false)
-        if (openTab.equals("COMPANION", ignoreCase = true)) {
-            showContentProtection = false
-            currentTab = FreedomTab.COMPANION
-        }
-        if (startSeva) {
-            showContentProtection = false
-            currentTab = FreedomTab.COMPANION
-            viewModel.startPracticalSevaFocus(30)
-        }
-        onConsumeIntent()
-    }
-
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
-    }
-
-    DisposableEffect(currentTab) {
-        viewModel.setCompanionConversationActive(currentTab == FreedomTab.COMPANION)
-        onDispose {
-            if (currentTab == FreedomTab.COMPANION) {
-                viewModel.setCompanionConversationActive(false)
-            }
-        }
-    }
-
-    val companionCallbacks = remember(viewModel, context) {
-        CompanionOsCallbacks(
-            onSubmitCommand = { viewModel.sendCompanionMessage(it) },
-            onStartListening = {
-                if (viewModel.hasCompanionMicPermission()) {
-                    viewModel.startCompanionVoiceListening()
-                } else {
-                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            },
-            onStopListening = { viewModel.stopCompanionVoiceListening() },
-            onPauseSpeaking = { viewModel.pauseCompanionSpeaking() },
-            onResumeSpeaking = { viewModel.resumeCompanionSpeaking() },
-            onStopSpeaking = { viewModel.stopCompanionSpeaking() },
-            onToggleLiveVoice = {
-                if (viewModel.hasCompanionMicPermission()) {
-                    viewModel.toggleGeminiLiveVoice()
-                } else {
-                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            },
-            onSelectVoicePersona = { viewModel.selectCompanionVoicePersona(it) },
-            onSetVoiceSpokenEnabled = { viewModel.setCompanionVoiceSpokenEnabled(it) },
-            onSetLocalVoiceTuning = { rate, pitch -> viewModel.setLocalVoiceTuning(rate, pitch) },
-            onStartPracticalSeva = { minutes -> viewModel.startPracticalSevaFocus(minutes) },
-            onRefreshDarshanVisual = { viewModel.refreshDarshanVisual() },
-            onApproveAgentStep = { viewModel.approveAgentStep() },
-            onCancelAgentTask = { viewModel.cancelAgentTask() },
-            onRetryAgentStep = { viewModel.retryAgentStep(it) },
-            onOpenManualFallback = { viewModel.openAgentManualFallback(it) },
-            onDismissAgentPlan = { viewModel.dismissAgentPlan() },
-            onExecuteProposal = { proposal ->
-                viewModel.executeApprovedCompanionAction(
-                    action = proposal,
-                    onOpenYouTubeStudy = { showContentProtection = true }
-                )
-            },
-            onSaveMemory = { id, cat, title, content, pinned ->
-                viewModel.saveCompanionMemory(id, cat, title, content, pinned)
-            },
-            onToggleMemoryPin = { viewModel.toggleCompanionMemoryPin(it) },
-            onDeleteMemory = { viewModel.deleteCompanionMemory(it) },
-            onExportMemories = {
-                scope.launch {
-                    val exportText = viewModel.buildCompanionMemoryExportText()
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, "Smaranam Local Companion Export")
-                        putExtra(Intent.EXTRA_TEXT, exportText)
-                    }
-                    runCatching {
-                        context.startActivity(Intent.createChooser(shareIntent, "Export Local Smaranam Memory"))
-                    }
-                }
-            },
-            onClearConversationHistory = { viewModel.clearCompanionConversationHistory() },
-            onSetBehavioralLearningEnabled = { viewModel.setBehavioralLearningEnabled(it) },
-            onClearLearnedRhythm = { viewModel.clearLearnedBehavioralRhythm() },
-            onSetReasoningMode = { viewModel.setCompanionReasoningMode(it) },
-            onSetDeviceProfileOverride = { viewModel.setDevicePerformanceProfileOverride(it) },
-            onImportLocalModelUri = { uri, name -> viewModel.importLocalModelUri(uri, name) },
-            onUnloadLocalModel = { viewModel.unloadLocalModel() },
-            onRemoveLocalModel = { viewModel.removeLocalModel() },
-            onUpdateAutoInvokeConfig = { viewModel.updateAutoInvokeConfig(it) },
-            onMuteAutoInvokeTwoHours = { viewModel.muteAutoInvokeTwoHours() },
-            onSetPreLoadPolicy = { viewModel.setPreLoadNetworkPolicy(it) },
-            onSetGoogleAppTabGuard = { viewModel.setGoogleAppTabGuardEnabled(it) },
-            onSetDevotionalVisualsOnline = { viewModel.setDevotionalVisualsOnlineEnabled(it) },
-            onRequestAddQuickSettingsTile = {
-                CompanionQuickSettingsTileService.requestAddTileToQuickSettings(context) { resultNote ->
-                    scope.launch {
-                        snackbarHostState.showSnackbar(resultNote)
-                    }
-                }
-            },
-            onOpenSystemSettingsAction = { action ->
-                runCatching {
-                    context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }.onFailure {
-                    scope.launch {
-                        snackbarHostState.showSnackbar("Could not open that system settings screen on this device.")
-                    }
-                }
-            },
-            onRequestMicPermission = {
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
-        )
     }
 
     val mood = when {
@@ -385,48 +213,12 @@ private fun FreedomAppRoot(
                         label = "freedom_main_tabs"
                     ) { tab ->
                         when (tab) {
-                            FreedomTab.TODAY -> TodayScreen(
+                            FreedomTab.TODAY -> FocusHomeScreen(
                                 uiState = uiState,
                                 remainingMillisFlow = viewModel.remainingMillis,
-                                dailyOfferingFlow = viewModel.dailyOfferingText,
-                                currentVerseFlow = viewModel.currentVerse,
-                                selectedScriptureFlow = viewModel.selectedScripture,
-                                isFetchingVerseFlow = viewModel.isFetchingVerse,
-                                dailySadhanaFlow = viewModel.dailySadhanaItems,
-                                onUpdateDailyOffering = { viewModel.updateDailyOffering(it) },
-                                onNextVerse = { viewModel.nextDevotionalVerse() },
-                                onSelectScripture = { viewModel.selectScripture(it) },
-                                onToggleSadhana = { viewModel.toggleSadhanaItem(it) },
-                                onAddSadhana = { viewModel.addSadhanaItem(it) },
-                                onRemoveSadhana = { viewModel.removeSadhanaItem(it) },
                                 onStartSessionClick = { currentTab = FreedomTab.SESSIONS },
-                                onOpenBlocklists = { currentTab = FreedomTab.BLOCKLISTS },
                                 onStopSession = { viewModel.stopActiveSession() },
-                                onExtendSession = { viewModel.extendActiveSession(it) },
-                                onToggleSchedule = { sched, enabled -> viewModel.toggleSchedule(sched, enabled) },
-                                onOpenSettingsPermissions = {
-                                    openBlockingSettingsDirectly = true
-                                    currentTab = FreedomTab.SETTINGS
-                                },
-                                onOpenContentProtection = { showContentProtection = true },
-                                companionPulseFlow = viewModel.companionPulse,
-                                onOpenCompanion = { currentTab = FreedomTab.COMPANION },
-                                onCompanionFeedback = { helpful, kind ->
-                                    viewModel.recordCompanionFeedback(helpful, kind)
-                                },
-                                onApproveCompanionAction = { action ->
-                                    viewModel.executeApprovedCompanionAction(
-                                        action = action,
-                                        onOpenResearch = { currentTab = FreedomTab.COMPANION },
-                                        onOpenYouTubeStudy = { showContentProtection = true }
-                                    )
-                                }
-                            )
-
-                            FreedomTab.COMPANION -> CompanionAgenticOsScreen(
-                                uiState = companionOsState,
-                                callbacks = companionCallbacks,
-                                contentPadding = PaddingValues(bottom = 16.dp)
+                                onOpenSessions = { currentTab = FreedomTab.SESSIONS }
                             )
 
                             FreedomTab.SESSIONS -> SessionsScreen(
@@ -460,8 +252,6 @@ private fun FreedomAppRoot(
                             FreedomTab.SETTINGS -> SettingsScreen(
                                 uiState = uiState,
                                 permissionChecker = viewModel.permissionChecker,
-                                visualStatsFlow = viewModel.visualRuntimeStats,
-                                mediaProjectionBurstActiveFlow = viewModel.mediaProjectionBurstActive,
                                 openBlockingDirectly = openBlockingSettingsDirectly,
                                 onConsumeOpenBlockingDirectly = { openBlockingSettingsDirectly = false },
                                 onRefreshPermissions = { viewModel.refreshPermissions() },
@@ -470,12 +260,8 @@ private fun FreedomAppRoot(
                                 onSetDndEnabled = { viewModel.setDndEnabled(it) },
                                 onSetDndMode = { viewModel.setDndMode(it) },
                                 onSetHideNotifications = { viewModel.setHideBlockedNotifications(it) },
-                                onSetStrictRomanticKissing = { viewModel.setStrictRomanticKissingEnabled(it) },
-                                onSetAutoDetectUnknownSites = { viewModel.setAutoDetectUnknownSites(it) },
                                 onSetFilterFrequency = { viewModel.setFilterUpdateFrequency(it) },
                                 onUpdateFiltersNow = { viewModel.updateFilterListsNow() },
-                                companionMemoryCount = companionMemories.size,
-                                onOpenCompanionSettings = { currentTab = FreedomTab.COMPANION }
                             )
                         }
                     }
@@ -486,7 +272,7 @@ private fun FreedomAppRoot(
 }
 
 /**
- * Floating frosted glass 5-tab bottom dock with GPU-translated sliding active capsule
+ * Floating frosted glass 4-tab bottom dock with GPU-translated sliding active capsule
  * (zero layout invalidations during tab switches).
  */
 @Composable

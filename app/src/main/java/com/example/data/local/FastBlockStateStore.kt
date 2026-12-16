@@ -60,7 +60,6 @@ class FastBlockStateStore(context: Context) {
                 allowedWebPatterns = prefs.getStringSet(KEY_ALLOWED_WEB_PATTERNS, emptySet())?.toSet() ?: emptySet(),
                 customBlockedDomains = prefs.getStringSet(KEY_CUSTOM_BLOCKED_DOMAINS, emptySet())?.toSet() ?: emptySet(),
                 blockedWebCategories = WebsiteCategory.parseCsv(prefs.getString(KEY_BLOCKED_WEB_CATS, "") ?: ""),
-                autoDetectUnknownSites = prefs.getBoolean(KEY_AUTO_DETECT_UNKNOWN, true),
                 enableDndDuringSession = prefs.getBoolean(KEY_DND_ENABLED, false),
                 hideBlockedNotifications = prefs.getBoolean(KEY_HIDE_NOTIFS_ENABLED, false)
             )
@@ -189,14 +188,6 @@ class FastBlockStateStore(context: Context) {
         cachedSnapshot = null
     }
 
-    fun isAutoDetectUnknownSitesEnabled(): Boolean =
-        prefs.getBoolean(KEY_AUTO_DETECT_UNKNOWN, true)
-
-    fun setAutoDetectUnknownSitesEnabled(enabled: Boolean) = synchronized(stateLock) {
-        prefs.edit().putBoolean(KEY_AUTO_DETECT_UNKNOWN, enabled).apply()
-        cachedSnapshot = null
-    }
-
     fun getFilterUpdateFrequency(): FilterUpdateFrequency =
         FilterUpdateFrequency.fromId(prefs.getString(KEY_FILTER_UPDATE_FREQ, FilterUpdateFrequency.DAILY.id))
 
@@ -216,10 +207,6 @@ class FastBlockStateStore(context: Context) {
 
     @Volatile
     private var cachedApprovedChannels: com.example.domain.YouTubeStudyEngine.ApprovedChannelSnapshot? = null
-
-    @Volatile
-    private var cachedSafeSearchRules: List<com.example.domain.SafeSearchProviderRule> =
-        com.example.domain.SafeSearchEngine.DEFAULT_PROVIDER_RULES
 
     @Volatile
     private var cachedGuidedSubscriptionScanUntilMs: Long = Long.MIN_VALUE
@@ -244,18 +231,10 @@ class FastBlockStateStore(context: Context) {
             cachedContentProtectionConfig?.let { return it }
             val loaded = com.example.domain.ContentProtectionConfig(
                 youtubeStudyModeEnabled = prefs.getBoolean(KEY_YT_STUDY_MODE, false),
-                youtubeMaskFeedCards = false,
                 youtubeAllowShortsFromApproved = prefs.getBoolean(KEY_YT_ALLOW_SHORTS, false),
                 youtubeAllowLiveFromApproved = prefs.getBoolean(KEY_YT_ALLOW_LIVE_V2, true),
                 youtubeAutoSyncSubscriptionsEnabled = prefs.getBoolean(KEY_YT_AUTO_SYNC_SUBSCRIPTIONS, false),
                 youtubeDataApiKey = prefs.getString(KEY_YT_API_KEY, "") ?: "",
-                safeSearchEnabled = true,
-                blockUnverifiedSearchEnginesInStrictMode = true,
-                inAppAdultFilterEnabled = true,
-                visualProtectionEnabled = true,
-                strictRomanticKissingEnabled = true,
-                blockImageSearchInStrictMode = true,
-                blockUnfilterableAppsInStrictMode = true
             )
             cachedContentProtectionConfig = loaded
             return loaded
@@ -263,33 +242,19 @@ class FastBlockStateStore(context: Context) {
     }
 
     fun writeContentProtectionConfig(config: com.example.domain.ContentProtectionConfig) = synchronized(stateLock) {
-        val enforced = config.copy(
-            youtubeMaskFeedCards = false,
-            safeSearchEnabled = true,
-            blockUnverifiedSearchEnginesInStrictMode = true,
-            inAppAdultFilterEnabled = true,
-            visualProtectionEnabled = true,
-            strictRomanticKissingEnabled = true,
-            blockImageSearchInStrictMode = true,
-            blockUnfilterableAppsInStrictMode = true
-        )
+        val enforced = config.copy(safeSearchEnabled = true)
         prefs.edit()
             .putBoolean(KEY_YT_STUDY_MODE, enforced.youtubeStudyModeEnabled)
-            .putBoolean(KEY_YT_MASK_FEED_CARDS, false)
             .putBoolean(KEY_YT_ALLOW_SHORTS, enforced.youtubeAllowShortsFromApproved)
             .putBoolean(KEY_YT_ALLOW_LIVE_V2, enforced.youtubeAllowLiveFromApproved)
             .putBoolean(KEY_YT_AUTO_SYNC_SUBSCRIPTIONS, enforced.youtubeAutoSyncSubscriptionsEnabled)
             .putString(KEY_YT_API_KEY, enforced.youtubeDataApiKey.trim())
-            .putBoolean(KEY_SAFE_SEARCH_ENABLED, true)
-            .putBoolean(KEY_BLOCK_UNVERIFIED_SEARCH, true)
-            .putBoolean(KEY_IN_APP_ADULT_FILTER, true)
-            .putBoolean(KEY_VISUAL_PROTECTION_ENABLED, true)
-            .putBoolean(KEY_STRICT_ROMANTIC_KISSING, true)
-            .putBoolean(KEY_BLOCK_IMAGE_SEARCH_STRICT, true)
-            .putBoolean(KEY_BLOCK_UNFILTERABLE_APPS_STRICT, true)
             .apply()
         cachedContentProtectionConfig = enforced
     }
+
+    fun getSafeSearchRules(): List<com.example.domain.SafeSearchProviderRule> =
+        com.example.domain.SafeSearchEngine.DEFAULT_PROVIDER_RULES
 
     fun readApprovedChannelsSnapshot(): com.example.domain.YouTubeStudyEngine.ApprovedChannelSnapshot {
         cachedApprovedChannels?.let { return it }
@@ -354,14 +319,6 @@ class FastBlockStateStore(context: Context) {
         val pairs = updatedMap.entries.take(300).map { "${it.key}|${it.value}" }.toSet()
         prefs.edit().putStringSet(KEY_YT_VIDEO_CACHE_PAIRS, pairs).apply()
         cachedApprovedChannels = current.copy(videoToChannelIdCache = updatedMap)
-    }
-
-    fun getSafeSearchRules(): List<com.example.domain.SafeSearchProviderRule> = cachedSafeSearchRules
-
-    fun updateSafeSearchRulesInMemory(rules: List<com.example.domain.SafeSearchProviderRule>) {
-        if (rules.isNotEmpty()) {
-            cachedSafeSearchRules = rules
-        }
     }
 
     // -------------------------------------------------------------------------
@@ -493,211 +450,6 @@ class FastBlockStateStore(context: Context) {
         )
     }
 
-    // -------------------------------------------------------------------------
-    // Autonomous Companion Preferences & Cooldowns (Offline-First, Zero Cloud)
-    // -------------------------------------------------------------------------
-
-    fun readCompanionAutonomyConfig(): com.example.companion.CompanionAutonomyConfig {
-        return com.example.companion.CompanionAutonomyConfig(
-            proactiveGuidanceEnabled = prefs.getBoolean(KEY_COMPANION_PROACTIVE_ENABLED, true),
-            quietHoursStartHour = prefs.getInt(KEY_COMPANION_QUIET_START, 22).coerceIn(0, 23),
-            quietHoursEndHour = prefs.getInt(KEY_COMPANION_QUIET_END, 5).coerceIn(0, 23),
-            minNudgeIntervalMinutes = prefs.getInt(KEY_COMPANION_MIN_COOLDOWN_MIN, 90).coerceIn(30, 360),
-            onlineResearchEnabled = prefs.getBoolean(KEY_COMPANION_ONLINE_RESEARCH, true),
-            batteryAwareThrottling = prefs.getBoolean(KEY_COMPANION_BATTERY_THROTTLE, true)
-        )
-    }
-
-    fun writeCompanionAutonomyConfig(config: com.example.companion.CompanionAutonomyConfig) {
-        prefs.edit()
-            .putBoolean(KEY_COMPANION_PROACTIVE_ENABLED, config.proactiveGuidanceEnabled)
-            .putInt(KEY_COMPANION_QUIET_START, config.quietHoursStartHour.coerceIn(0, 23))
-            .putInt(KEY_COMPANION_QUIET_END, config.quietHoursEndHour.coerceIn(0, 23))
-            .putInt(KEY_COMPANION_MIN_COOLDOWN_MIN, config.minNudgeIntervalMinutes.coerceIn(30, 360))
-            .putBoolean(KEY_COMPANION_ONLINE_RESEARCH, config.onlineResearchEnabled)
-            .putBoolean(KEY_COMPANION_BATTERY_THROTTLE, config.batteryAwareThrottling)
-            .apply()
-    }
-
-    fun getLastCompanionNudgeAtMs(): Long = prefs.getLong(KEY_COMPANION_LAST_NUDGE_MS, 0L)
-
-    fun setLastCompanionNudgeAtMs(timestampMs: Long) {
-        prefs.edit().putLong(KEY_COMPANION_LAST_NUDGE_MS, timestampMs.coerceAtLeast(0L)).apply()
-    }
-
-    fun getReasoningBackendMode(): com.example.companion.ReasoningBackendMode =
-        com.example.companion.ReasoningBackendMode.fromId(
-            prefs.getString(
-                KEY_COMPANION_REASONING_MODE_V2,
-                com.example.companion.ReasoningBackendMode.LOCAL_ONLY.id
-            )
-        )
-
-    fun setReasoningBackendMode(mode: com.example.companion.ReasoningBackendMode) {
-        prefs.edit().putString(KEY_COMPANION_REASONING_MODE_V2, mode.id).apply()
-    }
-
-    fun isCompanionVoiceSpokenEnabled(): Boolean =
-        prefs.getBoolean(KEY_COMPANION_VOICE_SPOKEN, true)
-
-    fun setCompanionVoiceSpokenEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_COMPANION_VOICE_SPOKEN, enabled).apply()
-    }
-
-    fun getCompanionVoicePersona(): com.example.companion.CompanionVoicePersona =
-        com.example.companion.CompanionVoicePersona.fromId(
-            prefs.getString(
-                KEY_COMPANION_VOICE_PERSONA,
-                com.example.companion.CompanionVoicePersona.CHARON.voiceId
-            )
-        )
-
-    fun setCompanionVoicePersona(persona: com.example.companion.CompanionVoicePersona) {
-        prefs.edit().putString(KEY_COMPANION_VOICE_PERSONA, persona.voiceId).apply()
-    }
-
-    fun getLocalVoiceSpeechRate(): Float =
-        prefs.getFloat(KEY_LOCAL_VOICE_RATE, 0.96f).coerceIn(0.65f, 1.35f)
-
-    fun setLocalVoiceSpeechRate(rate: Float) {
-        prefs.edit().putFloat(KEY_LOCAL_VOICE_RATE, rate.coerceIn(0.65f, 1.35f)).apply()
-    }
-
-    fun getLocalVoicePitch(): Float =
-        prefs.getFloat(KEY_LOCAL_VOICE_PITCH, 0.98f).coerceIn(0.75f, 1.25f)
-
-    fun setLocalVoicePitch(pitch: Float) {
-        prefs.edit().putFloat(KEY_LOCAL_VOICE_PITCH, pitch.coerceIn(0.75f, 1.25f)).apply()
-    }
-
-    fun getDevicePerformanceProfileOverride(): com.example.companion.DevicePerformanceProfile =
-        com.example.companion.DevicePerformanceProfile.fromId(
-            prefs.getString(KEY_DEVICE_PERF_PROFILE, com.example.companion.DevicePerformanceProfile.AUTO.id)
-        )
-
-    fun setDevicePerformanceProfileOverride(profile: com.example.companion.DevicePerformanceProfile) {
-        prefs.edit().putString(KEY_DEVICE_PERF_PROFILE, profile.id).apply()
-    }
-
-    fun getPreLoadNetworkPolicy(): com.example.companion.PreLoadNetworkPolicy =
-        com.example.companion.PreLoadNetworkPolicy.fromId(
-            prefs.getString(KEY_PRELOAD_NETWORK_POLICY, com.example.companion.PreLoadNetworkPolicy.AUTO.id)
-        )
-
-    fun setPreLoadNetworkPolicy(policy: com.example.companion.PreLoadNetworkPolicy) {
-        prefs.edit().putString(KEY_PRELOAD_NETWORK_POLICY, policy.id).apply()
-    }
-
-    fun isGoogleAppTabGuardEnabled(): Boolean =
-        prefs.getBoolean(KEY_GOOGLE_APP_TAB_GUARD, true)
-
-    fun setGoogleAppTabGuardEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_GOOGLE_APP_TAB_GUARD, enabled).apply()
-    }
-
-    fun isDevotionalVisualsOnlineEnabled(): Boolean =
-        prefs.getBoolean(KEY_DEVOTIONAL_VISUALS_ONLINE, true)
-
-    fun setDevotionalVisualsOnlineEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_DEVOTIONAL_VISUALS_ONLINE, enabled).apply()
-    }
-
-    fun isBehavioralLearningEnabled(): Boolean =
-        prefs.getBoolean(KEY_BEHAVIORAL_LEARNING_ENABLED, true)
-
-    fun setBehavioralLearningEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_BEHAVIORAL_LEARNING_ENABLED, enabled).apply()
-    }
-
-    fun getOptionalLocalModelPath(): String =
-        prefs.getString(KEY_OPTIONAL_LOCAL_MODEL_PATH, "").orEmpty()
-
-    fun setOptionalLocalModelPath(path: String) {
-        prefs.edit().putString(KEY_OPTIONAL_LOCAL_MODEL_PATH, path.trim()).apply()
-    }
-
-    fun readAutoInvokeConfig(): com.example.companion.AutoInvokeConfig {
-        return com.example.companion.AutoInvokeConfig(
-            enabled = prefs.getBoolean(KEY_AUTOINVOKE_ENABLED, true),
-            spokenVoiceEnabled = prefs.getBoolean(KEY_AUTOINVOKE_VOICE_ENABLED, true),
-            attachmentThresholdMinutes = prefs.getInt(KEY_AUTOINVOKE_ATTACHMENT_MIN, 25).coerceIn(10, 90),
-            cooldownMinutes = prefs.getInt(KEY_AUTOINVOKE_COOLDOWN_MIN, 35).coerceIn(10, 180),
-            quietHoursStartHour = prefs.getInt(KEY_COMPANION_QUIET_START, 22).coerceIn(0, 23),
-            quietHoursEndHour = prefs.getInt(KEY_COMPANION_QUIET_END, 5).coerceIn(0, 23),
-            mutedUntilWallMs = prefs.getLong(KEY_AUTOINVOKE_MUTED_UNTIL_MS, 0L).coerceAtLeast(0L)
-        )
-    }
-
-    fun writeAutoInvokeConfig(config: com.example.companion.AutoInvokeConfig) {
-        prefs.edit()
-            .putBoolean(KEY_AUTOINVOKE_ENABLED, config.enabled)
-            .putBoolean(KEY_AUTOINVOKE_VOICE_ENABLED, config.spokenVoiceEnabled)
-            .putInt(KEY_AUTOINVOKE_ATTACHMENT_MIN, config.attachmentThresholdMinutes.coerceIn(10, 90))
-            .putInt(KEY_AUTOINVOKE_COOLDOWN_MIN, config.cooldownMinutes.coerceIn(10, 180))
-            .putInt(KEY_COMPANION_QUIET_START, config.quietHoursStartHour.coerceIn(0, 23))
-            .putInt(KEY_COMPANION_QUIET_END, config.quietHoursEndHour.coerceIn(0, 23))
-            .putLong(KEY_AUTOINVOKE_MUTED_UNTIL_MS, config.mutedUntilWallMs.coerceAtLeast(0L))
-            .apply()
-    }
-
-    fun getLastAutoInvokeAtMs(): Long = prefs.getLong(KEY_AUTOINVOKE_LAST_MS, 0L)
-
-    fun setLastAutoInvokeAtMs(timestampMs: Long) {
-        prefs.edit().putLong(KEY_AUTOINVOKE_LAST_MS, timestampMs.coerceAtLeast(0L)).apply()
-    }
-
-    fun getPracticalSevaCountToday(todayKey: String): Int {
-        val stored = prefs.getString(KEY_SEVA_DAY_KEY, "").orEmpty()
-        return if (stored == todayKey) prefs.getInt(KEY_SEVA_COUNT_TODAY, 0) else 0
-    }
-
-    fun incrementPracticalSevaToday(todayKey: String): Int = synchronized(stateLock) {
-        val next = getPracticalSevaCountToday(todayKey) + 1
-        prefs.edit()
-            .putString(KEY_SEVA_DAY_KEY, todayKey)
-            .putInt(KEY_SEVA_COUNT_TODAY, next)
-            .apply()
-        next
-    }
-
-    fun readOutboundTelemetryToday(todayKey: String): com.example.companion.OutboundTelemetryCounters = synchronized(stateLock) {
-        val stored = prefs.getString(KEY_TELEMETRY_DAY_KEY, "").orEmpty()
-        if (stored != todayKey) {
-            return com.example.companion.OutboundTelemetryCounters(dateKey = todayKey)
-        }
-        com.example.companion.OutboundTelemetryCounters(
-            dateKey = todayKey,
-            preLoadChecksToday = prefs.getInt(KEY_TELEMETRY_PRELOAD, 0),
-            devotionalImagesToday = prefs.getInt(KEY_TELEMETRY_IMAGES, 0),
-            cloudAiCallsToday = prefs.getInt(KEY_TELEMETRY_CLOUD, 0),
-            firewallBlockedSecretsToday = prefs.getInt(KEY_TELEMETRY_FIREWALL, 0)
-        )
-    }
-
-    fun recordOutboundTelemetry(
-        todayKey: String,
-        addPreLoad: Int = 0,
-        addDevotionalImage: Int = 0,
-        addCloudAi: Int = 0,
-        addFirewallBlocked: Int = 0
-    ): com.example.companion.OutboundTelemetryCounters = synchronized(stateLock) {
-        val current = readOutboundTelemetryToday(todayKey)
-        val updated = current.copy(
-            preLoadChecksToday = (current.preLoadChecksToday + addPreLoad).coerceAtLeast(0),
-            devotionalImagesToday = (current.devotionalImagesToday + addDevotionalImage).coerceAtLeast(0),
-            cloudAiCallsToday = (current.cloudAiCallsToday + addCloudAi).coerceAtLeast(0),
-            firewallBlockedSecretsToday = (current.firewallBlockedSecretsToday + addFirewallBlocked).coerceAtLeast(0)
-        )
-        prefs.edit()
-            .putString(KEY_TELEMETRY_DAY_KEY, todayKey)
-            .putInt(KEY_TELEMETRY_PRELOAD, updated.preLoadChecksToday)
-            .putInt(KEY_TELEMETRY_IMAGES, updated.devotionalImagesToday)
-            .putInt(KEY_TELEMETRY_CLOUD, updated.cloudAiCallsToday)
-            .putInt(KEY_TELEMETRY_FIREWALL, updated.firewallBlockedSecretsToday)
-            .apply()
-        updated
-    }
-
     companion object {
         private const val PREFS_NAME = "freedom_fast_block_state_v3"
         private const val KEY_IS_ACTIVE = "is_active"
@@ -719,25 +471,16 @@ class FastBlockStateStore(context: Context) {
         private const val KEY_DND_ENABLED = "dnd_enabled"
         private const val KEY_DND_MODE = "dnd_mode"
         private const val KEY_HIDE_NOTIFS_ENABLED = "hide_notifs_enabled"
-        private const val KEY_AUTO_DETECT_UNKNOWN = "auto_detect_unknown"
         private const val KEY_FILTER_UPDATE_FREQ = "filter_update_freq"
         private const val KEY_LAST_FILTER_SYNC_MS = "last_filter_sync_ms"
 
         // Content Protection Keys
         private const val KEY_YT_STUDY_MODE = "cp_yt_study_mode"
-        private const val KEY_YT_MASK_FEED_CARDS = "cp_yt_mask_feed_cards"
         private const val KEY_YT_ALLOW_SHORTS = "cp_yt_allow_shorts"
         private const val KEY_YT_ALLOW_LIVE_V2 = "cp_yt_allow_live_v2"
         private const val KEY_YT_AUTO_SYNC_SUBSCRIPTIONS = "cp_yt_auto_sync_subscriptions"
         private const val KEY_YT_GUIDED_SCAN_UNTIL_MS = "cp_yt_guided_scan_until_ms"
         private const val KEY_YT_API_KEY = "cp_yt_api_key"
-        private const val KEY_SAFE_SEARCH_ENABLED = "cp_safe_search_enabled"
-        private const val KEY_BLOCK_UNVERIFIED_SEARCH = "cp_block_unverified_search"
-        private const val KEY_IN_APP_ADULT_FILTER = "cp_in_app_adult_filter"
-        private const val KEY_VISUAL_PROTECTION_ENABLED = "cp_visual_protection_enabled"
-        private const val KEY_STRICT_ROMANTIC_KISSING = "cp_strict_romantic_kissing"
-        private const val KEY_BLOCK_IMAGE_SEARCH_STRICT = "cp_block_image_search_strict"
-        private const val KEY_BLOCK_UNFILTERABLE_APPS_STRICT = "cp_block_unfilterable_apps_strict"
         private const val KEY_APPROVED_YT_IDS = "cp_approved_yt_ids"
         private const val KEY_APPROVED_YT_HANDLES = "cp_approved_yt_handles"
         private const val KEY_APPROVED_YT_TITLES = "cp_approved_yt_titles"
@@ -756,37 +499,5 @@ class FastBlockStateStore(context: Context) {
         private const val VERSE_SEP = "\u001F"
         private const val VERSE_NL = "\u001E"
 
-        // Autonomous Companion & Agentic OS Config Keys
-        private const val KEY_COMPANION_PROACTIVE_ENABLED = "companion_proactive_enabled"
-        private const val KEY_COMPANION_QUIET_START = "companion_quiet_start_hour"
-        private const val KEY_COMPANION_QUIET_END = "companion_quiet_end_hour"
-        private const val KEY_COMPANION_MIN_COOLDOWN_MIN = "companion_min_cooldown_min"
-        private const val KEY_COMPANION_ONLINE_RESEARCH = "companion_online_research"
-        private const val KEY_COMPANION_BATTERY_THROTTLE = "companion_battery_throttle"
-        private const val KEY_COMPANION_LAST_NUDGE_MS = "companion_last_nudge_ms"
-        private const val KEY_COMPANION_REASONING_MODE_V2 = "companion_reasoning_mode_v2_local_default"
-        private const val KEY_COMPANION_VOICE_SPOKEN = "companion_voice_spoken_v1"
-        private const val KEY_COMPANION_VOICE_PERSONA = "companion_voice_persona_v1"
-        private const val KEY_LOCAL_VOICE_RATE = "companion_local_voice_rate_v1"
-        private const val KEY_LOCAL_VOICE_PITCH = "companion_local_voice_pitch_v1"
-        private const val KEY_DEVICE_PERF_PROFILE = "companion_device_perf_profile_v1"
-        private const val KEY_PRELOAD_NETWORK_POLICY = "companion_preload_net_policy_v1"
-        private const val KEY_GOOGLE_APP_TAB_GUARD = "companion_google_app_tab_guard_v1"
-        private const val KEY_DEVOTIONAL_VISUALS_ONLINE = "companion_devotional_visuals_online_v1"
-        private const val KEY_BEHAVIORAL_LEARNING_ENABLED = "companion_behavioral_learning_v1"
-        private const val KEY_OPTIONAL_LOCAL_MODEL_PATH = "companion_optional_local_model_path_v1"
-        private const val KEY_AUTOINVOKE_ENABLED = "companion_autoinvoke_enabled_v1"
-        private const val KEY_AUTOINVOKE_VOICE_ENABLED = "companion_autoinvoke_voice_v1"
-        private const val KEY_AUTOINVOKE_ATTACHMENT_MIN = "companion_autoinvoke_attach_min_v1"
-        private const val KEY_AUTOINVOKE_COOLDOWN_MIN = "companion_autoinvoke_cooldown_min_v1"
-        private const val KEY_AUTOINVOKE_MUTED_UNTIL_MS = "companion_autoinvoke_muted_until_v1"
-        private const val KEY_AUTOINVOKE_LAST_MS = "companion_autoinvoke_last_ms_v1"
-        private const val KEY_SEVA_DAY_KEY = "companion_seva_day_key_v1"
-        private const val KEY_SEVA_COUNT_TODAY = "companion_seva_count_today_v1"
-        private const val KEY_TELEMETRY_DAY_KEY = "companion_telemetry_day_key_v1"
-        private const val KEY_TELEMETRY_PRELOAD = "companion_telemetry_preload_v1"
-        private const val KEY_TELEMETRY_IMAGES = "companion_telemetry_images_v1"
-        private const val KEY_TELEMETRY_CLOUD = "companion_telemetry_cloud_v1"
-        private const val KEY_TELEMETRY_FIREWALL = "companion_telemetry_firewall_v1"
     }
 }

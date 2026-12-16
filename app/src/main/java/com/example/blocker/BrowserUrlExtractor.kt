@@ -2,7 +2,6 @@ package com.example.blocker
 
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.domain.DomainBlockMatcher
-import com.example.vision.VisualRegionAnalyzer
 
 /**
  * Zero-VPN browser, Chrome Custom Tab, and embedded in-app WebView extractor.
@@ -12,9 +11,7 @@ import com.example.vision.VisualRegionAnalyzer
  *  - Extracts both normalized hostname and normalized host+path URL (for Website Allowlist path rules).
  *  - Detects embedded android.webkit.WebView surfaces so Full Internet Browsing Block
  *    catches links clicked inside other apps without requiring a VPN.
- *  - Collects a strictly bounded (~40 short text snippets) page-header sample ONLY when
- *    UnknownSiteClassifier needs to score a newly navigated unknown domain.
- */
+ * */
 object BrowserUrlExtractor {
 
     data class WebInspectionResult(
@@ -467,9 +464,9 @@ object BrowserUrlExtractor {
 
     /**
      * Collects a strictly bounded sample (max 48 short snippets) of visible text and
-     * contentDescription nodes for UnknownSiteClassifier and InAppAdultFilterEngine.
+     * contentDescription nodes for YouTube Study Mode and website-policy checks.
      * Reaches deep enough into Chrome/browser WebView DOM hierarchies (depth <= 16)
-     * while preserving short maturity badges ("R", "A", "18+") and truncating long paragraphs.
+     * while bounding the number and size of collected snippets.
      */
     fun collectBoundedPageSnippets(root: AccessibilityNodeInfo?, maxSnippets: Int = 48): List<String> {
         if (root == null) return emptyList()
@@ -536,72 +533,6 @@ object BrowserUrlExtractor {
 
             if (depth < 8 && out.size < maxCards) {
                 val count = node.childCount.coerceAtMost(10)
-                for (i in 0 until count) {
-                    node.getChild(i)?.let { queue.add(it to depth + 1) }
-                }
-            }
-        }
-        return out
-    }
-
-    /**
-     * Extracts visible image, thumbnail, and preview container bounds from the live Accessibility
-     * tree so [com.example.vision.OnDeviceVisualClassifier] can inspect individual thumbnails at
-     * full 224x224 resolution before falling back to its overlapping 3x3 grid.
-     */
-    fun collectVisibleImageRegions(
-        root: AccessibilityNodeInfo?,
-        screenWidth: Int,
-        screenHeight: Int,
-        maxRegions: Int = 9
-    ): List<VisualRegionAnalyzer.PixelRect> {
-        if (root == null || screenWidth <= 0 || screenHeight <= 0 || maxRegions <= 0) {
-            return emptyList()
-        }
-        val out = ArrayList<VisualRegionAnalyzer.PixelRect>(maxRegions)
-        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
-        queue.add(root to 0)
-        var visited = 0
-        val rect = android.graphics.Rect()
-        val minW = (screenWidth * 0.16f).toInt().coerceAtLeast(64)
-        val minH = (screenHeight * 0.08f).toInt().coerceAtLeast(64)
-        val maxArea = (screenWidth.toLong() * screenHeight.toLong() * 82L) / 100L
-        val topSafe = (screenHeight * 0.06f).toInt()
-        val bottomSafe = (screenHeight * 0.94f).toInt()
-
-        while (queue.isNotEmpty() && out.size < maxRegions && visited < 140) {
-            val (node, depth) = queue.removeFirst()
-            visited++
-
-            val cls = node.className?.toString().orEmpty()
-            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-            val looksLikeImage = cls.contains("Image", ignoreCase = true) ||
-                viewId.contains("image") ||
-                viewId.contains("thumb") ||
-                viewId.contains("photo") ||
-                viewId.contains("preview") ||
-                viewId.contains("poster") ||
-                viewId.contains("media") ||
-                desc.contains("image") ||
-                desc.contains("photo")
-
-            if (looksLikeImage && depth >= 2) {
-                node.getBoundsInScreen(rect)
-                val l = rect.left.coerceIn(0, screenWidth)
-                val t = rect.top.coerceIn(topSafe, bottomSafe)
-                val r = rect.right.coerceIn(0, screenWidth)
-                val b = rect.bottom.coerceIn(topSafe, bottomSafe)
-                val w = r - l
-                val h = b - t
-                val area = w.toLong() * h.toLong()
-                if (w >= minW && h >= minH && area in 1L..maxArea) {
-                    out.add(VisualRegionAnalyzer.PixelRect(l, t, r, b, fromAccessibility = true))
-                }
-            }
-
-            if (depth < 12 && out.size < maxRegions) {
-                val count = node.childCount.coerceAtMost(12)
                 for (i in 0 until count) {
                     node.getChild(i)?.let { queue.add(it to depth + 1) }
                 }

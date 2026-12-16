@@ -203,7 +203,7 @@ object YouTubeStudyEngine {
             .trimEnd('.', ',', '·', '•', '-', '–', '—', ':')
             .trim()
         // Unicode NFKC + Latin diacritic folding so "Śrīla Prabhupāda" matches "Srila Prabhupada"
-        cleaned = InAppAdultFilterEngine.normalizeUnicodeForMatching(cleaned)
+        cleaned = TextNormalizer.normalizeUnicodeForMatching(cleaned)
             .replace(WHITESPACE_REGEX, " ")
             .trim()
         if (cleaned.isEmpty() || isLikelyMetricOrTimestamp(cleaned)) return ""
@@ -649,135 +649,6 @@ object YouTubeStudyEngine {
                 }
             }
         }
-    }
-
-    /**
-     * Pure decision helper for silent always-on Adult / Mature-Media protection inside YouTube,
-     * Morphe YT, and YouTube ReVanced:
-     *  - On active players (WATCH_PLAYER, LIVE_PLAYER, SHORTS_PLAYER, MINI_PLAYER): evaluates
-     *    the active video title + visible snippets + card labels and returns an IN-APP cut action.
-     *    Approved channels NEVER receive a blanket bypass for explicit/nude/mature media (spiritual
-     *    & anti-addiction recovery context is evaluated consistently inside InAppAdultFilterEngine).
-     *  - On an active Search Results screen (`isSearchResultsScreen`): evaluates combined search
-     *    query + visible result cards / playlist titles / thumbnail labels so ambiguous queries
-     *    like "naked" paired with explicit cards ("Nude Artistic Photoshoot", "Nude Art") cut
-     *    cleanly before opening a video, while safe educational results ("Naked Mole Rat",
-     *    "The Naked Truth About History") remain allowed.
-     *  - On Playlist screens (`isPlaylistScreen`): evaluates playlist title + visible item cards.
-     *  - On non-History Feed / Recommendations (`visibleCardSnippets` present & not Watch History):
-     *    cuts only when visible recommendation cards contain clear disallowed content.
-     *  - On Watch History / Library / You / Profile (`isWatchHistoryOrProfileScreen` or Watch
-     *    History header markers): ALWAYS returns `null` so old thumbnails NEVER bounce-exit Morphe YT.
-     */
-    fun evaluateInAppAdultCutAction(
-        screenMode: ScreenMode,
-        activeVideoTitle: String?,
-        activeSearchQuery: String?,
-        isSearchResultsScreen: Boolean,
-        visibleSnippets: List<String>,
-        isApprovedYouTubeChannel: Boolean,
-        isPlaylistScreen: Boolean = false,
-        isWatchHistoryOrProfileScreen: Boolean = false,
-        visibleCardSnippets: List<String> = emptyList()
-    ): PlaybackCutAction? {
-        val combinedSnippets = mergeSnippetsForEvaluation(visibleSnippets, visibleCardSnippets)
-
-        return when (screenMode) {
-            ScreenMode.WATCH_PLAYER,
-            ScreenMode.LIVE_PLAYER -> {
-                val res = InAppAdultFilterEngine.evaluateActiveContent(
-                    urlOrQuery = activeVideoTitle,
-                    visibleSnippets = combinedSnippets,
-                    isApprovedYouTubeChannel = isApprovedYouTubeChannel
-                )
-                if (res.isFlagged) PlaybackCutAction.CLOSE_WATCH_AND_MINIPLAYER else null
-            }
-
-            ScreenMode.MINI_PLAYER -> {
-                val res = InAppAdultFilterEngine.evaluateActiveContent(
-                    urlOrQuery = activeVideoTitle,
-                    visibleSnippets = combinedSnippets,
-                    isApprovedYouTubeChannel = isApprovedYouTubeChannel
-                )
-                if (res.isFlagged) PlaybackCutAction.CLOSE_MINIPLAYER_ONLY else null
-            }
-
-            ScreenMode.SHORTS_PLAYER -> {
-                val res = InAppAdultFilterEngine.evaluateActiveContent(
-                    urlOrQuery = activeVideoTitle,
-                    visibleSnippets = combinedSnippets,
-                    isApprovedYouTubeChannel = isApprovedYouTubeChannel
-                )
-                if (res.isFlagged) PlaybackCutAction.EXIT_SHORTS_TO_HOME else null
-            }
-
-            ScreenMode.FEED_OR_SEARCH,
-            ScreenMode.CHANNEL_PAGE -> {
-                // Hard invariant: NEVER fire Back on Watch History, Library, or Profile screens!
-                val looksLikeWatchHistoryHeader = isWatchHistoryOrProfileScreen ||
-                    (!isSearchResultsScreen && !isPlaylistScreen && visibleSnippets.take(4).any { s ->
-                        val lower = s.trim().lowercase()
-                        lower == "history" || lower == "watch history" || lower == "library"
-                    })
-                if (looksLikeWatchHistoryHeader) {
-                    return null
-                }
-
-                // 1. Active YouTube Search Results: combine query + visible result cards / playlists
-                if (isSearchResultsScreen) {
-                    val searchRes = InAppAdultFilterEngine.evaluateActiveContent(
-                        urlOrQuery = activeSearchQuery,
-                        visibleSnippets = combinedSnippets,
-                        isApprovedYouTubeChannel = false
-                    )
-                    return if (searchRes.isFlagged) PlaybackCutAction.EXIT_SEARCH_RESULTS else null
-                }
-
-                // 2. Open Playlist screen: inspect playlist title + visible playlist cards
-                if (isPlaylistScreen) {
-                    val playlistRes = InAppAdultFilterEngine.evaluateActiveContent(
-                        urlOrQuery = activeVideoTitle,
-                        visibleSnippets = combinedSnippets,
-                        isApprovedYouTubeChannel = false
-                    )
-                    return if (playlistRes.isFlagged) PlaybackCutAction.EXIT_SEARCH_RESULTS else null
-                }
-
-                // 3. Non-History Feed / Recommendations: evaluate explicit visible recommendation cards only
-                if (visibleCardSnippets.isNotEmpty()) {
-                    var highConfidenceHits = 0
-                    for (card in visibleCardSnippets.take(24)) {
-                        val cardRes = InAppAdultFilterEngine.evaluateCardText(listOf(card))
-                        if (cardRes.isFlagged && cardRes.confidenceScore >= 4) {
-                            highConfidenceHits++
-                            if (highConfidenceHits >= 1) {
-                                return PlaybackCutAction.EXIT_SEARCH_RESULTS
-                            }
-                        }
-                    }
-                }
-                null
-            }
-        }
-    }
-
-    private fun mergeSnippetsForEvaluation(
-        primary: List<String>,
-        secondary: List<String>
-    ): List<String> {
-        if (secondary.isEmpty()) return primary
-        if (primary.isEmpty()) return secondary
-        val seen = HashSet<String>((primary.size + secondary.size) * 2)
-        val out = ArrayList<String>(primary.size + secondary.size)
-        for (item in primary) {
-            val key = item.trim().lowercase()
-            if (key.isNotEmpty() && seen.add(key)) out.add(item)
-        }
-        for (item in secondary) {
-            val key = item.trim().lowercase()
-            if (key.isNotEmpty() && seen.add(key)) out.add(item)
-        }
-        return out
     }
 
     /**
