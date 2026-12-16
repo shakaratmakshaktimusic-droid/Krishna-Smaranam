@@ -17,7 +17,6 @@ import com.example.data.local.BlocklistAllowedAppEntity
 import com.example.data.local.BlocklistProfileEntity
 import com.example.data.local.CustomBlockedWebsiteEntity
 import com.example.data.local.FocusSessionEntity
-import com.example.data.local.SafeSearchProviderRuleEntity
 import com.example.data.local.ScheduleEntity
 import com.example.data.repository.InstalledAppInfo
 import com.example.data.sync.FilterSyncUiState
@@ -81,7 +80,6 @@ data class FreedomUiState(
     val contentProtection: ContentProtectionConfig = ContentProtectionConfig(),
     val approvedYouTubeChannels: List<ApprovedYouTubeChannelEntity> = emptyList(),
     val detectedYouTubeClients: List<YouTubeClientProfile> = emptyList(),
-    val safeSearchProviderRules: List<SafeSearchProviderRuleEntity> = emptyList()
 ) {
     val isSessionActive: Boolean
         get() = activeSession?.active == true
@@ -414,15 +412,13 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
     private data class ContentProtectionBundle(
         val config: ContentProtectionConfig,
         val approvedChannels: List<ApprovedYouTubeChannelEntity>,
-        val safeSearchRules: List<SafeSearchProviderRuleEntity>
     )
 
     private val contentProtectionFlow = combine(
         _contentProtection,
         repository.approvedYouTubeChannelsFlow,
-        repository.safeSearchProviderRulesFlow
-    ) { cfg, channels, ssRules ->
-        ContentProtectionBundle(cfg, channels, ssRules)
+    ) { cfg, channels ->
+        ContentProtectionBundle(cfg, channels)
     }
 
     private val runtimeFlow = combine(
@@ -473,7 +469,6 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             contentProtection = cp.config,
             approvedYouTubeChannels = cp.approvedChannels,
             detectedYouTubeClients = detectedClients,
-            safeSearchProviderRules = cp.safeSearchRules
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1065,8 +1060,7 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // -------------------------------------------------------------------------
-    // Advanced Content Protection: YouTube Study Mode, Universal SafeSearch,
-    // In-App Adult-Content Filtering
+    // User-configurable YouTube Study Mode
     // -------------------------------------------------------------------------
 
     private fun applyContentProtectionUpdate(
@@ -1207,16 +1201,6 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
 
     fun resetChannelLookup() {
         _channelLookupState.value = ChannelLookupState.Idle
-    }
-
-    fun refreshSafeSearchRulesNow() {
-        viewModelScope.launch {
-            val added = repository.refreshSafeSearchProviderRules()
-            _messages.tryEmit(
-                if (added > 0) "SafeSearch provider database updated (+$added providers)."
-                else "SafeSearch provider rules are up to date (${uiState.value.safeSearchProviderRules.size} providers)."
-            )
-        }
     }
 
     // -------------------------------------------------------------------------
