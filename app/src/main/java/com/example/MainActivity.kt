@@ -39,10 +39,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WbSunny
@@ -93,7 +95,7 @@ private enum class FreedomTab(
     val unselectedIcon: ImageVector,
     val tag: String
 ) {
-    TODAY("Today", Icons.Rounded.WbSunny, Icons.Outlined.WbSunny, "nav_today"),
+    TODAY("Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
     SESSIONS("Sessions", Icons.Rounded.Flag, Icons.Outlined.Flag, "nav_sessions"),
     BLOCKLISTS("Allowlist", Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_allowlist"),
     SETTINGS("Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
@@ -270,7 +272,7 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
 }
 
 /**
- * Floating frosted glass 5-tab bottom dock with GPU-translated sliding active capsule
+ * Floating frosted glass 4-tab bottom dock with GPU-translated sliding active capsule
  * (zero layout invalidations during tab switches).
  */
 @Composable
