@@ -2193,36 +2193,14 @@ class FreedomAccessibilityService : AccessibilityService() {
 
                 val queryOrUrlTarget = activeSearchQuery ?: rawUrl
                 val queryCheck = InAppAdultFilterEngine.evaluateQueryOrUrl(queryOrUrlTarget)
-                val semanticQueryEval = if (!queryOrUrlTarget.isNullOrBlank()) {
-                    container.semanticIntentEngine.evaluate(
-                        utterance = queryOrUrlTarget,
-                        packageName = pkg,
-                        nowElapsedMs = SystemClock.elapsedRealtime()
-                    )
-                } else {
-                    null
-                }
-                val semanticAllowsBenignContext = semanticQueryEval != null &&
-                    semanticQueryEval.verdict == AiVerdict.SAFE &&
-                    (semanticQueryEval.intent == SemanticIntent.SPIRITUAL_SELF_IMPROVEMENT ||
-                        semanticQueryEval.intent == SemanticIntent.PREVENTION_RECOVERY_ADDICTION ||
-                        semanticQueryEval.intent == SemanticIntent.EDUCATIONAL_DISCUSSION ||
-                        semanticQueryEval.intent == SemanticIntent.MEDICAL_SCIENTIFIC)
-                val shouldBlockQuery = !isUserAllowlisted && (
-                    semanticQueryEval?.verdict == AiVerdict.UNSAFE ||
-                        (queryCheck.isFlagged && !semanticAllowsBenignContext)
-                    )
+                // Deterministic URL/query rules only; no semantic AI classification.
+                val shouldBlockQuery = !isUserAllowlisted && queryCheck.isFlagged
                 if (shouldBlockQuery) {
-                    val blockReason = when {
-                        semanticQueryEval?.verdict == AiVerdict.UNSAFE ->
-                            "Semantic guard: ${semanticQueryEval.intent.displayCategory}"
-                        else -> queryCheck.reason.ifBlank { "Explicit search query or URL filtered" }
-                    }
                     enforceContentProtectionEviction(
                         blockedPackage = pkg,
                         navigateHome = false,
-                        reason = blockReason,
-                        notificationText = "Inappropriate search filtered by Freedom.",
+                        reason = queryCheck.reason.ifBlank { "Blocked search query or URL" },
+                        notificationText = "This search or URL is blocked by your protection rules.",
                         sessionId = sessionId
                     )
                     return
@@ -2457,121 +2435,21 @@ class FreedomAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                val surfaceContext = com.example.semantic.SurfaceContextClassifier.classify(
-                    packageName = pkg,
-                    host = extractedHost,
-                    rawUrl = fullUrl ?: rawUrl,
-                    visibleSnippets = pageSnippets,
-                    isKnownBrowser = webInfo.isKnownBrowser
+                // Deterministic visible-text/domain rules only. AI semantic and visual
+                // inspection has been removed from the lightweight Smaranam protection path.
+                val pageCheck = InAppAdultFilterEngine.evaluateActiveContent(
+                    urlOrQuery = activeSearchQuery ?: rawUrl,
+                    visibleSnippets = pageSnippets
                 )
-                val isImageSearchOrPreview = nativeGoogleImageSearchActive ||
-                    BrowserUrlExtractor.isGoogleImagesOrMediaPreview(
-                        rawUrl = rawUrl,
-                        visibleSnippets = pageSnippets,
-                        isGoogleApp = isGoogleApp
-                    )
-                val pageCheck = if (surfaceContext.suppressTextOnlyAutoBlock) {
-                    InAppAdultFilterEngine.DetectionResult(false, 0)
-                } else {
-                    InAppAdultFilterEngine.evaluateActiveContent(
-                        urlOrQuery = activeSearchQuery ?: rawUrl,
-                        visibleSnippets = pageSnippets
-                    )
-                }
-                val browserMediaTitle = YouTubeAccessibilityInspector.extractWatchTitleFromSnippets(pageSnippets)
-                val pageSemanticEval = if (!isUserAllowlisted && !semanticAllowsBenignContext && !surfaceContext.suppressTextOnlyAutoBlock) {
-                    container.semanticIntentEngine.evaluateSurfaceTitleOrPage(
-                        primaryTitle = browserMediaTitle ?: activeSearchQuery,
-                        visibleSnippets = pageSnippets.take(10),
-                        packageName = pkg,
-                        nowElapsedMs = SystemClock.elapsedRealtime(),
-                        allowNeutralSearchQueryGrid = isImageSearchOrPreview
-                    )
-                } else {
-                    semanticQueryEval
-                }
-                val pageSemanticExplicitlySafe = pageSemanticEval?.verdict == AiVerdict.SAFE &&
-                    pageSemanticEval.intent != com.example.semantic.SemanticIntent.NEUTRAL_CONVERSATION
-                val shouldBlockPage = !isUserAllowlisted && !surfaceContext.suppressTextOnlyAutoBlock && (
-                    pageSemanticEval?.verdict == AiVerdict.UNSAFE ||
-                        (pageCheck.isFlagged && !semanticAllowsBenignContext && !pageSemanticExplicitlySafe)
-                    )
-                if (shouldBlockPage) {
-                    val blockReason = when {
-                        pageSemanticEval?.verdict == AiVerdict.UNSAFE ->
-                            "Semantic page/title guard: ${pageSemanticEval.intent.displayCategory}"
-                        else -> pageCheck.reason.ifBlank { "Inappropriate search results or page filtered" }
-                    }
+                if (!isUserAllowlisted && pageCheck.isFlagged) {
                     enforceContentProtectionEviction(
                         blockedPackage = pkg,
                         navigateHome = false,
-                        reason = blockReason,
-                        notificationText = "Inappropriate or mature content filtered by Freedom.",
+                        reason = pageCheck.reason.ifBlank { "Blocked page content" },
+                        notificationText = "This page is blocked by your protection rules.",
                         sessionId = sessionId
                     )
                     return
-                }
-
-                // Always-on on-device visual recognition for Browsers, WebViews & Google App
-                // (Skip pure text-chat AI/dev workspaces like AI Studio/ChatGPT/GitHub unless viewing media!)
-                val skipVisualForTextWorkspace =
-                    surfaceContext.surfaceType == com.example.semantic.SurfaceContextClassifier.SurfaceType.PRODUCTIVITY_AI_DEV_WORKSPACE &&
-                        !isImageSearchOrPreview
-                if (!isUserAllowlisted && !skipVisualForTextWorkspace) {
-                    val accessibilityImageRegions = if (isImageSearchOrPreview || webInfo.isKnownBrowser || isGoogleApp) {
-                        BrowserUrlExtractor.collectVisibleImageRegions(
-                            root = root,
-                            screenWidth = screenWidth,
-                            screenHeight = screenHeight,
-                            maxRegions = 9
-                        )
-                    } else {
-                        emptyList()
-                    }
-                    val visualContextSnippets = buildList(pageSnippets.size + 2) {
-                        if (!activeSearchQuery.isNullOrBlank()) add(activeSearchQuery)
-                        if (!rawUrl.isNullOrBlank()) add(rawUrl)
-                        addAll(pageSnippets)
-                    }
-                    val contentKey = TabRevalidationState.buildTabFingerprint(
-                        packageName = pkg,
-                        windowId = root?.windowId ?: -1,
-                        rawUrl = rawUrl,
-                        searchQuery = activeSearchQuery,
-                        topVisibleSnippets = pageSnippets,
-                        isImageSearchOrPreview = isImageSearchOrPreview
-                    )
-                    val lowerRawUrl = rawUrl?.lowercase().orEmpty()
-                    val isBrowserWatchLayout = lowerRawUrl.contains("youtube.com/watch") ||
-                        lowerRawUrl.contains("youtu.be/") ||
-                        lowerRawUrl.contains("dailymotion.com/video") ||
-                        lowerRawUrl.contains("vimeo.com/")
-                    val effectiveSemanticForVisual = when {
-                        pageSemanticEval?.verdict == AiVerdict.UNCERTAIN -> pageSemanticEval
-                        semanticQueryEval != null -> semanticQueryEval
-                        else -> pageSemanticEval
-                    }
-                    maybeScheduleOnDeviceVisualInspection(
-                        pkg = pkg,
-                        contentConfig = contentConfig,
-                        isKnownBrowser = webInfo.isKnownBrowser,
-                        isYouTubeClient = false,
-                        isYouTubeWatchOrShorts = false,
-                        ytScreenMode = null,
-                        ytMiniBounds = null,
-                        contextSnippets = visualContextSnippets,
-                        sessionId = sessionId,
-                        screenWidth = screenWidth,
-                        screenHeight = screenHeight,
-                        isNativeThirdPartyApp = isGoogleApp,
-                        isImageSearchOrPreview = isImageSearchOrPreview,
-                        contentTransitionKey = contentKey,
-                        accessibilityImageRegions = accessibilityImageRegions,
-                        semanticEvaluation = effectiveSemanticForVisual,
-                        rawUrl = rawUrl,
-                        isPortraitWatchLayout = isBrowserWatchLayout,
-                        activeMediaTitle = browserMediaTitle
-                    )
                 }
             } else {
                 // C. Silent Always-On Filtering for Native Third-Party Apps
