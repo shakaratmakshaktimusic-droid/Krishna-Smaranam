@@ -854,9 +854,7 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
         applyContentProtectionUpdate { it.copy(youtubeAutoSyncSubscriptionsEnabled = enabled) }
     }
 
-    fun setStrictRomanticKissingEnabled(enabled: Boolean) {
-        applyContentProtectionUpdate { it.copy(strictRomanticKissingEnabled = enabled) }
-    }
+
 
     fun startGuidedSubscriptionScan() {
         val perms = permissionChecker.check()
