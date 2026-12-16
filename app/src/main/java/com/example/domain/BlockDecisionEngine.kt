@@ -385,7 +385,7 @@ object BlockDecisionEngine {
 
             val categoryMatch = domainIndex.containsDomain(
                 candidateHost = window.extractedHost,
-                activeCategories = snapshot.blockedWebCategories
+                activeCategories = snapshot.blockedWebCategories - WebsiteCategory.ADULT
             )
             if (categoryMatch != null) {
                 return Decision.BlockWebsite(
