@@ -231,14 +231,10 @@ class FastBlockStateStore(context: Context) {
             cachedContentProtectionConfig?.let { return it }
             val loaded = com.example.domain.ContentProtectionConfig(
                 youtubeStudyModeEnabled = prefs.getBoolean(KEY_YT_STUDY_MODE, false),
-                youtubeMaskFeedCards = false,
                 youtubeAllowShortsFromApproved = prefs.getBoolean(KEY_YT_ALLOW_SHORTS, false),
                 youtubeAllowLiveFromApproved = prefs.getBoolean(KEY_YT_ALLOW_LIVE_V2, true),
                 youtubeAutoSyncSubscriptionsEnabled = prefs.getBoolean(KEY_YT_AUTO_SYNC_SUBSCRIPTIONS, false),
                 youtubeDataApiKey = prefs.getString(KEY_YT_API_KEY, "") ?: "",
-                visualProtectionEnabled = false,
-                strictRomanticKissingEnabled = false,
-                blockUnfilterableAppsInStrictMode = false
             )
             cachedContentProtectionConfig = loaded
             return loaded
@@ -247,25 +243,13 @@ class FastBlockStateStore(context: Context) {
 
     fun writeContentProtectionConfig(config: com.example.domain.ContentProtectionConfig) = synchronized(stateLock) {
         val enforced = config.copy(
-            youtubeMaskFeedCards = false,
-            visualProtectionEnabled = false,
-            strictRomanticKissingEnabled = false,
-            blockUnfilterableAppsInStrictMode = false
         )
         prefs.edit()
             .putBoolean(KEY_YT_STUDY_MODE, enforced.youtubeStudyModeEnabled)
-            .putBoolean(KEY_YT_MASK_FEED_CARDS, false)
             .putBoolean(KEY_YT_ALLOW_SHORTS, enforced.youtubeAllowShortsFromApproved)
             .putBoolean(KEY_YT_ALLOW_LIVE_V2, enforced.youtubeAllowLiveFromApproved)
             .putBoolean(KEY_YT_AUTO_SYNC_SUBSCRIPTIONS, enforced.youtubeAutoSyncSubscriptionsEnabled)
             .putString(KEY_YT_API_KEY, enforced.youtubeDataApiKey.trim())
-            .putBoolean(KEY_SAFE_SEARCH_ENABLED, true)
-            .putBoolean(KEY_BLOCK_UNVERIFIED_SEARCH, false)
-            .putBoolean(KEY_IN_APP_ADULT_FILTER, false)
-            .putBoolean(KEY_VISUAL_PROTECTION_ENABLED, false)
-            .putBoolean(KEY_STRICT_ROMANTIC_KISSING, false)
-            .putBoolean(KEY_BLOCK_IMAGE_SEARCH_STRICT, false)
-            .putBoolean(KEY_BLOCK_UNFILTERABLE_APPS_STRICT, false)
             .apply()
         cachedContentProtectionConfig = enforced
     }
@@ -490,14 +474,11 @@ class FastBlockStateStore(context: Context) {
 
         // Content Protection Keys
         private const val KEY_YT_STUDY_MODE = "cp_yt_study_mode"
-        private const val KEY_YT_MASK_FEED_CARDS = "cp_yt_mask_feed_cards"
         private const val KEY_YT_ALLOW_SHORTS = "cp_yt_allow_shorts"
         private const val KEY_YT_ALLOW_LIVE_V2 = "cp_yt_allow_live_v2"
         private const val KEY_YT_AUTO_SYNC_SUBSCRIPTIONS = "cp_yt_auto_sync_subscriptions"
         private const val KEY_YT_GUIDED_SCAN_UNTIL_MS = "cp_yt_guided_scan_until_ms"
         private const val KEY_YT_API_KEY = "cp_yt_api_key"
-        private const val KEY_VISUAL_PROTECTION_ENABLED = "cp_visual_protection_enabled"
-        private const val KEY_STRICT_ROMANTIC_KISSING = "cp_strict_romantic_kissing"
         private const val KEY_APPROVED_YT_IDS = "cp_approved_yt_ids"
         private const val KEY_APPROVED_YT_HANDLES = "cp_approved_yt_handles"
         private const val KEY_APPROVED_YT_TITLES = "cp_approved_yt_titles"
