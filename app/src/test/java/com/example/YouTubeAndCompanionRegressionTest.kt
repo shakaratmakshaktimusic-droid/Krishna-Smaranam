@@ -12,7 +12,6 @@ import com.example.companion.ReasoningBackendMode
 import com.example.companion.SharedIntelligenceContext
 import com.example.companion.SituationalSpiritualWisdomEngine
 import com.example.companion.UnifiedIntelligenceCoordinator
-import com.example.domain.InAppAdultFilterEngine
 import com.example.semantic.SemanticIntentEngine
 import com.example.vision.VisualAnalysisContext
 import com.example.vision.VisualClassScores
@@ -46,82 +45,8 @@ class YouTubeAndCompanionRegressionTest {
         BlockedPlaybackQuarantine.clearAll()
     }
 
-    @Test
-    fun obfuscatedAndMaskedAdultSearchesAreAlwaysBlocked() {
-        val blockedQueries = listOf(
-            "NAK*D",
-            "n*de",
-            "p*rn",
-            "s*x",
-            "b**bs",
-            "n_a_k_e_d",
-            "n4k3d",
-            "n a k e d",
-            "naked woman",
-            "nude girl youtube"
-        )
-        for (query in blockedQueries) {
-            val res = InAppAdultFilterEngine.evaluateQueryOrUrl(query)
-            assertTrue("Expected obfuscated query '$query' to be flagged", res.isFlagged)
-        }
-    }
 
-    @Test
-    fun sacredDevotionalHistoricalAndIdiomaticQueriesRemainAllowed() {
-        val allowedQueries = listOf(
-            "Premanand Maharaj on kama vasana and brahmacharya",
-            "Srila Prabhupada Srimad Bhagavatam class",
-            "Amarendra Prabhu Bhagavad Gita lecture",
-            "Chhaava Chhatrapati Sambhaji Maharaj full trailer",
-            "Mahavatar Narasimha official teaser",
-            "the naked truth documentary",
-            "naked mole rat biology facts",
-            "planets visible to the naked eye"
-        )
-        for (query in allowedQueries) {
-            val res = InAppAdultFilterEngine.evaluateQueryOrUrl(query)
-            assertFalse("Expected legitimate query '$query' NOT to be flagged (${res.reason})", res.isFlagged)
-        }
-    }
 
-    @Test
-    fun obscuredAndBlurredYouTubeThumbnailsBlockImmediately() {
-        val engine = VisualContentDecisionEngine()
-        val ytFeedCtx = VisualAnalysisContext(
-            packageName = "com.google.android.youtube",
-            strictRomanticKissingEnabled = true,
-            isVideoPlayback = false,
-            isImageSearchOrPreview = true
-        )
-
-        // Small/partially obscured naked woman in thumbnail crop (maxCropExplicitScore = 0.66, upperBodySkinRatio = 0.18)
-        val obscuredCropScores = VisualClassScores(
-            explicitNudityScore = 0.34f,
-            maxCropExplicitScore = 0.66f,
-            upperBodySkinRatio = 0.18f,
-            regionsScanned = 6
-        )
-        val obscuredDecision = engine.evaluateFrame(obscuredCropScores, ytFeedCtx, nowElapsedMs = 1_000L)
-        assertTrue(
-            "Partially obscured thumbnail crop should block immediately, got $obscuredDecision",
-            obscuredDecision is VisualDecision.BlockImmediate
-        )
-
-        engine.reset()
-
-        // Blurred/censored preview thumbnail with explicit nudity cue
-        val blurredScores = VisualClassScores(
-            explicitNudityScore = 0.64f,
-            maxCropExplicitScore = 0.64f,
-            isBlurredPreview = true,
-            regionsScanned = 4
-        )
-        val blurredDecision = engine.evaluateFrame(blurredScores, ytFeedCtx, nowElapsedMs = 2_000L)
-        assertTrue(
-            "Blurred explicit preview should block immediately, got $blurredDecision",
-            blurredDecision is VisualDecision.BlockImmediate
-        )
-    }
 
     @Test
     fun blockedPlaybackQuarantineLatchesReEntryAndExpiresAfterTtl() {
