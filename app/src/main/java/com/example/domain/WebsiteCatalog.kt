@@ -25,17 +25,19 @@ enum class WebsiteCategory(
     TIME_WASTERS("TIME_WASTERS", "Time Wasters", "Memes, viral quizzes, and endless scroll hubs"),
     DATING("DATING", "Dating", "Dating apps and matchmaking web portals"),
     GAMBLING("GAMBLING", "Gambling", "Betting, sportsbooks, poker, and online casinos"),
+    @Deprecated("Removed from user-facing blocking; retained only to read legacy saved profiles")
+    ADULT("ADULT", "Adult", "Disabled legacy category"),
 
     companion object {
         fun fromId(id: String?): WebsiteCategory? = entries.firstOrNull { it.id == id }
 
         fun parseCsv(csv: String): Set<WebsiteCategory> {
             if (csv.isBlank()) return emptySet()
-            return csv.split(',').mapNotNull { fromId(it.trim()) }.toSet()
+            return csv.split(',').mapNotNull { fromId(it.trim()) }.filterNot { it == ADULT }.toSet()
         }
 
         fun toCsv(categories: Collection<WebsiteCategory>): String =
-            categories.distinct().sortedBy { it.ordinal }.joinToString(",") { it.id }
+            categories.distinct().filterNot { it == ADULT }.sortedBy { it.ordinal }.joinToString(",") { it.id }
     }
 }
 
