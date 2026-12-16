@@ -371,53 +371,34 @@ class ContentProtectionUnitTest {
     }
 
     // -------------------------------------------------------------------------
-    // 5. On-Device In-App Adult-Content Filtering (Spiritual-Only, Mature Media, Multilingual)
+    // 5. Explicit website host and path rules (no page or search-text filtering)
     // -------------------------------------------------------------------------
 
 
 
     @Test
-    fun streamingAggregatorsAndRRatedPirateMovieSites_areBlockedEvenOnUnknownMirrors() {
-        // 1. fmhy.net/video (stream aggregator directory)
-        val fmhyScore = com.example.domain.MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
+    fun explicitPiracyWebsiteHostsAndPathsAreBlockedWithoutReadingPageText() {
+        val knownHost = com.example.domain.MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
             host = "fmhy.net",
             fullUrl = "https://fmhy.net/video",
-            visibleTextSnippets = listOf(
-                "Stream Aggregators",
-                "Sites that check and play streams within their own custom player exclusively",
-                "Atlantic or fprime - 4K / Dual Audio / External Subs / Ad-Toggle"
-            )
+            visibleTextSnippets = emptyList()
         )
-        assertTrue("fmhy.net/video must be flagged as an unmoderated streaming aggregator", fmhyScore >= 6)
+        assertTrue("Known prohibited website host must be blocked", knownHost >= 6)
 
-        // 2. Rotating unknown mirror of a stream aggregator
-            host = "freshmirror99.pages.dev",
-            fullUrl = "https://freshmirror99.pages.dev/video",
-            visibleTextSnippets = listOf(
-                "Stream Aggregators",
-                "4K / Dual Audio / External Subs / Ad-Toggle"
-            )
-        )
-        assertTrue("Unknown rotating stream aggregator mirror must be caught heuristically", unknownAggregatorScore >= 6)
-
-        // 3. atlantic.bz/title/movie/1368337 (pirate movie streaming site with [R] rating badge)
+        val knownMirror = com.example.domain.MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
             host = "atlantic.bz",
             fullUrl = "https://atlantic.bz/title/movie/1368337",
-            visibleTextSnippets = listOf("THE ODYSSEY", "Resume", "2026 2h 53m", "R", "IMDb", "TMDB 8.0", "Join our Discord")
+            visibleTextSnippets = emptyList()
         )
-        assertTrue("atlantic.bz must be flagged as an unmoderated streaming site", atlanticScore >= 6)
+        assertTrue("Known prohibited website host must be blocked", knownMirror >= 6)
 
-            host = "newstream77.bz",
-            fullUrl = "https://newstream77.bz/title/movie/1368337",
-            visibleTextSnippets = listOf("THE ODYSSEY", "Resume", "IMDb", "TMDB 8.0", "Join our Discord")
+        val textOnly = com.example.domain.MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
+            host = "example.com",
+            fullUrl = "https://example.com/search",
+            visibleTextSnippets = listOf("stream aggregators", "dual audio", "full movie download")
         )
-        assertTrue("Unknown rotating movie mirror must be caught heuristically", unknownMovieMirrorScore >= 6)
-
+        assertEquals("Page text must never trigger a block", 0, textOnly)
     }
-
-
-
-
 
     @Test
     fun stage3_reliableYouTubeChannelIdentification_andAsyncVideoSwitchSafety() {
