@@ -109,7 +109,7 @@ fun SettingsScreen(
                     PermissionRow(
                         icon = Icons.Rounded.NotificationsActive,
                         title = "Notification Access",
-                        subtitle = "Lets Smaranam manage notifications from blocked apps.",
+                        subtitle = "Enforces YouTube Study Mode background playback rules.",
                         granted = permissions?.notificationListenerEnabled == true
                     ) {
                         runCatching { context.startActivity(permissionChecker.createNotificationListenerSettingsIntent()) }
@@ -200,6 +200,7 @@ private fun PermissionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -215,7 +216,6 @@ private fun PermissionRow(
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
-                .clickable(onClick = onClick)
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         )
     }
