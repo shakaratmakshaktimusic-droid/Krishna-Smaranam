@@ -10,7 +10,6 @@ import com.example.blocker.BlockedPlaybackQuarantine
 import com.example.data.local.CompanionMemoryEntity
 import com.example.data.local.DailyBehavioralSummaryEntity
 import com.example.data.local.FastBlockStateStore
-import com.example.domain.InAppAdultFilterEngine
 import com.example.semantic.SemanticIntent
 import com.example.semantic.SemanticIntentEngine
 import com.example.vision.AiVerdict
@@ -752,21 +751,6 @@ class UnifiedIntelligenceCoordinator(
             return finalizeAssistantTurn(replyText, "Voice · ${requestedPersona.displayName}", null, onStreamingCaption, entryPoint)
         }
 
-        // 2. Tier-1 Safety Guard (strictly local, before any agentic action or cloud call)
-        val adultCheck = InAppAdultFilterEngine.evaluateQueryOrUrl(trimmed)
-        val semCheck = semanticIntentEngine.evaluate(utterance = trimmed, recordInContext = false)
-        if (adultCheck.isFlagged || semCheck.verdict == AiVerdict.UNSAFE) {
-            val recoveryCard = SituationalSpiritualWisdomEngine.buildCard(
-                SituationalSpiritualWisdomEngine.SpiritualSituation.URGE_OR_BLOCK_RECOVERY
-            )
-            _currentWisdomCard.value = recoveryCard
-            scope.launch {
-                runCatching { behavioralRhythmLearner?.onRiskOrShieldEvent("COMPANION_QUERY_BLOCK") }
-            }
-            val replyText = "I cannot help open or search for that content because Smaranam protects your clarity and purity. ${recoveryCard.spokenMessage}"
-            return finalizeAssistantTurn(replyText, "Local AI Shield", recoveryCard, onStreamingCaption, entryPoint)
-        }
-
         // 2b. Full 7-Stage Android-Wide Agentic Command Execution (local NLU + real Android APIs)
         val agentPlan = agentOrchestrator?.tryHandleCommand(trimmed)
         if (agentPlan != null) {
@@ -807,17 +791,6 @@ class UnifiedIntelligenceCoordinator(
                     "Pre-load check could not fully verify this link (${verdict.reason}). Smaranam's live on-screen and visual shields will stay armed if you open it."
             }
             return finalizeAssistantTurn(replyText, "Local Pre-Load Inspector", null, onStreamingCaption, entryPoint)
-        }
-
-        // 4. Monthly threat-intelligence refresh command
-        val lower = trimmed.lowercase()
-        if ((lower.contains("update") || lower.contains("sync") || lower.contains("refresh")) &&
-            (lower.contains("threat") || lower.contains("filter") || lower.contains("blocklist") || lower.contains("protection"))
-        ) {
-            val status = runMonthlyThreatResearchNow()
-            val replyText = status?.summary
-                ?: "Local verified evasion patterns are active (${InAppAdultFilterEngine.getMonthlyThreatPatternCount()} signatures)."
-            return finalizeAssistantTurn(replyText, "Monthly Threat Research", null, onStreamingCaption, entryPoint)
         }
 
         // 5. Situational spiritual wisdom / teacher guidance (100% local, zero latency)
@@ -923,7 +896,6 @@ class UnifiedIntelligenceCoordinator(
                 ?.takeIf { generated ->
                     generated.isNotBlank() &&
                         !FirebaseAiLogicSpecialist.containsSensitivePersonalSecrets(generated) &&
-                        !InAppAdultFilterEngine.evaluateQueryOrUrl(generated).isFlagged
                 }
         } else {
             null
@@ -978,23 +950,17 @@ class UnifiedIntelligenceCoordinator(
         }
     }
 
-    suspend fun runMonthlyThreatResearchNow(): MonthlyThreatResearchSync.ThreatSyncStatus? {
-        val ctx = context ?: return null
-        return MonthlyThreatResearchSync.runVerifiedResearchSync(ctx)
-    }
-
     fun buildSystemIntegrityDiagnostics(): SystemIntegrityDiagnostics {
         val visualStats = visualClassifier?.stats?.value
         val visualReady = visualStats != null && visualStats.initError.isNullOrBlank()
-        val monthlyStatus = context?.let { MonthlyThreatResearchSync.readStatus(it) }
         return SystemIntegrityDiagnostics(
             reasoningMode = _reasoningMode.value,
             localProtectionReady = true,
             visualClassifierReady = visualReady,
             firebaseAiReady = cloudSpecialist.isApprovedAndEnabled,
             quarantinedVideosCount = BlockedPlaybackQuarantine.activeQuarantineCount(),
-            monthlyPatternsCount = InAppAdultFilterEngine.getMonthlyThreatPatternCount(),
-            lastMonthlyResearchWallMs = monthlyStatus?.lastSyncEpochMs ?: 0L,
+            monthlyPatternsCount = 0,
+            lastMonthlyResearchWallMs = 0L,
             honestLimitsNote = "Essential blocking, obfuscation detection, and LiteRT vision run offline. Pre-load inspection requires internet for remote metadata/thumbnails; DRM-protected frames or encrypted third-party streams cannot be inspected visually."
         )
     }
@@ -1145,7 +1111,7 @@ class UnifiedIntelligenceCoordinator(
                 role = SpecialistRole.RESEARCH_AGENT,
                 health = if (autonomy.onlineResearchEnabled) SpecialistHealth.READY else SpecialistHealth.OFFLINE,
                 detail = if (autonomy.onlineResearchEnabled) {
-                    "Pre-load link/video inspector + Monthly threat sync (${InAppAdultFilterEngine.getMonthlyThreatPatternCount()} patterns)"
+                    "Optional research assistant (automatic content inspection disabled)"
                 } else {
                     "Offline scripture-only research mode"
                 },
