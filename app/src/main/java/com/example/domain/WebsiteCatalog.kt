@@ -181,7 +181,7 @@ object WebsiteCatalog {
         ),
         WebsiteCategory.TV_VIDEO to setOf(
             // Mainstream OTT & video platforms
-            "youtube.com", "youtu.be", "tiktok.com", "netflix.com", "twitch.tv",
+            "tiktok.com", "netflix.com", "twitch.tv",
             "disneyplus.com", "hotstar.com", "jiocinema.com", "primevideo.com",
             "hulu.com", "max.com", "hbomax.com", "peacocktv.com", "paramountplus.com",
             "crunchyroll.com", "vimeo.com", "dailymotion.com", "rumble.com", "kick.com",
