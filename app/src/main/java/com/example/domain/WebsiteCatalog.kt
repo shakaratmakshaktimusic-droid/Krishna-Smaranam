@@ -26,7 +26,7 @@ enum class WebsiteCategory(
     DATING("DATING", "Dating", "Dating apps and matchmaking web portals"),
     GAMBLING("GAMBLING", "Gambling", "Betting, sportsbooks, poker, and online casinos"),
     @Deprecated("Removed from user-facing blocking; retained only to read legacy saved profiles")
-    ADULT("ADULT", "Adult", "Disabled legacy category"),
+    ADULT("ADULT", "Adult", "Disabled legacy category");
 
     companion object {
         fun fromId(id: String?): WebsiteCategory? = entries.firstOrNull { it.id == id }
