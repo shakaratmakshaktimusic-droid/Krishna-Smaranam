@@ -22,6 +22,7 @@ class CompactDomainIndex {
     @Volatile
     private var categoryHashes: Map<WebsiteCategory, LongArray> = buildBuiltinOnlyMap()
 
+    private val autoLearnedByCategory = ConcurrentHashMap<WebsiteCategory, MutableSet<Long>>()
 
     fun containsDomain(candidateHost: String?, activeCategories: Set<WebsiteCategory>): WebsiteCategory? {
         if (candidateHost.isNullOrBlank() || activeCategories.isEmpty()) return null
