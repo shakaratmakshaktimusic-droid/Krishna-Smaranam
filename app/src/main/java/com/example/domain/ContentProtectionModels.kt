@@ -16,9 +16,6 @@ data class ContentProtectionConfig(
     val youtubeAllowLiveFromApproved: Boolean = true,
     val youtubeAutoSyncSubscriptionsEnabled: Boolean = false,
     val youtubeDataApiKey: String = "",
-    val safeSearchEnabled: Boolean = true,
-    val blockUnverifiedSearchEnginesInStrictMode: Boolean = false,
-    val inAppAdultFilterEnabled: Boolean = false,
     val visualProtectionEnabled: Boolean = false,
     val strictRomanticKissingEnabled: Boolean = false,
 ) {
