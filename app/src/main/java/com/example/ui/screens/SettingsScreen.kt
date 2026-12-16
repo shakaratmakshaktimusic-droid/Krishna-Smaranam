@@ -3,7 +3,6 @@ package com.example.ui.screens
 import android.Manifest
 import android.app.Activity
 import android.content.Context
-import android.media.projection.MediaProjectionManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -64,9 +63,6 @@ import com.example.domain.DndMode
 import com.example.domain.FilterUpdateFrequency
 import com.example.domain.ThemeMode
 import com.example.ui.FreedomUiState
-import com.example.vision.MediaProjectionBurstService
-import com.example.vision.VisualRuntimeStats
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import com.example.ui.theme.DevotionalArtworkBanner
 import com.example.ui.theme.DevotionalGoldDark
@@ -101,8 +97,6 @@ private enum class SettingsSubScreen {
 fun SettingsScreen(
     uiState: FreedomUiState,
     permissionChecker: PermissionStatusChecker,
-    visualStatsFlow: StateFlow<VisualRuntimeStats> = remember { MutableStateFlow(VisualRuntimeStats()) },
-    mediaProjectionBurstActiveFlow: StateFlow<Boolean> = remember { MutableStateFlow(false) },
     openBlockingDirectly: Boolean = false,
     onConsumeOpenBlockingDirectly: () -> Unit = {},
     onRefreshPermissions: () -> Unit,
@@ -111,7 +105,6 @@ fun SettingsScreen(
     onSetDndEnabled: (Boolean) -> Unit,
     onSetDndMode: (DndMode) -> Unit,
     onSetHideNotifications: (Boolean) -> Unit,
-    onSetStrictRomanticKissing: (Boolean) -> Unit = {},
     onSetFilterFrequency: (FilterUpdateFrequency) -> Unit,
     onUpdateFiltersNow: () -> Unit,
     modifier: Modifier = Modifier
@@ -145,8 +138,6 @@ fun SettingsScreen(
             SettingsSubScreen.ROOT -> {
                 SettingsRootView(
                     uiState = uiState,
-                    companionMemoryCount = companionMemoryCount,
-                    onOpenCompanionSettings = onOpenCompanionSettings,
                     onOpenBlockingSettings = { subScreen = SettingsSubScreen.BLOCKING_SETTINGS },
                     onOpenFilterUpdates = { subScreen = SettingsSubScreen.FILTER_UPDATES },
                     onOpenAbout = { subScreen = SettingsSubScreen.ABOUT },
@@ -160,14 +151,11 @@ fun SettingsScreen(
                 BlockingSettingsView(
                     uiState = uiState,
                     permissionChecker = permissionChecker,
-                    visualStatsFlow = visualStatsFlow,
-                    mediaProjectionBurstActiveFlow = mediaProjectionBurstActiveFlow,
                     onRefreshPermissions = onRefreshPermissions,
                     onSetLockedModeDefault = onSetLockedModeDefault,
                     onSetDndEnabled = onSetDndEnabled,
                     onSetDndMode = onSetDndMode,
                     onSetHideNotifications = onSetHideNotifications,
-                    onSetStrictRomanticKissing = onSetStrictRomanticKissing,
                     onBack = { subScreen = SettingsSubScreen.ROOT },
                     modifier = modifier
                 )
@@ -198,8 +186,6 @@ fun SettingsScreen(
 @Composable
 private fun SettingsRootView(
     uiState: FreedomUiState,
-    companionMemoryCount: Int,
-    onOpenCompanionSettings: () -> Unit,
     onOpenBlockingSettings: () -> Unit,
     onOpenFilterUpdates: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -306,21 +292,17 @@ private fun SettingsRootView(
 private fun BlockingSettingsView(
     uiState: FreedomUiState,
     permissionChecker: PermissionStatusChecker,
-    visualStatsFlow: StateFlow<VisualRuntimeStats>,
-    mediaProjectionBurstActiveFlow: StateFlow<Boolean>,
     onRefreshPermissions: () -> Unit,
     onSetLockedModeDefault: (Boolean) -> Unit,
     onSetDndEnabled: (Boolean) -> Unit,
     onSetDndMode: (DndMode) -> Unit,
     onSetHideNotifications: (Boolean) -> Unit,
-    onSetStrictRomanticKissing: (Boolean) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val g = FreedomGlass.colors
     val context = LocalContext.current
     val perms = uiState.permissions
-    val visualStats by visualStatsFlow.collectAsStateWithLifecycle()
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -384,87 +366,6 @@ private fun BlockingSettingsView(
                                 onCheckedChange = onSetLockedModeDefault,
                                 modifier = Modifier.testTag("settings_locked_mode_switch")
                             )
-                        }
-                    }
-                }
-            }
-
-            // On-Device Visual Shield section
-            item(key = "blocking_visual_shield") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(R.string.visual_shield_section_title),
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = g.textPrimary
-                    )
-                    GlassCard(contentPadding = PaddingValues(vertical = 4.dp)) {
-                        val hasFatalModelError = !visualStats.initError.isNullOrBlank()
-                        val hasDegradedModel = !visualStats.degradedReason.isNullOrBlank()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (hasFatalModelError || hasDegradedModel) {
-                                    Icons.Rounded.WarningAmber
-                                } else {
-                                    Icons.Rounded.Shield
-                                },
-                                contentDescription = "On-Device Visual Shield status",
-                                tint = when {
-                                    hasFatalModelError -> MaterialTheme.colorScheme.error
-                                    hasDegradedModel -> DevotionalGoldDark
-                                    else -> ShieldActiveDark
-                                },
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (hasFatalModelError) {
-                                        "Visual Guard Degraded (Fallback Active)"
-                                    } else {
-                                        "Always-On Offline Image & Video Guard"
-                                    },
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = g.textPrimary
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                val statusLine = buildString {
-                                    when {
-                                        hasFatalModelError -> {
-                                            append("${visualStats.initError} · Deterministic URL, text & YouTube shields remain active")
-                                        }
-                                        hasDegradedModel -> {
-                                            append("Offline LiteRT INT8 · ${visualStats.degradedReason}")
-                                        }
-                                        else -> {
-                                            append("Built-In · Always Active Offline · ")
-                                            if (visualStats.framesAnalyzed > 0L) {
-                                                append("${visualStats.framesAnalyzed} analyzed · ${visualStats.framesSkippedStatic} static skipped · ~${visualStats.avgInferenceMs} ms")
-                                            } else {
-                                                append("Active across browsers, YouTube, Google App, Telegram, TeraBox & media apps")
-                                            }
-                                        }
-                                    }
-                                    if (!visualStats.lastBlockCategory.isNullOrBlank()) {
-                                        append(" · Last: ${visualStats.lastBlockCategory}")
-                                    }
-                                }
-                                Text(
-                                    text = statusLine,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (hasFatalModelError) MaterialTheme.colorScheme.error else g.textSecondary
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = stringResource(R.string.visual_builtin_backend_note),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = g.textSecondary
-                                )
-                            }
                         }
                     }
                 }
@@ -858,28 +759,13 @@ private fun AboutAndLimitationsView(
             item {
                 GlassCard(contentPadding = PaddingValues(18.dp)) {
                     Text(
-                        text = "On-Device Visual Protection & Religious Exception",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = g.textPrimary
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Visual recognition runs 100% offline in RAM using bundled open-source LiteRT INT8 models (MIT & Apache-2.0). High-confidence explicit nudity and sexualized anime block immediately on Frame 1; borderline kissing or suggestive frames confirm across 2–3 burst frames. Religious paintings, sculptures, scriptures, and devotional videos remain permitted. Zero screenshots are stored or uploaded.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = g.textSecondary
-                    )
-                }
-            }
-            item {
-                GlassCard(contentPadding = PaddingValues(18.dp)) {
-                    Text(
                         text = "Honest Android OS & DRM Limits",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = g.textPrimary
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "On a standard non-rooted Android device, no app can prevent Safe Mode reboot, ADB commands over USB, factory reset, or OS SystemUI Quick Settings icon taps. Apps protected by Android FLAG_SECURE or Widevine DRM (such as Netflix, Prime Video, Disney+ Hotstar, and banking apps) return blank frames to all Android screenshot and MediaProjection APIs; Smaranam skips those frames gracefully and continues filtering via metadata and blocklists.",
+                        text = "On a standard non-rooted Android device, no app can prevent Safe Mode reboot, ADB commands over USB, factory reset, or OS SystemUI Quick Settings icon taps. DRM-protected apps may restrict inspection; Smaranam relies on explicit app and website rules rather than screenshot or scene analysis.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = g.textSecondary
                     )
