@@ -120,7 +120,12 @@ class FreedomNotificationListenerService : NotificationListenerService() {
         val mediaSubtitle = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
             ?: extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()
 
-        // 1. Stop playback only when a video was explicitly quarantined by a blocking rule.
+        // YouTube must remain unrestricted whenever Study Mode is off, including after
+        // a previous Study Mode block left a short-lived playback quarantine.
+        val contentConfig = container.fastStore.readContentProtectionConfig()
+        if (!contentConfig.youtubeStudyModeEnabled) return
+
+        // 1. Stop playback only when a video was explicitly quarantined by a Study Mode rule.
         val nowMs = SystemClock.elapsedRealtime()
         val inHardKillWindow = BlockedPlaybackQuarantine.isPackageInHardKillWindow(pkg, nowMs)
         val quarantineReason = BlockedPlaybackQuarantine.findQuarantineReason(
@@ -137,9 +142,6 @@ class FreedomNotificationListenerService : NotificationListenerService() {
         }
 
         // 2. YouTube Study Mode background audio allowlist verification
-        val contentConfig = container.fastStore.readContentProtectionConfig()
-        if (!contentConfig.youtubeStudyModeEnabled) return
-
         val approved = container.fastStore.readApprovedChannelsSnapshot()
         val hasApprovedSession = FreedomAccessibilityService.isApprovedYouTubeSessionActive(pkg)
 
