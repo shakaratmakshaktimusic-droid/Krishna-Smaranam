@@ -89,7 +89,6 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
     private val container = (application as FreedomApplication).container
     private val repository = container.repository
     private val fastStore = container.fastStore
-    private val vedabaseService = VedabaseVerseService()
     val permissionChecker = container.permissionChecker
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
     private val _isLoadingApps = MutableStateFlow(true)
