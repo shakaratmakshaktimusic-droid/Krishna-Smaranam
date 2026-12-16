@@ -217,7 +217,7 @@ fun TodayScreen(
                             color = g.textPrimary
                         )
                         Text(
-                            text = "Companion for conscious focus",
+                            text = "Krishna Smaranam for conscious focus",
                             style = MaterialTheme.typography.labelSmall,
                             color = g.textMuted
                         )
