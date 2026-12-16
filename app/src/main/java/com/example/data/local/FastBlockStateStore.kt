@@ -242,8 +242,7 @@ class FastBlockStateStore(context: Context) {
     }
 
     fun writeContentProtectionConfig(config: com.example.domain.ContentProtectionConfig) = synchronized(stateLock) {
-        val enforced = config.copy(
-        )
+        val enforced = config.copy(safeSearchEnabled = true)
         prefs.edit()
             .putBoolean(KEY_YT_STUDY_MODE, enforced.youtubeStudyModeEnabled)
             .putBoolean(KEY_YT_ALLOW_SHORTS, enforced.youtubeAllowShortsFromApproved)
