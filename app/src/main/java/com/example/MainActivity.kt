@@ -78,7 +78,7 @@ import com.example.ui.FreedomViewModel
 import com.example.ui.screens.BlocklistsScreen
 import com.example.ui.screens.SessionsScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.TodayScreen
+import com.example.ui.screens.FocusHomeScreen
 import com.example.ui.screens.YouTubeStudyManagerView
 import com.example.ui.theme.BackdropMood
 import com.example.ui.theme.ForestGlassBackdrop
@@ -120,8 +120,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshPermissions()
-        viewModel.refreshDailyVerseIfNeeded()
-        viewModel.refreshDailySadhanaIfNewDay()
     }
 
 }
@@ -213,30 +211,12 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
                         label = "freedom_main_tabs"
                     ) { tab ->
                         when (tab) {
-                            FreedomTab.TODAY -> TodayScreen(
+                            FreedomTab.TODAY -> FocusHomeScreen(
                                 uiState = uiState,
                                 remainingMillisFlow = viewModel.remainingMillis,
-                                dailyOfferingFlow = viewModel.dailyOfferingText,
-                                currentVerseFlow = viewModel.currentVerse,
-                                selectedScriptureFlow = viewModel.selectedScripture,
-                                isFetchingVerseFlow = viewModel.isFetchingVerse,
-                                dailySadhanaFlow = viewModel.dailySadhanaItems,
-                                onUpdateDailyOffering = { viewModel.updateDailyOffering(it) },
-                                onNextVerse = { viewModel.nextDevotionalVerse() },
-                                onSelectScripture = { viewModel.selectScripture(it) },
-                                onToggleSadhana = { viewModel.toggleSadhanaItem(it) },
-                                onAddSadhana = { viewModel.addSadhanaItem(it) },
-                                onRemoveSadhana = { viewModel.removeSadhanaItem(it) },
                                 onStartSessionClick = { currentTab = FreedomTab.SESSIONS },
-                                onOpenBlocklists = { currentTab = FreedomTab.BLOCKLISTS },
                                 onStopSession = { viewModel.stopActiveSession() },
-                                onExtendSession = { viewModel.extendActiveSession(it) },
-                                onToggleSchedule = { sched, enabled -> viewModel.toggleSchedule(sched, enabled) },
-                                onOpenSettingsPermissions = {
-                                    openBlockingSettingsDirectly = true
-                                    currentTab = FreedomTab.SETTINGS
-                                },
-                                onOpenContentProtection = { showContentProtection = true },
+                                onOpenSessions = { currentTab = FreedomTab.SESSIONS }
                             )
 
                             FreedomTab.SESSIONS -> SessionsScreen(
