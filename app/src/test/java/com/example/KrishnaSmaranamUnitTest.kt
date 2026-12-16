@@ -211,7 +211,7 @@ class KrishnaSmaranamUnitTest {
             accessibilityAndAdminReady.copy(notificationListenerEnabled = true).isCoreBlockingReady
         )
         assertEquals(3, enabledButDisconnected.totalChecks)
-        assertEquals(1, accessibilityAndAdminReady.readinessScore)
+        assertEquals(2, accessibilityAndAdminReady.readinessScore)
     }
 
     @Test
