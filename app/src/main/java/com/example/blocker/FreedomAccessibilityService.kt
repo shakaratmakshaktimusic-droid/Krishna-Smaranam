@@ -8,19 +8,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.core.content.ContextCompat
-import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.net.Uri
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
-import android.provider.Browser
 import android.view.Display
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -37,22 +34,7 @@ import com.example.domain.YouTubeChannelVerificationTracker
 import com.example.domain.YouTubeClientRegistry
 import com.example.domain.YouTubeStudyEngine
 import com.example.domain.YouTubeSubscriptionSyncEngine
-import com.example.semantic.SemanticEvaluationResult
-import com.example.semantic.SemanticIntent
-import com.example.vision.AiVerdict
-import com.example.vision.AdaptiveVisualScheduler
-import com.example.vision.toAiVerdict
-import com.example.vision.MediaProjectionBurstService
-import com.example.vision.MultimodalCaptionAndContextFusion
-import com.example.vision.TemporalVisualRiskTracker
-import com.example.vision.VisualAnalysisContext
-import com.example.vision.VisualCategory
-import com.example.vision.VisualDecision
-import com.example.vision.VisualFrameAnalysisResult
-import com.example.vision.VisualRegionAnalyzer
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -91,21 +73,12 @@ class FreedomAccessibilityService : AccessibilityService() {
 
     // Per-target throttling prevents one busy package from suppressing enforcement for another.
     private val lastEnforcementTimesMs = ConcurrentHashMap<String, Long>()
+    private val lastContentEventTimesMs = ConcurrentHashMap<String, Long>()
 
     // Phase 1: Epoch, tab-fingerprint, pending-revalidation, and per-package throttle state
-    private val tabRevalidationState = TabRevalidationState()
-
-    @Volatile
-    private var consecutiveScreenshotFailures: Int = 0
 
     @Volatile
     private var lastMiniRecheckScheduledAtMs: Long = 0L
-
-    @Volatile
-    private var lastObservedForegroundPkgForAgent: String = ""
-
-    @Volatile
-    private var lastRhythmObservedElapsedMs: Long = 0L
 
     // RAM-only per-browser last loaded host cache so scrolling down (which auto-hides Chrome/Brave/
     // Samsung Internet's URL bar) never drops website/category/domain enforcement.
@@ -226,6 +199,8 @@ class FreedomAccessibilityService : AccessibilityService() {
     // so enforcement stays instant (<20ms) and NEVER slows down after 10x/20x/50x attempts!
     private val lastBlockedAlertTimesMs = ConcurrentHashMap<String, Long>()
     private val lastDbAuditTimesMs = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var lastAudioFocusPauseMs: Long = 0L
     private val pendingBgKillJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     @Volatile
@@ -255,120 +230,8 @@ class FreedomAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun recordThrottledBlockEvent(
-        sessionId: Long,
-        blockedPackage: String,
-        appLabel: String,
-        reason: String
-    ) {
-        val key = "$blockedPackage:$reason"
-        val now = SystemClock.elapsedRealtime()
-        val prev = lastDbAuditTimesMs[key]
-        if (prev != null && (now - prev) < 3_000L) return
-        lastDbAuditTimesMs[key] = now
-        if (lastDbAuditTimesMs.size > 96) {
-            val cutoff = now - 60_000L
-            lastDbAuditTimesMs.entries.removeAll { it.value < cutoff }
-        }
-        val container = (applicationContext as? FreedomApplication)?.container ?: return
-        val signalCat = when {
-            reason.contains("youtube", ignoreCase = true) -> com.example.companion.ProtectionSignalCategory.YOUTUBE_STUDY_GUARD
-            reason.contains("ott", ignoreCase = true) || reason.contains("piracy", ignoreCase = true) ->
-                com.example.companion.ProtectionSignalCategory.OTT_OR_PIRACY
-            reason.contains("kiss", ignoreCase = true) || reason.contains("romantic", ignoreCase = true) ||
-                reason.contains("suggestive", ignoreCase = true) ->
-                com.example.companion.ProtectionSignalCategory.ROMANTIC_SUGGESTIVE
-            reason.contains("visual", ignoreCase = true) || reason.contains("image", ignoreCase = true) ->
-                com.example.companion.ProtectionSignalCategory.EXPLICIT_VISUAL
-            reason.contains("adult", ignoreCase = true) || reason.contains("explicit", ignoreCase = true) ||
-                reason.contains("website", ignoreCase = true) || reason.contains("search", ignoreCase = true) ->
-                com.example.companion.ProtectionSignalCategory.ADULT_TEXT_OR_URL
-            else -> com.example.companion.ProtectionSignalCategory.SESSION_APP_BLOCK
-        }
-        container.intelligenceCoordinator.coordinateProtectionCrossCheck(
-            packageName = blockedPackage,
-            category = signalCat,
-            input = com.example.companion.GovernancePolicyEngine.SpecialistVerdictInput(
-                deterministicBlocked = true,
-                deterministicReason = reason
-            ),
-            nowElapsedMs = now
-        )
-        serviceScope.launch(Dispatchers.IO) {
-            runCatching {
-                container.behavioralRhythmLearner.onRiskOrShieldEvent(
-                    targetSurfaceTag = signalCat.name,
-                    isPreLoadBlock = reason.contains("pre-load", ignoreCase = true)
-                )
-            }
-            runCatching {
-                container.repository.recordBlockEvent(
-                    sessionId = sessionId,
-                    packageName = blockedPackage,
-                    appLabel = appLabel,
-                    reason = reason
-                )
-            }
-        }
-    }
-
-    // On-device LiteRT visual capture state (zero-delay explicit block + borderline burst recheck)
-    private val visualCaptureInFlight = AtomicBoolean(false)
-
-    @Volatile
-    private var lastVisualCaptureElapsedMs: Long = 0L
-
-    @Volatile
-    private var activeVisualForegroundPkg: String = ""
-
-    @Volatile
-    private var lastVisualContentKey: String = ""
-
-    @Volatile
-    private var lastScrollOrTransitionElapsedMs: Long = 0L
-
-    @Volatile
-    private var delayedImageRecheckPendingKey: String = ""
-
-    @Volatile
-    private var isStaticVideoBackoffActive: Boolean = false
-
-    @Volatile
-    private var pendingVideoSceneCutBurst: Boolean = false
-
-    @Volatile
-    private var uncertainStaticRecheckCount: Int = 0
-
-    private val visualScreenshotCallbackExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "SmaranamShotCb").apply { isDaemon = true }
-    }
-
-    private val visualRecheckRunnable = Runnable {
-        recheckActiveWindowsNow()
-    }
-
-    private val delayedImageRecheckRunnable = Runnable {
-        recheckActiveWindowsNow()
-    }
-
-    private val trailingContentRecheckRunnable = Runnable {
-        recheckActiveWindowsNow()
-    }
-
-    private val screenshotRetryRunnable = Runnable {
-        recheckActiveWindowsNow()
-    }
-
-    private val evictionFollowUpRecheckRunnable = Runnable {
-        recheckActiveWindowsNow()
-    }
-
-    private val visualIdleUnloadRunnable = Runnable {
-        val container = (applicationContext as? FreedomApplication)?.container ?: return@Runnable
-        serviceScope.launch {
-            container.visualClassifier.releaseIdleModels(force = false)
-        }
-    }
+    private val trailingContentRecheckRunnable = Runnable { recheckActiveWindowsNow() }
+    private val evictionFollowUpRecheckRunnable = Runnable { recheckActiveWindowsNow() }
 
     @Volatile
     private var lastScheduleReconcileElapsedMs: Long = 0L
@@ -399,26 +262,8 @@ class FreedomAccessibilityService : AccessibilityService() {
 
             when (action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    mainHandler.removeCallbacks(visualRecheckRunnable)
-                    mainHandler.removeCallbacks(delayedImageRecheckRunnable)
                     mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-                    mainHandler.removeCallbacks(screenshotRetryRunnable)
                     mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
-                    mainHandler.removeCallbacks(visualIdleUnloadRunnable)
-                    if (::overlayManager.isInitialized) {
-                        overlayManager.dismissTransientInspectionVeil()
-                    }
-                    tabRevalidationState.onScreenLifecycleBoundary()
-                    lastVisualContentKey = ""
-                    delayedImageRecheckPendingKey = ""
-                    consecutiveScreenshotFailures = 0
-                    container.visualDecisionEngine.reset()
-                    container.semanticIntentEngine.clearContext()
-                    container.visualClassifier.verdictCache.clearAll()
-                    container.intelligenceCoordinator.onScreenOffOrMemoryPressure()
-                    serviceScope.launch {
-                        container.visualClassifier.releaseIdleModels(force = true)
-                    }
                 }
                 Intent.ACTION_TIME_CHANGED,
                 Intent.ACTION_TIMEZONE_CHANGED -> {
@@ -428,10 +273,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                 Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_USER_PRESENT -> {
                     if (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT) {
-                        tabRevalidationState.onScreenLifecycleBoundary()
-                        lastVisualContentKey = ""
-                        delayedImageRecheckPendingKey = ""
-                        container.visualClassifier.invalidateFrameCache()
                         mainHandler.removeCallbacks(trailingContentRecheckRunnable)
                         mainHandler.postDelayed(trailingContentRecheckRunnable, 180L)
                     }
@@ -510,25 +351,9 @@ class FreedomAccessibilityService : AccessibilityService() {
         FreedomBlockNotifier.ensureChannel(this)
         _isRunning.value = true
         instance = this
-        com.example.agent.AgentAccessibilityBridge.attach(
-            object : com.example.agent.AgentAccessibilityBridge.ServiceDelegate {
-                override fun getActiveRootNode(): AccessibilityNodeInfo? = rootInActiveWindow
-                override fun getCurrentForegroundPackage(): String =
-                    rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() }
-                        ?: lastObservedForegroundPkgForAgent
-                override fun performSystemGlobalAction(globalAction: Int): Boolean =
-                    performGlobalAction(globalAction)
-            }
-        )
         registerTimeAndScreenReceiver()
-        // Pre-warm Stage 1 explicit visual model asynchronously so the very first opened image
-        // pays zero cold-initialization latency, and warm dynamic browser discovery cache.
-        (applicationContext as? FreedomApplication)?.container?.let { container ->
-            container.installedAppsProvider.getInstalledBrowserPackages(forceRefresh = true)
-            if (container.fastStore.readContentProtectionConfig().visualProtectionEnabled) {
-                container.visualClassifier.warmUpAsync()
-            }
-        }
+        // Warm dynamic browser discovery cache for reliable URL extraction.
+        (applicationContext as? FreedomApplication)?.container?.installedAppsProvider?.getInstalledBrowserPackages(forceRefresh = true)
         // Immediately reconcile schedules & arm transition timer even if OS restarted
         // the AccessibilityService in the background without opening Smaranam.
         requestScheduleReconciliation(force = true)
@@ -561,73 +386,15 @@ class FreedomAccessibilityService : AccessibilityService() {
             eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
         if (isInteractiveNavEvent) {
             if (!isPriorityEvent) return
-            lastScrollOrTransitionElapsedMs = now
-            tabRevalidationState.onForegroundTransition(eventPkg, forceVisualBypass = true)
-            delayedImageRecheckPendingKey = ""
-            container?.visualClassifier?.invalidateFrameCache(eventPkg.orEmpty())
-            // Schedule a brief follow-up scan after click/tab selection finishes rendering
             mainHandler.removeCallbacks(trailingContentRecheckRunnable)
             mainHandler.postDelayed(trailingContentRecheckRunnable, 160L)
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
-            lastScrollOrTransitionElapsedMs = now
-            tabRevalidationState.onForegroundTransition(eventPkg, forceVisualBypass = true)
             if (isPriorityEvent) {
-                delayedImageRecheckPendingKey = ""
-                container?.visualClassifier?.invalidateFrameCache(eventPkg.orEmpty())
+                mainHandler.removeCallbacks(trailingContentRecheckRunnable)
+                mainHandler.postDelayed(trailingContentRecheckRunnable, 180L)
             }
-        } else if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            lastScrollOrTransitionElapsedMs = now
-        }
-
-        // O(1) privacy-safe behavioral awareness signal (zero raw text, zero URLs, zero Room IO here)
-        if (!eventPkg.isNullOrBlank() &&
-            (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED)
-        ) {
-            if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                lastObservedForegroundPkgForAgent = eventPkg
-            }
-            val snap = container?.fastStore?.readSnapshot()
-            val activeNow = snap?.isStillActive(System.currentTimeMillis(), now) == true
-            container?.intelligenceCoordinator?.observeForegroundOrScrollEvent(
-                packageName = eventPkg,
-                isScrollEvent = eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED,
-                isFocusSessionActive = activeNow,
-                isStrictModeActive = activeNow && snap?.strictMode == true,
-                nowElapsedMs = now
-            )
-            // Event-driven 24-hour behavioral rhythm learning + JARVIS spoken detachment/vulnerability auto-invocation
-            if (container != null && (now - lastRhythmObservedElapsedMs) >= 5_000L) {
-                lastRhythmObservedElapsedMs = now
-                val bucket = container.intelligenceCoordinator.sharedContext.value.activeBucket
-                val recentBursts = container.intelligenceCoordinator.sharedContext.value.recentScrollBurstsLast15m
-                val isScroll = eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
-                serviceScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        val rhythm = container.behavioralRhythmLearner.onForegroundBucketObserved(bucket)
-                        if (rhythm.posture == com.example.companion.AdaptiveVigilancePosture.ATTACHMENT_ALERT) {
-                            container.companionAutoInvoker.invokeIfPermitted(
-                                trigger = com.example.companion.CompanionAutoInvoker.AutoInvokeTrigger.PHONE_ATTACHMENT_THRESHOLD,
-                                activeBucket = bucket,
-                                rhythmSnapshot = rhythm
-                            )
-                        } else if (isScroll &&
-                            (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) in rhythm.highRiskHours) &&
-                            recentBursts >= 2
-                        ) {
-                            container.companionAutoInvoker.invokeIfPermitted(
-                                trigger = com.example.companion.CompanionAutoInvoker.AutoInvokeTrigger.LEARNED_VULNERABILITY_DRIFT,
-                                activeBucket = bucket,
-                                rhythmSnapshot = rhythm
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
         // Per-package throttle with trailing debounce for priority apps so SystemUI or overlay
         // events can NEVER drop a Google App, browser, or YouTube tab-switch event.
         if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
@@ -635,13 +402,16 @@ class FreedomAccessibilityService : AccessibilityService() {
             isInteractiveNavEvent
         ) {
             val minInterval = if (isPriorityEvent) 110L else 220L
-            if (!tabRevalidationState.shouldAllowContentEvent(eventPkg, now, minInterval)) {
+            val eventKey = eventPkg.orEmpty()
+            val previousAt = lastContentEventTimesMs[eventKey]
+            if (previousAt != null && now - previousAt < minInterval) {
                 if (isPriorityEvent) {
                     mainHandler.removeCallbacks(trailingContentRecheckRunnable)
                     mainHandler.postDelayed(trailingContentRecheckRunnable, 115L)
                 }
                 return
             }
+            lastContentEventTimesMs[eventKey] = now
         }
 
         scanAllWindowsAndEnforce(eventPkg, eventClass)
@@ -2105,783 +1875,6 @@ class FreedomAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * Adaptive, zero-VPN, strictly offline on-device visual protection trigger.
-     *
-     * - High-confidence explicit nudity, pornography & sexualized anime block IMMEDIATELY on Frame 1.
-     * - Borderline kissing, romantic intimacy & suggestive scenes escalate to bounded burst sampling
-     *   (400ms via optional MediaProjection or 1,050ms via AccessibilityService.takeScreenshot).
-     * - Religious & devotional artwork/videos are protected from false positives.
-     * - Never runs when screen is off; auto-unloads LiteRT models after 45s idle.
-     */
-    private fun maybeScheduleOnDeviceVisualInspection(
-        pkg: String,
-        contentConfig: ContentProtectionConfig,
-        isKnownBrowser: Boolean,
-        isYouTubeClient: Boolean,
-        isYouTubeWatchOrShorts: Boolean,
-        ytScreenMode: YouTubeStudyEngine.ScreenMode?,
-        ytMiniBounds: Rect?,
-        contextSnippets: List<String>,
-        sessionId: Long,
-        screenWidth: Int,
-        screenHeight: Int,
-        isNativeThirdPartyApp: Boolean,
-        isImageSearchOrPreview: Boolean = false,
-        contentTransitionKey: String = "",
-        accessibilityImageRegions: List<VisualRegionAnalyzer.PixelRect> = emptyList(),
-        semanticEvaluation: SemanticEvaluationResult? = null,
-        rawUrl: String? = null,
-        videoPlayerBounds: Rect? = null,
-        isPortraitWatchLayout: Boolean = false,
-        activeMediaTitle: String? = null
-    ) {
-        if (!contentConfig.visualProtectionEnabled) return
-        val container = (applicationContext as? FreedomApplication)?.container ?: return
-
-        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val isInteractive = powerManager?.isInteractive ?: true
-        if (!isInteractive) return
-
-        val dynamicExempt = container.installedAppsProvider.getDynamicExemptPackages()
-        val inScope = AdaptiveVisualScheduler.isTargetPackage(
-            packageName = pkg,
-            isKnownBrowser = isKnownBrowser,
-            isYouTubeClient = isYouTubeClient,
-            ownPackageName = packageName,
-            dynamicExemptPackages = dynamicExempt
-        )
-        if (!inScope) return
-
-        if (activeVisualForegroundPkg != pkg) {
-            overlayManager.dismissTransientInspectionVeil()
-            delayedImageRecheckPendingKey = ""
-            consecutiveScreenshotFailures = 0
-            uncertainStaticRecheckCount = 0
-            isStaticVideoBackoffActive = false
-            pendingVideoSceneCutBurst = false
-            tabRevalidationState.onForegroundTransition(pkg, forceVisualBypass = true)
-            container.semanticIntentEngine.onPackageChanged(pkg)
-            container.temporalVisualRiskTracker.reset(pkg)
-        }
-        activeVisualForegroundPkg = pkg
-        container.visualDecisionEngine.onForegroundPackageChanged(pkg)
-
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val burstServiceActive = MediaProjectionBurstService.isActive.value
-        container.visualClassifier.updateBurstServiceActive(burstServiceActive)
-        val isBurstEscalated = container.visualDecisionEngine.isBurstEscalated(pkg, nowElapsed)
-        val isVideoLikely = AdaptiveVisualScheduler.isVideoPlaybackLikely(
-            packageName = pkg,
-            isYouTubeClient = isYouTubeClient,
-            isYouTubeWatchOrShorts = isYouTubeWatchOrShorts,
-            rawUrl = rawUrl,
-            visibleSnippets = contextSnippets
-        )
-
-        val fingerprintChanged = tabRevalidationState.onContentFingerprintObserved(pkg, contentTransitionKey)
-        val contentChanged = fingerprintChanged ||
-            (contentTransitionKey.isNotEmpty() && contentTransitionKey != lastVisualContentKey)
-        val forcedBypassPending = tabRevalidationState.hasForcedVisualBypass(pkg)
-        if (contentChanged || forcedBypassPending) {
-            delayedImageRecheckPendingKey = ""
-            isStaticVideoBackoffActive = false
-            if (contentChanged) {
-                uncertainStaticRecheckCount = 0
-                container.temporalVisualRiskTracker.reset(pkg)
-            }
-        }
-        val recentTransitionOrScroll = contentChanged ||
-            forcedBypassPending ||
-            (nowElapsed - lastScrollOrTransitionElapsedMs) in 0L..1_500L
-
-        val captureEpoch = tabRevalidationState.currentEpoch()
-
-        val shouldCapture = AdaptiveVisualScheduler.shouldCaptureNow(
-            nowElapsedMs = nowElapsed,
-            lastCaptureElapsedMs = lastVisualCaptureElapsedMs,
-            isInteractive = isInteractive,
-            isBurstEscalated = isBurstEscalated || forcedBypassPending || pendingVideoSceneCutBurst,
-            isMediaProjectionActive = burstServiceActive,
-            isVideoPlaybackLikely = isVideoLikely,
-            isScreenTransitionOrScroll = recentTransitionOrScroll,
-            isStaticVideoBackoff = isStaticVideoBackoffActive
-        )
-        if (!shouldCapture) {
-            // If a forced revalidation (e.g., tab return after block) arrived before the minimum
-            // capture interval elapsed, schedule an immediate follow-up instead of dropping it!
-            if (forcedBypassPending || contentChanged || (isVideoLikely && pendingVideoSceneCutBurst)) {
-                tabRevalidationState.markPendingRevalidation(pkg, captureEpoch)
-                val waitMs = AdaptiveVisualScheduler.requiredIntervalMs(
-                    isBurstEscalated = true,
-                    isMediaProjectionActive = burstServiceActive,
-                    isVideoPlaybackLikely = isVideoLikely
-                ).coerceAtMost(380L)
-                mainHandler.removeCallbacks(visualRecheckRunnable)
-                mainHandler.postDelayed(visualRecheckRunnable, waitMs)
-            }
-            return
-        }
-        if (!visualCaptureInFlight.compareAndSet(false, true)) {
-            // Never silently drop a tab-switch or retry event while another capture is running!
-            if (contentChanged || forcedBypassPending || isImageSearchOrPreview || isVideoLikely) {
-                tabRevalidationState.markPendingRevalidation(pkg, captureEpoch)
-            }
-            return
-        }
-
-        val consumedForcedBypass = tabRevalidationState.consumeForcedVisualBypass(pkg)
-        val consumedSceneCutBurst = pendingVideoSceneCutBurst
-        pendingVideoSceneCutBurst = false
-        val bypassStatic = isBurstEscalated || contentChanged || consumedForcedBypass || consumedSceneCutBurst
-        lastVisualCaptureElapsedMs = nowElapsed
-        if (contentTransitionKey.isNotEmpty()) {
-            lastVisualContentKey = contentTransitionKey
-        }
-
-        // Reset idle auto-unload timer
-        mainHandler.removeCallbacks(visualIdleUnloadRunnable)
-        mainHandler.postDelayed(visualIdleUnloadRunnable, AdaptiveVisualScheduler.IDLE_UNLOAD_MS)
-
-        // Never flash a full-screen blue veil before takeScreenshot(): on Android 11+,
-        // TYPE_ACCESSIBILITY_OVERLAY is captured inside takeScreenshot(), which blinds the
-        // classifier and creates a glitchy UNCERTAIN -> dismiss -> re-show flicker loop.
-        val showVeil = false
-
-        val includeQuadrants = AdaptiveVisualScheduler.shouldScanQuadrants(pkg, isKnownBrowser) ||
-            isImageSearchOrPreview
-        val analysisContext = VisualAnalysisContext(
-            packageName = pkg,
-            contextSnippets = contextSnippets.take(36),
-            strictRomanticKissingEnabled = true,
-            isVideoPlayback = isVideoLikely,
-            isImageSearchOrPreview = isImageSearchOrPreview
-        )
-        val captureStartElapsedMs = SystemClock.elapsedRealtime()
-
-        // Path 1: Optional High-Speed MediaProjection Burst Mode (when user opted in)
-        if (burstServiceActive) {
-            serviceScope.launch(Dispatchers.Default) {
-                var capturedBitmap: Bitmap? = null
-                try {
-                    capturedBitmap = MediaProjectionBurstService.captureLatestFrameBitmap()
-                    val captureElapsedMs = (SystemClock.elapsedRealtime() - captureStartElapsedMs).coerceAtLeast(1L)
-                    if (capturedBitmap != null) {
-                        consecutiveScreenshotFailures = 0
-                        val scaledBurstRegions = VisualRegionAnalyzer.scaleRegionsToBitmap(
-                            regions = accessibilityImageRegions,
-                            screenWidth = screenWidth,
-                            screenHeight = screenHeight,
-                            bitmapWidth = capturedBitmap.width,
-                            bitmapHeight = capturedBitmap.height
-                        )
-                        val scaledVideoBounds = videoPlayerBounds?.let { vb ->
-                            VisualRegionAnalyzer.scaleRegionsToBitmap(
-                                regions = listOf(
-                                    VisualRegionAnalyzer.PixelRect(vb.left, vb.top, vb.right, vb.bottom, fromAccessibility = true)
-                                ),
-                                screenWidth = screenWidth,
-                                screenHeight = screenHeight,
-                                bitmapWidth = capturedBitmap.width,
-                                bitmapHeight = capturedBitmap.height
-                            ).firstOrNull()
-                        }
-                        processCapturedVisualFrame(
-                            bitmap = capturedBitmap,
-                            pkg = pkg,
-                            captureEpoch = captureEpoch,
-                            includeQuadrants = includeQuadrants,
-                            bypassStaticSkip = bypassStatic,
-                            analysisContext = analysisContext,
-                            isYouTubeClient = isYouTubeClient,
-                            ytScreenMode = ytScreenMode,
-                            ytMiniBounds = ytMiniBounds,
-                            isVideoLikely = isVideoLikely,
-                            burstServiceActive = true,
-                            sessionId = sessionId,
-                            screenWidth = screenWidth,
-                            screenHeight = screenHeight,
-                            isNativeThirdPartyApp = isNativeThirdPartyApp,
-                            accessibilityImageRegions = scaledBurstRegions,
-                            captureElapsedMs = captureElapsedMs,
-                            contentTransitionKey = contentTransitionKey,
-                            recentTransitionOrScroll = recentTransitionOrScroll,
-                            veilShown = showVeil,
-                            semanticEvaluation = semanticEvaluation,
-                            videoPlayerBounds = scaledVideoBounds,
-                            isPortraitWatchLayout = isPortraitWatchLayout,
-                            activeMediaTitle = activeMediaTitle
-                        )
-                    } else {
-                        scheduleScreenshotFailureRetry(pkg, captureEpoch, showVeil, isImageSearchOrPreview)
-                    }
-                } finally {
-                    try {
-                        if (capturedBitmap != null && !capturedBitmap.isRecycled) {
-                            capturedBitmap.recycle()
-                        }
-                    } catch (_: Throwable) {
-                    }
-                    visualCaptureInFlight.set(false)
-                    if (tabRevalidationState.consumePendingRevalidation(captureEpoch)) {
-                        mainHandler.post { recheckActiveWindowsNow() }
-                    }
-                }
-            }
-            return
-        }
-
-        // Path 2: Default Android 11+ AccessibilityService.takeScreenshot() (zero extra permission popups)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
-                    visualScreenshotCallbackExecutor,
-                    object : TakeScreenshotCallback {
-                        override fun onSuccess(screenshot: ScreenshotResult) {
-                            consecutiveScreenshotFailures = 0
-                            var softwareBitmap: Bitmap? = null
-                            var hardwareBitmap: Bitmap? = null
-                            try {
-                                val hwBuffer = screenshot.hardwareBuffer
-                                val colorSpace = screenshot.colorSpace
-                                var fullCopy: Bitmap? = null
-                                try {
-                                    hardwareBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
-                                    fullCopy = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
-                                    if (fullCopy != null) {
-                                        val targetShortEdge = container.visualClassifier.resourceProfile.budget.captureShortEdgePx
-                                        val shortEdge = minOf(fullCopy.width, fullCopy.height)
-                                        if (shortEdge > targetShortEdge && shortEdge > 0) {
-                                            val scale = targetShortEdge.toFloat() / shortEdge.toFloat()
-                                            val dstW = (fullCopy.width * scale).toInt().coerceAtLeast(128)
-                                            val dstH = (fullCopy.height * scale).toInt().coerceAtLeast(128)
-                                            softwareBitmap = Bitmap.createScaledBitmap(fullCopy, dstW, dstH, true)
-                                            fullCopy.recycle()
-                                            fullCopy = null
-                                        } else {
-                                            softwareBitmap = fullCopy
-                                            fullCopy = null
-                                        }
-                                    }
-                                } finally {
-                                    try {
-                                        hwBuffer.close()
-                                    } catch (_: Throwable) {
-                                    }
-                                    try {
-                                        if (hardwareBitmap != null && !hardwareBitmap.isRecycled) {
-                                            hardwareBitmap.recycle()
-                                        }
-                                    } catch (_: Throwable) {
-                                    }
-                                    try {
-                                        if (fullCopy != null && !fullCopy.isRecycled) {
-                                            fullCopy.recycle()
-                                        }
-                                    } catch (_: Throwable) {
-                                    }
-                                }
-                            } catch (_: Throwable) {
-                                softwareBitmap = null
-                            }
-
-                            val captureElapsedMs = (SystemClock.elapsedRealtime() - captureStartElapsedMs).coerceAtLeast(1L)
-                            val frameToAnalyze = softwareBitmap
-                            if (frameToAnalyze == null) {
-                                visualCaptureInFlight.set(false)
-                                scheduleScreenshotFailureRetry(pkg, captureEpoch, showVeil, isImageSearchOrPreview)
-                                return
-                            }
-
-                            val scaledRegions = VisualRegionAnalyzer.scaleRegionsToBitmap(
-                                regions = accessibilityImageRegions,
-                                screenWidth = screenWidth,
-                                screenHeight = screenHeight,
-                                bitmapWidth = frameToAnalyze.width,
-                                bitmapHeight = frameToAnalyze.height
-                            )
-                            val scaledVideoBounds = videoPlayerBounds?.let { vb ->
-                                VisualRegionAnalyzer.scaleRegionsToBitmap(
-                                    regions = listOf(
-                                        VisualRegionAnalyzer.PixelRect(vb.left, vb.top, vb.right, vb.bottom, fromAccessibility = true)
-                                    ),
-                                    screenWidth = screenWidth,
-                                    screenHeight = screenHeight,
-                                    bitmapWidth = frameToAnalyze.width,
-                                    bitmapHeight = frameToAnalyze.height
-                                ).firstOrNull()
-                            }
-
-                            serviceScope.launch(Dispatchers.Default) {
-                                try {
-                                    processCapturedVisualFrame(
-                                        bitmap = frameToAnalyze,
-                                        pkg = pkg,
-                                        captureEpoch = captureEpoch,
-                                        includeQuadrants = includeQuadrants,
-                                        bypassStaticSkip = bypassStatic,
-                                        analysisContext = analysisContext,
-                                        isYouTubeClient = isYouTubeClient,
-                                        ytScreenMode = ytScreenMode,
-                                        ytMiniBounds = ytMiniBounds,
-                                        isVideoLikely = isVideoLikely,
-                                        burstServiceActive = false,
-                                        sessionId = sessionId,
-                                        screenWidth = screenWidth,
-                                        screenHeight = screenHeight,
-                                        isNativeThirdPartyApp = isNativeThirdPartyApp,
-                                        accessibilityImageRegions = scaledRegions,
-                                        captureElapsedMs = captureElapsedMs,
-                                        contentTransitionKey = contentTransitionKey,
-                                        recentTransitionOrScroll = recentTransitionOrScroll,
-                                        veilShown = showVeil,
-                                        semanticEvaluation = semanticEvaluation,
-                                        videoPlayerBounds = scaledVideoBounds,
-                                        isPortraitWatchLayout = isPortraitWatchLayout,
-                                        activeMediaTitle = activeMediaTitle
-                                    )
-                                } finally {
-                                    try {
-                                        if (!frameToAnalyze.isRecycled) {
-                                            frameToAnalyze.recycle()
-                                        }
-                                    } catch (_: Throwable) {
-                                    }
-                                    visualCaptureInFlight.set(false)
-                                    if (tabRevalidationState.consumePendingRevalidation(captureEpoch)) {
-                                        mainHandler.post { recheckActiveWindowsNow() }
-                                    }
-                                }
-                            }
-                        }
-
-                        override fun onFailure(errorCode: Int) {
-                            // Never fail open on OS screenshot rate-limits during rapid retries!
-                            visualCaptureInFlight.set(false)
-                            scheduleScreenshotFailureRetry(pkg, captureEpoch, showVeil, isImageSearchOrPreview)
-                        }
-                    }
-                )
-            } catch (_: Throwable) {
-                visualCaptureInFlight.set(false)
-                scheduleScreenshotFailureRetry(pkg, captureEpoch, showVeil, isImageSearchOrPreview)
-            }
-        } else {
-            if (showVeil) overlayManager.dismissTransientInspectionVeil()
-            visualCaptureInFlight.set(false)
-        }
-    }
-
-    /**
-     * Prevents repeated-attempt bypasses when rapid retries hit Android's `takeScreenshot()`
-     * rate limit (`ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT`): marks the package for forced
-     * revalidation and schedules a bounded retry instead of silently failing open.
-     */
-    private fun scheduleScreenshotFailureRetry(
-        pkg: String,
-        captureEpoch: Long,
-        veilShown: Boolean,
-        isImageSearchOrPreview: Boolean
-    ) {
-        val failures = (consecutiveScreenshotFailures + 1).coerceAtMost(6)
-        consecutiveScreenshotFailures = failures
-        tabRevalidationState.markPendingRevalidation(pkg, captureEpoch)
-        val retryDelayMs = when (failures) {
-            1 -> 380L
-            2 -> 720L
-            else -> 1_060L
-        }
-        if (veilShown && (!isImageSearchOrPreview || failures >= 2)) {
-            overlayManager.dismissTransientInspectionVeil()
-        }
-        if (activeVisualForegroundPkg == pkg) {
-            mainHandler.removeCallbacks(screenshotRetryRunnable)
-            mainHandler.postDelayed(screenshotRetryRunnable, retryDelayMs)
-        }
-    }
-
-    private suspend fun processCapturedVisualFrame(
-        bitmap: Bitmap,
-        pkg: String,
-        captureEpoch: Long,
-        includeQuadrants: Boolean,
-        bypassStaticSkip: Boolean,
-        analysisContext: VisualAnalysisContext,
-        isYouTubeClient: Boolean,
-        ytScreenMode: YouTubeStudyEngine.ScreenMode?,
-        ytMiniBounds: Rect?,
-        isVideoLikely: Boolean,
-        burstServiceActive: Boolean,
-        sessionId: Long,
-        screenWidth: Int,
-        screenHeight: Int,
-        isNativeThirdPartyApp: Boolean,
-        accessibilityImageRegions: List<VisualRegionAnalyzer.PixelRect> = emptyList(),
-        captureElapsedMs: Long = 0L,
-        contentTransitionKey: String = "",
-        recentTransitionOrScroll: Boolean = false,
-        veilShown: Boolean = false,
-        semanticEvaluation: SemanticEvaluationResult? = null,
-        videoPlayerBounds: VisualRegionAnalyzer.PixelRect? = null,
-        isPortraitWatchLayout: Boolean = false,
-        activeMediaTitle: String? = null
-    ) {
-        val container = (applicationContext as? FreedomApplication)?.container ?: run {
-            if (veilShown && !tabRevalidationState.isEpochStale(captureEpoch)) {
-                overlayManager.dismissTransientInspectionVeil()
-            }
-            return
-        }
-        val result = container.visualClassifier.analyzeBitmap(
-            sourceBitmap = bitmap,
-            packageName = pkg,
-            includeQuadrants = includeQuadrants,
-            strictRomanticKissingEnabled = analysisContext.strictRomanticKissingEnabled,
-            bypassStaticSkip = bypassStaticSkip,
-            accessibilityImageRegions = accessibilityImageRegions,
-            captureElapsedMs = captureElapsedMs,
-            isVideoPlayback = isVideoLikely,
-            videoPlayerBounds = videoPlayerBounds,
-            isPortraitWatchLayout = isPortraitWatchLayout
-        )
-
-        // Discard stale result if user switched apps OR switched tabs inside the same app!
-        // Never dismiss a newer tab's inspection veil when an older epoch's scan finishes late.
-        if (activeVisualForegroundPkg != pkg) {
-            if (veilShown) overlayManager.dismissTransientInspectionVeil()
-            return
-        }
-        if (tabRevalidationState.isEpochStale(captureEpoch)) {
-            tabRevalidationState.markPendingRevalidation(pkg, tabRevalidationState.currentEpoch())
-            return
-        }
-
-        val nowElapsed = SystemClock.elapsedRealtime()
-        // Live temporal video tracking: detects sharp mid-video scene cuts, static lecture backoff,
-        // and brief unsafe flashes appearing IN BETWEEN normal scenes inside a 12-second window.
-        val temporalEval: TemporalVisualRiskTracker.TemporalEvaluation? =
-            if (isVideoLikely && result is VisualFrameAnalysisResult.Analyzed && result.temporalSignature != null) {
-                val scores = result.scores
-                val isRelProtected = com.example.vision.VisualContentDecisionEngine.isReligiousDevotionalProtected(
-                    scores = scores,
-                    religiousTextCue = com.example.vision.VisualContentDecisionEngine.hasReligiousDevotionalText(analysisContext.contextSnippets),
-                    explicitTextCue = analysisContext.hasExplicitTextCue
-                )
-                val isMaleExempt = com.example.vision.VisualContentDecisionEngine.isMaleUpperBodyModestExempt(
-                    scores = scores,
-                    contextSnippets = analysisContext.contextSnippets,
-                    explicitTextCue = analysisContext.hasExplicitTextCue
-                )
-                val frameRisk = TemporalVisualRiskTracker.computeFrameRiskScore(
-                    scores = scores,
-                    strictRomanticKissingEnabled = analysisContext.strictRomanticKissingEnabled,
-                    isReligiousProtected = isRelProtected,
-                    isMaleUpperBodyExempt = isMaleExempt
-                )
-                val tEval = container.temporalVisualRiskTracker.observeFrame(
-                    packageName = pkg,
-                    signature = result.temporalSignature,
-                    frameRiskScore = frameRisk,
-                    nowElapsedMs = nowElapsed
-                )
-                isStaticVideoBackoffActive = tEval.samplingAdvice == TemporalVisualRiskTracker.SamplingAdvice.STATIC_LECTURE_BACKOFF
-                pendingVideoSceneCutBurst = tEval.samplingAdvice == TemporalVisualRiskTracker.SamplingAdvice.IMMEDIATE_SCENE_CUT_BURST
-                tEval
-            } else {
-                null
-            }
-
-        val multimodalVerdict = container.visualSemanticEngine.interpretAndFuse(
-            frameResult = result,
-            visualContext = analysisContext,
-            decisionEngine = container.visualDecisionEngine,
-            semanticResult = semanticEvaluation,
-            nowElapsedMs = nowElapsed,
-            temporalEvaluation = temporalEval
-        )
-
-        // Tier-1 privacy-safe caption/title + temporal sequence fusion (zero microphone/audio!)
-        val fusedVideoVerdict = if (isVideoLikely) {
-            val captionMeta = MultimodalCaptionAndContextFusion.CaptionAndMediaMetadata(
-                visibleCaptionLines = analysisContext.contextSnippets.take(4),
-                mediaTitle = activeMediaTitle.orEmpty()
-            )
-            MultimodalCaptionAndContextFusion.fuse(
-                visualVerdict = multimodalVerdict,
-                temporalEvaluation = temporalEval,
-                captionMetadata = captionMeta,
-                semanticEngine = container.semanticIntentEngine,
-                packageName = pkg,
-                nowElapsedMs = nowElapsed
-            )
-        } else {
-            null
-        }
-
-        val baseEvaluation = multimodalVerdict.evaluation
-        val effectiveVerdict = if (fusedVideoVerdict?.verdict == AiVerdict.UNSAFE) {
-            AiVerdict.UNSAFE
-        } else {
-            baseEvaluation.verdict
-        }
-        val decision = if (effectiveVerdict == AiVerdict.UNSAFE && baseEvaluation.decision !is VisualDecision.BlockImmediate) {
-            VisualDecision.BlockImmediate(
-                reason = "Mid-video unsafe sequence or caption confirmed on-device",
-                notificationText = "Inappropriate mid-video scene was blocked on-device.",
-                category = (baseEvaluation.decision as? VisualDecision.EscalateBorderlineBurst)?.category
-                    ?: VisualCategory.INTIMATE_SUGGESTIVE,
-                confidence = fusedVideoVerdict?.confidence ?: 0.88f,
-                zeroDelayExplicit = false
-            )
-        } else {
-            baseEvaluation.decision
-        }
-        container.visualClassifier.recordPolicyOutcome(
-            verdict = effectiveVerdict,
-            blockCategory = (decision as? VisualDecision.BlockImmediate)?.category
-        )
-        // Cross-verify and share abstract visual + semantic verdict with the unified intelligence blackboard
-        val visualCategory = (decision as? VisualDecision.BlockImmediate)?.category
-        val signalCat = if (visualCategory == VisualCategory.KISSING_ROMANTIC ||
-            visualCategory == VisualCategory.INTIMATE_SUGGESTIVE
-        ) {
-            com.example.companion.ProtectionSignalCategory.ROMANTIC_SUGGESTIVE
-        } else {
-            com.example.companion.ProtectionSignalCategory.EXPLICIT_VISUAL
-        }
-        container.intelligenceCoordinator.coordinateProtectionCrossCheck(
-            packageName = pkg,
-            category = signalCat,
-            input = com.example.companion.GovernancePolicyEngine.SpecialistVerdictInput(
-                deterministicBlocked = false,
-                visualVerdict = effectiveVerdict,
-                visualConfidence = (decision as? VisualDecision.BlockImmediate)?.confidence ?: 0.85f,
-                visualReligiousProtected = (decision as? VisualDecision.Allow)?.religiousProtected == true,
-                semanticVerdict = semanticEvaluation?.verdict,
-                semanticConfidence = semanticEvaluation?.confidence ?: 0f,
-                semanticIsSpiritualOrRecovery = semanticEvaluation?.intent == SemanticIntent.SPIRITUAL_SELF_IMPROVEMENT ||
-                    semanticEvaluation?.intent == SemanticIntent.PREVENTION_RECOVERY_ADDICTION
-            ),
-            semanticIntent = semanticEvaluation?.intent ?: SemanticIntent.NEUTRAL_CONVERSATION,
-            nowElapsedMs = nowElapsed
-        )
-
-        // Record perceptual fingerprint verdict in bounded RAM cache:
-        // - UNSAFE hashes (full frame + dominant tile) are persisted in RAM so retries NEVER bypass!
-        // - SAFE hashes are cached ONLY when non-blurred & verified; UNCERTAIN is NEVER cached.
-        if (result is VisualFrameAnalysisResult.Analyzed) {
-            val block = decision as? VisualDecision.BlockImmediate
-            container.visualClassifier.recordVerdictFingerprint(
-                packageName = pkg,
-                fullFrameHash = result.fullFrameHash,
-                peakTileHash = result.peakTileHash,
-                verdict = effectiveVerdict,
-                category = block?.category,
-                confidence = block?.confidence ?: result.scores.peakExplicitScore,
-                reason = block?.reason ?: "",
-                notificationText = block?.notificationText ?: "",
-                sharpnessScore = result.scores.sharpnessScore,
-                isBlurredPreview = result.scores.isBlurredPreview,
-                nowElapsedMs = nowElapsed
-            )
-        }
-
-        when (effectiveVerdict) {
-            AiVerdict.UNSAFE -> {
-                val blockDecision = decision as? VisualDecision.BlockImmediate ?: run {
-                    if (veilShown) overlayManager.dismissTransientInspectionVeil()
-                    return
-                }
-                mainHandler.removeCallbacks(visualRecheckRunnable)
-                mainHandler.removeCallbacks(delayedImageRecheckRunnable)
-                mainHandler.removeCallbacks(screenshotRetryRunnable)
-                mainHandler.post {
-                    if (activeVisualForegroundPkg != pkg) {
-                        overlayManager.dismissTransientInspectionVeil()
-                        return@post
-                    }
-                    enforceVisualBlockDecision(
-                        pkg = pkg,
-                        decision = blockDecision,
-                        isYouTubeClient = isYouTubeClient,
-                        ytScreenMode = ytScreenMode,
-                        ytMiniBounds = ytMiniBounds,
-                        sessionId = sessionId,
-                        screenWidth = screenWidth,
-                        screenHeight = screenHeight,
-                        isNativeThirdPartyApp = isNativeThirdPartyApp
-                    )
-                    overlayManager.dismissTransientInspectionVeil()
-                }
-            }
-
-            AiVerdict.UNCERTAIN -> {
-                val delayMs = AdaptiveVisualScheduler.requiredIntervalMs(
-                    isBurstEscalated = true,
-                    isMediaProjectionActive = burstServiceActive,
-                    isVideoPlaybackLikely = isVideoLikely
-                )
-                if (veilShown) {
-                    overlayManager.dismissTransientInspectionVeil()
-                }
-
-                if (result is VisualFrameAnalysisResult.SkippedStatic) {
-                    // Static frame whose previous verdict was NOT confirmed SAFE -> force up to 2
-                    // fresh scans (never fails open / never cached SAFE, and never spins infinitely!).
-                    if (uncertainStaticRecheckCount < 2) {
-                        uncertainStaticRecheckCount++
-                        tabRevalidationState.onForegroundTransition(pkg, forceVisualBypass = true)
-                        container.visualClassifier.invalidateFrameCache(pkg)
-                        mainHandler.removeCallbacks(visualRecheckRunnable)
-                        mainHandler.postDelayed(visualRecheckRunnable, delayMs.coerceAtMost(480L))
-                    } else if (isVideoLikely && activeVisualForegroundPkg == pkg) {
-                        val nextVideoDelayMs = AdaptiveVisualScheduler.requiredIntervalMs(
-                            isBurstEscalated = false,
-                            isMediaProjectionActive = burstServiceActive,
-                            isVideoPlaybackLikely = true,
-                            isStaticVideoBackoff = true
-                        )
-                        mainHandler.removeCallbacks(visualRecheckRunnable)
-                        mainHandler.postDelayed(visualRecheckRunnable, nextVideoDelayMs)
-                    }
-                } else if (decision is VisualDecision.EscalateBorderlineBurst) {
-                    uncertainStaticRecheckCount = 0
-                    mainHandler.removeCallbacks(visualRecheckRunnable)
-                    mainHandler.postDelayed(visualRecheckRunnable, delayMs)
-                } else if (analysisContext.isImageSearchOrPreview && activeVisualForegroundPkg == pkg) {
-                    // Unavailable / blank frame during image preview -> bounded retry rather than
-                    // failing open or spinning endlessly on FLAG_SECURE / blank frames.
-                    if (uncertainStaticRecheckCount < 2) {
-                        uncertainStaticRecheckCount++
-                        mainHandler.removeCallbacks(visualRecheckRunnable)
-                        mainHandler.postDelayed(visualRecheckRunnable, delayMs.coerceAtMost(700L))
-                    }
-                } else if (isVideoLikely && activeVisualForegroundPkg == pkg) {
-                    val nextVideoDelayMs = AdaptiveVisualScheduler.requiredIntervalMs(
-                        isBurstEscalated = pendingVideoSceneCutBurst,
-                        isMediaProjectionActive = burstServiceActive,
-                        isVideoPlaybackLikely = true,
-                        isStaticVideoBackoff = isStaticVideoBackoffActive
-                    )
-                    mainHandler.removeCallbacks(visualRecheckRunnable)
-                    mainHandler.postDelayed(visualRecheckRunnable, nextVideoDelayMs)
-                }
-            }
-
-            AiVerdict.SAFE -> {
-                uncertainStaticRecheckCount = 0
-                if (veilShown) overlayManager.dismissTransientInspectionVeil()
-                val wasBlurred = (result as? VisualFrameAnalysisResult.Analyzed)?.scores?.isBlurredPreview == true
-                if (!isVideoLikely &&
-                    (analysisContext.isImageSearchOrPreview || wasBlurred || recentTransitionOrScroll) &&
-                    contentTransitionKey.isNotEmpty() &&
-                    delayedImageRecheckPendingKey != contentTransitionKey &&
-                    activeVisualForegroundPkg == pkg
-                ) {
-                    // Schedule ONE bounded delayed-load recheck so lazily loaded or blur->clear
-                    // thumbnails are automatically re-scanned as soon as network decoding finishes!
-                    delayedImageRecheckPendingKey = contentTransitionKey
-                    val delayMs = if (burstServiceActive) {
-                        AdaptiveVisualScheduler.DELAYED_IMAGE_LOAD_PROJECTION_RECHECK_MS
-                    } else {
-                        AdaptiveVisualScheduler.DELAYED_IMAGE_LOAD_RECHECK_MS
-                    }
-                    mainHandler.removeCallbacks(delayedImageRecheckRunnable)
-                    mainHandler.postDelayed(delayedImageRecheckRunnable, delayMs)
-                } else if (isVideoLikely && activeVisualForegroundPkg == pkg) {
-                    // ALWAYS keep continuous mid-video monitoring alive (600ms MediaProjection /
-                    // 1,050ms Accessibility during motion; 320ms/1,020ms on sharp scene cuts;
-                    // 2,400ms backoff ONLY when static lecture slides are confirmed!).
-                    val nextVideoDelayMs = AdaptiveVisualScheduler.requiredIntervalMs(
-                        isBurstEscalated = pendingVideoSceneCutBurst,
-                        isMediaProjectionActive = burstServiceActive,
-                        isVideoPlaybackLikely = true,
-                        isStaticVideoBackoff = isStaticVideoBackoffActive
-                    )
-                    mainHandler.removeCallbacks(visualRecheckRunnable)
-                    mainHandler.postDelayed(visualRecheckRunnable, nextVideoDelayMs)
-                }
-            }
-        }
-    }
-
-    private fun enforceVisualBlockDecision(
-        pkg: String,
-        decision: VisualDecision.BlockImmediate,
-        isYouTubeClient: Boolean,
-        ytScreenMode: YouTubeStudyEngine.ScreenMode?,
-        ytMiniBounds: Rect?,
-        sessionId: Long,
-        screenWidth: Int,
-        screenHeight: Int,
-        isNativeThirdPartyApp: Boolean
-    ) {
-        if (isYouTubeClient) {
-            val cutAction = when (ytScreenMode) {
-                YouTubeStudyEngine.ScreenMode.WATCH_PLAYER,
-                YouTubeStudyEngine.ScreenMode.LIVE_PLAYER ->
-                    YouTubeStudyEngine.PlaybackCutAction.CLOSE_WATCH_AND_MINIPLAYER
-                YouTubeStudyEngine.ScreenMode.MINI_PLAYER ->
-                    YouTubeStudyEngine.PlaybackCutAction.CLOSE_MINIPLAYER_ONLY
-                YouTubeStudyEngine.ScreenMode.SHORTS_PLAYER ->
-                    YouTubeStudyEngine.PlaybackCutAction.EXIT_SHORTS_TO_HOME
-                else -> YouTubeStudyEngine.PlaybackCutAction.EXIT_SEARCH_RESULTS
-            }
-            enforceYouTubeInAppVideoCut(
-                blockedPackage = pkg,
-                root = rootInActiveWindow,
-                cutAction = cutAction,
-                reason = decision.reason,
-                notificationText = decision.notificationText,
-                sessionId = sessionId,
-                screenWidth = screenWidth,
-                screenHeight = screenHeight,
-                miniPlayerBounds = ytMiniBounds
-            )
-            return
-        }
-
-        // For Google App, browsers, and video/social apps: request transient audio focus pause + evict cleanly
-        requestTransientAudioPauseForVisualBlock()
-        enforceContentProtectionEviction(
-            blockedPackage = pkg,
-            navigateHome = false,
-            reason = decision.reason,
-            notificationText = decision.notificationText,
-            sessionId = sessionId,
-            isNativeThirdPartyApp = isNativeThirdPartyApp
-        )
-    }
-
-    private fun requestTransientAudioPauseForVisualBlock() {
-        runCatching {
-            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    .build()
-                am.requestAudioFocus(req)
-                mainHandler.postDelayed({ runCatching { am.abandonAudioFocusRequest(req) } }, 450L)
-            } else {
-                @Suppress("DEPRECATION")
-                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            }
-        }
-    }
-
-    /**
-     * Cuts playback INSIDE YouTube / Morphe YT / ReVanced without exiting YouTube into Android PiP:
-     *  - Watch/Live: Pause -> Back (collapses to miniplayer) -> multi-pass Miniplayer Close (×) + gesture fallback.
-     *  - Miniplayer: Immediately clicks Miniplayer Close (×) or taps its right-edge Close button.
-     *  - Shorts: Clicks bottom Home tab (or Back if unavailable) while keeping YouTube open.
-     *  - Unverifiable 3P Client (Strict Mode): Evicts app to Home.
-     */
     private fun enforceYouTubeInAppVideoCut(
         blockedPackage: String,
         root: AccessibilityNodeInfo?,
@@ -3191,21 +2184,13 @@ class FreedomAccessibilityService : AccessibilityService() {
         )
     }
 
-    private fun invalidateProtectionStateAfterEviction(blockedPackage: String) {
-        tabRevalidationState.onContentEvicted(blockedPackage)
-        lastVisualContentKey = ""
-        delayedImageRecheckPendingKey = ""
-        (applicationContext as? FreedomApplication)?.container?.visualClassifier?.invalidateFrameCache(blockedPackage)
-    }
-
     /**
-     * Clean eviction for SafeSearch tampering, browser YouTube links, and In-App Adult Protection.
+     * Clean eviction for explicit website rules and user-selected app blocks.
      * Never logs URLs, search queries, or explicit titles, and never attaches a floating mask overlay.
      *
      * Bug 2 anti-bypass guarantee:
      *  - Uses a tight 320ms anti-double-back debounce (instead of 1,200ms) so rapid repeated attempts
      *    cannot slip through a long throttle window.
-     *  - Always invalidates static/SAFE caches while PRESERVING cached UNSAFE fingerprints.
      *  - Always schedules a single bounded 420ms follow-up recheck (including on Google App &
      *    repeated attempt #2..#50) so returning to or retrying unsafe content NEVER bypasses blocking.
      */
@@ -3226,7 +2211,6 @@ class FreedomAccessibilityService : AccessibilityService() {
             return
         }
 
-        invalidateProtectionStateAfterEviction(blockedPackage)
 
         if (navigateHome) {
             performGlobalAction(GLOBAL_ACTION_HOME)
@@ -3241,20 +2225,9 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
             lastEvictionTimeMs = now
 
-            val escalateCustomUiHome = isNativeThirdPartyApp &&
-                lastEvictionRecheckCount >= 2 &&
-                (AdaptiveVisualScheduler.isTelegramFamilyPackage(blockedPackage) ||
-                    AdaptiveVisualScheduler.isCloudMediaSharingPackage(blockedPackage))
-            if (escalateCustomUiHome) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-            } else {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-                // Always schedule ONE bounded follow-up recheck after eviction (both browsers AND
-                // native apps, regardless of retry count) so repeated attempts 10x/20x/50x can never
-                // land back on the unsafe tab/thumbnail/channel without immediate re-verification.
-                mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
-                mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 420L)
-            }
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
+            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 420L)
         }
 
         showThrottledBlockedAlert(blockedPackage, notificationText)
@@ -3323,63 +2296,16 @@ class FreedomAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         mainHandler.removeCallbacks(floatingWatchdogRunnable)
         mainHandler.removeCallbacks(throttledEnforcementRecheckRunnable)
-        mainHandler.removeCallbacks(visualRecheckRunnable)
-        mainHandler.removeCallbacks(delayedImageRecheckRunnable)
-        mainHandler.removeCallbacks(visualIdleUnloadRunnable)
         if (::overlayManager.isInitialized) {
             overlayManager.dismissTransientInspectionVeil()
         }
     }
 
-    /**
-     * Fast bounded BFS check for selected Google App media tabs ("Images", "Videos", "Short videos",
-     * "Visual matches", "Reels") so Smaranam intercepts the tab switch BEFORE thumbnails render.
-     */
-    private fun isGoogleAppMediaTabSelected(root: AccessibilityNodeInfo?): Boolean {
-        if (root == null) return false
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var visited = 0
-        while (queue.isNotEmpty() && visited < 64) {
-            val node = queue.removeFirst()
-            visited++
-            val label = buildString {
-                node.text?.let { append(it).append(' ') }
-                node.contentDescription?.let { append(it) }
-            }.trim().lowercase()
-            if ((node.isSelected || node.isChecked) && (
-                    label == "images" ||
-                        label == "videos" ||
-                        label == "short videos" ||
-                        label == "visual matches" ||
-                        label == "reels" ||
-                        label.startsWith("images ") ||
-                        label.startsWith("videos ")
-                    )
-            ) {
-                return true
-            }
-            for (i in 0 until node.childCount) {
-                val child = node.getChild(i) ?: continue
-                if (visited + queue.size < 64) {
-                    queue.add(child)
-                }
-            }
-        }
-        return false
-    }
-
     override fun onDestroy() {
         super.onDestroy()
-        com.example.agent.AgentAccessibilityBridge.detach()
         unregisterTimeAndScreenReceiver()
         mainHandler.removeCallbacksAndMessages(null)
         ytVerificationTracker.clearAllCache()
-        (applicationContext as? FreedomApplication)?.container?.let { container ->
-            container.visualDecisionEngine.reset()
-            container.semanticIntentEngine.clearContext()
-        }
-        runCatching { visualScreenshotCallbackExecutor.shutdownNow() }
         if (::overlayManager.isInitialized) {
             overlayManager.dismiss()
         }
