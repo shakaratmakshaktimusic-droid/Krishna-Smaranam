@@ -478,8 +478,7 @@ class FreedomAccessibilityService : AccessibilityService() {
 
         val allWindows = runCatching { windows }.getOrNull().orEmpty()
 
-        // If NO timed focus session is active, run silent always-on SafeSearch,
-        // Multilingual Adult/Mature-Media Protection, and (when enabled) YouTube Study Mode.
+        // Outside focus sessions, enforce host-only website rules and user-enabled YouTube Study Mode.
         if (!isSessionActive) {
             clearFloatingShieldAndCounters()
             evaluateAlwaysOnContentProtection(
@@ -1286,11 +1285,10 @@ class FreedomAccessibilityService : AccessibilityService() {
     }
 
     // =========================================================================
-    // Silent Always-On Backend Content Protection (ZERO Floating Card Masks!):
+    // Hostname-only website blocking and user-enabled YouTube Study Mode (no search or page-text inspection):
     //  1. Regain-style Multi-Client YouTube Study Mode (Official YT, Morphe YT, ReVanced, 3P)
-    //     — Cuts unapproved videos INSIDE YouTube (Watch -> Back + Miniplayer ×, Shorts -> Home,
-    //       and PiP safety close) so YouTube never minimizes into PiP and keeps playing.
-    //  2. Silent Always-On Universal SafeSearch Enforcement (Google, Bing, DDG, Yahoo, Brave...)
+    //     — Cuts unapproved videos only while Study Mode is explicitly enabled.
+    //  2. Explicit website/domain rules for browsers and embedded WebViews.
     // =========================================================================
 
     private data class ObservedAppWindow(
@@ -1391,7 +1389,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
 
             // -----------------------------------------------------------------
-            // A. Multi-Client YouTube Study Mode + In-App Adult/Mature Filter
+            // A. Multi-Client YouTube Study Mode, only when the user explicitly enables it.
             //    (Official YouTube, Morphe YT, ReVanced/RVX, NewPipe, LibreTube)
             // -----------------------------------------------------------------
             val ytClient = YouTubeClientRegistry.identifyClient(pkg, appLabel)
@@ -1702,8 +1700,8 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
 
             // -----------------------------------------------------------------
-            // B. Browsers, Embedded WebViews, Google App, Google Search & Google Images
-            //    (Explicit website rules -> user-selected website categories)
+            // B. Browsers and embedded WebViews — hostname/domain website rules only.
+            //    Search queries, result titles, and visible page text are never inspected.
             // -----------------------------------------------------------------
             val classForWindow = if (pkg == triggerPackage) triggerClassName else null
             val dynamicBrowsers = container.installedAppsProvider.getInstalledBrowserPackages()
