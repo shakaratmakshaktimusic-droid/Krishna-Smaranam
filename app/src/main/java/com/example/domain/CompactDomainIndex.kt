@@ -6,6 +6,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.util.Arrays
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Ultra-light, memory-safe 64-bit FNV-1a sorted-LongArray domain index.
@@ -30,6 +31,7 @@ class CompactDomainIndex {
         for (category in activeCategories) {
             if (category == WebsiteCategory.ADULT) continue
             val sortedHashes = snapshot[category]
+            val learned = autoLearnedByCategory[category]
 
             var matched = false
             DomainBlockMatcher.forEachParentDomain(normalized) { suffix ->
@@ -37,12 +39,27 @@ class CompactDomainIndex {
                     val h = DomainBlockMatcher.fnv1a64(suffix)
                     if (sortedHashes != null && Arrays.binarySearch(sortedHashes, h) >= 0) {
                         matched = true
+                    } else if (learned != null && h in learned) {
+                        matched = true
                     }
                 }
             }
             if (matched) return category
         }
         return null
+    }
+
+    fun addAutoLearnedHash(category: WebsiteCategory, hash64: Long) {
+        if (category == WebsiteCategory.ADULT) return
+        autoLearnedByCategory.getOrPut(category) { ConcurrentHashMap.newKeySet() }.add(hash64)
+    }
+
+    fun replaceAutoLearnedHashes(hashesByCategory: Map<WebsiteCategory, Set<Long>>) {
+        autoLearnedByCategory.clear()
+        for ((category, hashes) in hashesByCategory) {
+            if (category == WebsiteCategory.ADULT) continue
+            autoLearnedByCategory[category] = ConcurrentHashMap.newKeySet<Long>().apply { addAll(hashes) }
+        }
     }
 
     /**
@@ -70,15 +87,15 @@ class CompactDomainIndex {
 
     fun totalIndexedDomainCount(): Int {
         var total = 0
-        for (arr in categoryHashes.values) {
-            total += arr.size
-        }
+        for (arr in categoryHashes.values) total += arr.size
+        for (set in autoLearnedByCategory.values) total += set.size
         return total
     }
 
     fun countForCategory(category: WebsiteCategory): Int {
         val base = categoryHashes[category]?.size ?: 0
-        return base
+        val learned = autoLearnedByCategory[category]?.size ?: 0
+        return base + learned
     }
 
     companion object {
