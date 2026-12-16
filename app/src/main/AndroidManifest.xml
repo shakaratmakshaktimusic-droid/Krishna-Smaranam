@@ -188,11 +188,6 @@
             </intent-filter>
         </service>
 
-        <service
-            android:name=".companion.MonthlyThreatResearchJobService"
-            android:exported="false"
-            android:permission="android.permission.BIND_JOB_SERVICE" />
-
     </application>
 
 </manifest>
