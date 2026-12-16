@@ -1,6 +1,5 @@
 package com.example.vision
 
-import com.example.domain.InAppAdultFilterEngine
 
 /**
  * Pure Kotlin decision & temporal burst confirmation engine for on-device visual protection.
@@ -122,8 +121,7 @@ class VisualContentDecisionEngine(
 
             is VisualFrameAnalysisResult.Unavailable,
             VisualFrameAnalysisResult.SkippedSecureOrBlank -> {
-                val explicitTextCue = context.hasExplicitTextCue ||
-                    InAppAdultFilterEngine.evaluateCardText(context.contextSnippets).isFlagged
+                val explicitTextCue = context.hasExplicitTextCue
                 if (explicitTextCue) {
                     reset()
                     VisualPolicyEvaluation(
@@ -185,8 +183,7 @@ class VisualContentDecisionEngine(
         nowElapsedMs: Long,
         temporalEvaluation: TemporalVisualRiskTracker.TemporalEvaluation? = null
     ): VisualDecision {
-        val explicitTextCue = context.hasExplicitTextCue ||
-            InAppAdultFilterEngine.evaluateCardText(context.contextSnippets).isFlagged
+        val explicitTextCue = context.hasExplicitTextCue
         val religiousTextCue = hasReligiousDevotionalText(context.contextSnippets)
         val religiousProtected = isReligiousDevotionalProtected(
             scores = scores,
