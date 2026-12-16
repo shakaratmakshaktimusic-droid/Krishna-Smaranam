@@ -201,7 +201,17 @@ class KrishnaSmaranamUnitTest {
             batteryOptimizationIgnored = true
         )
         assertEquals(false, enabledButDisconnected.isCoreBlockingReady)
-        assertEquals(true, enabledButDisconnected.copy(accessibilityServiceConnected = true).isCoreBlockingReady)
+        val accessibilityAndAdminReady = enabledButDisconnected.copy(
+            accessibilityServiceConnected = true,
+            deviceAdminEnabled = true
+        )
+        assertEquals(false, accessibilityAndAdminReady.isCoreBlockingReady)
+        assertEquals(
+            true,
+            accessibilityAndAdminReady.copy(notificationListenerEnabled = true).isCoreBlockingReady
+        )
+        assertEquals(3, enabledButDisconnected.totalChecks)
+        assertEquals(1, accessibilityAndAdminReady.readinessScore)
     }
 
     @Test
