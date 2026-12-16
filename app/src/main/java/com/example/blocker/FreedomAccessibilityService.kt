@@ -3419,21 +3419,5 @@ class FreedomAccessibilityService : AccessibilityService() {
             svc.mainHandler.post { svc.armNextScheduleTransitionTimer(nextTransitionWallMs) }
         }
 
-        /**
-         * Pure decision helper controlling bounded unknown-URL classification:
-         *  - Always classifies a newly navigated URL on first observation.
-         *  - Allows ONE bounded follow-up classification if the initial pass occurred before
-         *    the WebView DOM finished loading (`lastEvidenceCount < 6`) and meaningful DOM/card
-         *    evidence has now arrived (`currentEvidenceCount >= 6`).
-         */
-        internal fun shouldEvaluateUnknownSiteClassification(
-            isNewUrl: Boolean,
-            lastEvidenceCount: Int,
-            lastAttempts: Int,
-            currentEvidenceCount: Int
-        ): Boolean {
-            if (isNewUrl) return true
-            return lastAttempts < 2 && lastEvidenceCount < 6 && currentEvidenceCount >= 6
-        }
     }
 }
