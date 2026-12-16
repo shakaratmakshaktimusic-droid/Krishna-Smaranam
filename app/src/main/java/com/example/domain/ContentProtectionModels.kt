@@ -11,13 +11,10 @@ import androidx.compose.runtime.Immutable
 @Immutable
 data class ContentProtectionConfig(
     val youtubeStudyModeEnabled: Boolean = false,
-    val youtubeMaskFeedCards: Boolean = false,
     val youtubeAllowShortsFromApproved: Boolean = false,
     val youtubeAllowLiveFromApproved: Boolean = true,
     val youtubeAutoSyncSubscriptionsEnabled: Boolean = false,
     val youtubeDataApiKey: String = "",
-    val visualProtectionEnabled: Boolean = false,
-    val strictRomanticKissingEnabled: Boolean = false,
 ) {
     val anyProtectionEnabled: Boolean
         get() = true
