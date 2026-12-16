@@ -44,8 +44,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.domain.ScheduleCalculator
 import com.example.ui.FreedomUiState
+import com.example.ui.theme.DevotionalArtworkBanner
 import com.example.ui.theme.FreedomGlass
 import com.example.ui.theme.PeacockFeatherEmblem
 import com.example.ui.theme.SacredTilakDivider
@@ -104,6 +106,16 @@ fun FocusHomeScreen(
             }
             PeacockFeatherEmblem(size = 58.dp, contentDesc = "Krishna Smaranam")
         }
+
+        DevotionalArtworkBanner(
+            drawableResId = R.drawable.img_hero_krishna_twilight,
+            contentDescription = "Sri Krishna Vrindavan twilight artwork",
+            overline = "A MOMENT FOR WHAT MATTERS",
+            title = "Focus with purpose",
+            subtitle = "Protect your attention and make room for meaningful work.",
+            minHeight = 166.dp,
+            badgeText = if (activeSession != null) "Session active" else "Ready to focus"
+        )
 
         SacredTilakDivider()
 
