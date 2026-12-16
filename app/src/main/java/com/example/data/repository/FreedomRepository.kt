@@ -129,8 +129,7 @@ class FreedomRepository(
                             WebsiteCategory.SOCIAL,
                             WebsiteCategory.META,
                             WebsiteCategory.TV_VIDEO,
-                            WebsiteCategory.GAMBLING,
-                            WebsiteCategory.ADULT
+                            WebsiteCategory.GAMBLING
                         )
                     )
                 )
