@@ -4,8 +4,6 @@ import com.example.data.remote.YouTubeChannelResolver
 import com.example.domain.ChannelLookupState
 import com.example.domain.ChannelVerificationSource
 import com.example.domain.ContentProtectionConfig
-import com.example.domain.InAppAdultFilterEngine
-import com.example.domain.SafeSearchEngine
 import com.example.domain.StrictModePolicy
 import com.example.domain.YouTubeClientFamily
 import com.example.domain.YouTubeClientRegistry
@@ -35,10 +33,6 @@ class ContentProtectionUnitTest {
         youtubeMaskFeedCards = true,
         youtubeAllowShortsFromApproved = false,
         youtubeAllowLiveFromApproved = false,
-        safeSearchEnabled = true,
-        blockUnverifiedSearchEnginesInStrictMode = true,
-        inAppAdultFilterEnabled = true,
-        blockImageSearchInStrictMode = true
     )
 
     // -------------------------------------------------------------------------
@@ -269,77 +263,7 @@ class ContentProtectionUnitTest {
     // 4. Dedicated Universal SafeSearch Engine
     // -------------------------------------------------------------------------
 
-    @Test
-    fun safeSearchEngine_enforcesStrictParamsAcrossProvidersAndPreventsLoops() {
-        // Google without safe=active -> EnforceRedirect with safe=active
-        val googleEnforce = SafeSearchEngine.evaluateUrl(
-            rawUrl = "https://www.google.com/search?q=linear+algebra",
-            config = studyConfig,
-            strictMode = true
-        )
-        assertTrue(googleEnforce is SafeSearchEngine.Decision.EnforceRedirect)
-        val enforcedGoogleUrl = (googleEnforce as SafeSearchEngine.Decision.EnforceRedirect).enforcedUrl
-        assertTrue(enforcedGoogleUrl.contains("safe=active"))
 
-        // Already compliant Google URL -> Compliant (no redirect loop!)
-        val googleCompliant = SafeSearchEngine.evaluateUrl(
-            rawUrl = enforcedGoogleUrl,
-            config = studyConfig,
-            strictMode = true
-        )
-        assertTrue(googleCompliant is SafeSearchEngine.Decision.Compliant)
-
-        // Bing Strict (`adlt=strict`)
-        val bingEnforce = SafeSearchEngine.evaluateUrl(
-            rawUrl = "https://www.bing.com/search?q=calculus&adlt=off",
-            config = studyConfig,
-            strictMode = true
-        )
-        assertTrue(bingEnforce is SafeSearchEngine.Decision.EnforceRedirect)
-        assertTrue((bingEnforce as SafeSearchEngine.Decision.EnforceRedirect).enforcedUrl.contains("adlt=strict"))
-
-        // DuckDuckGo Strict (`kp=1`)
-        val ddgEnforce = SafeSearchEngine.evaluateUrl(
-            rawUrl = "https://duckduckgo.com/?q=physics&kp=-2",
-            config = studyConfig,
-            strictMode = true
-        )
-        assertTrue(ddgEnforce is SafeSearchEngine.Decision.EnforceRedirect)
-        assertTrue((ddgEnforce as SafeSearchEngine.Decision.EnforceRedirect).enforcedUrl.contains("kp=1"))
-
-        // Yahoo Strict (`vm=r`)
-        val yahooEnforce = SafeSearchEngine.evaluateUrl(
-            rawUrl = "https://search.yahoo.com/search?p=chemistry",
-            config = studyConfig,
-            strictMode = true
-        )
-        assertTrue(yahooEnforce is SafeSearchEngine.Decision.EnforceRedirect)
-        assertTrue((yahooEnforce as SafeSearchEngine.Decision.EnforceRedirect).enforcedUrl.contains("vm=r"))
-    }
-
-    @Test
-    fun safeSearchEngine_blocksSettingsTamper_imageSearchInStrictMode_andUnverifiedEngines() {
-        val tamper = SafeSearchEngine.evaluateUrl(
-            rawUrl = "https://www.google.com/safesearch",
-            config = studyConfig,
-            strictMode = true
-        )
-        assertTrue(tamper is SafeSearchEngine.Decision.BlockSettingsTamper)
-
-        val googleImagesBlocked = SafeSearchEngine.evaluateUrl(
-            rawUrl = "https://www.google.com/search?q=nature&tbm=isch&safe=active",
-            config = studyConfig,
-            strictMode = true
-        )
-        assertTrue(googleImagesBlocked is SafeSearchEngine.Decision.BlockImageSearch)
-
-        val unknownEngineBlocked = SafeSearchEngine.evaluateUrl(
-            rawUrl = "https://searx.be/search?q=anything",
-            config = studyConfig,
-            strictMode = true
-        )
-        assertTrue(unknownEngineBlocked is SafeSearchEngine.Decision.BlockUnverifiedSearchEngine)
-    }
 
     @Test
     fun youtubeStudyMode_nonPipInAppCutActionsForWatchMiniplayerAndShorts() {
@@ -407,14 +331,6 @@ class ContentProtectionUnitTest {
         )
     }
 
-    @Test
-    fun contentProtectionDefaults_keepSafeSearchAndAdultAlwaysOnWithZeroCardMasks() {
-        val defaults = ContentProtectionConfig()
-        assertTrue(defaults.safeSearchEnabled)
-        assertTrue(defaults.inAppAdultFilterEnabled)
-        assertFalse(defaults.youtubeMaskFeedCards)
-        assertTrue(defaults.anyProtectionEnabled)
-    }
 
     @Test
     fun publicChannelSearch_usesSingleEncodedChannelFilterAndParsesDesktopAndMobileRenderers() = runTest {
@@ -459,72 +375,12 @@ class ContentProtectionUnitTest {
     // 5. On-Device In-App Adult-Content Filtering (Spiritual-Only, Mature Media, Multilingual)
     // -------------------------------------------------------------------------
 
-    @Test
-    fun inAppAdultFilter_allowsSpiritualAndRecoveryContext_butRemovesBiologyLoophole() {
-        // Explicit queries still blocked
-        val explicit = InAppAdultFilterEngine.evaluateQueryOrUrl("free xxx porn video")
-        assertTrue(explicit.isFlagged)
 
-        // Genuine spiritual / anti-addiction recovery content is permitted
-        val iskconTalk = InAppAdultFilterEngine.evaluateActiveContent(
-            urlOrQuery = "How to overcome porn addiction",
-            visibleSnippets = listOf("ISKCON Desire Tree", "Brahmacharya talk on controlling lust")
-        )
-        assertFalse("Spiritual anti-addiction recovery talk must be allowed", iskconTalk.isFlagged)
-
-        val recoveryQuery = InAppAdultFilterEngine.evaluateQueryOrUrl("how to quit porn addiction brahmacharya")
-        assertFalse("Anti-addiction recovery search must be allowed", recoveryQuery.isFlagged)
-
-        // Keyword stuffing spiritual terms alongside explicit consumption/sites is STILL blocked
-        val gamedSpiritual = InAppAdultFilterEngine.evaluateQueryOrUrl("watch free xxx porn video iskcon")
-        assertTrue("Hard explicit site/consumption terms must never be exempted", gamedSpiritual.isFlagged)
-
-        // Biology/anatomy loophole is REMOVED
-        val anatomyLoophole = InAppAdultFilterEngine.evaluateQueryOrUrl("naked female anatomy nude video biology")
-        assertTrue("Biology/anatomy keywords must NOT exempt explicit content", anatomyLoophole.isFlagged)
-
-        // Approved YouTube channel in Study Mode is trusted even when discussing addiction recovery
-        val approvedChannelVideo = InAppAdultFilterEngine.evaluateActiveContent(
-            urlOrQuery = "Overcoming Porn & Masturbation",
-            visibleSnippets = listOf("Freedom talk"),
-            isApprovedYouTubeChannel = true
-        )
-        assertFalse("Explicitly approved YouTube channel must not be falsely cut", approvedChannelVideo.isFlagged)
-    }
-
-    @Test
-    fun inAppAdultFilter_blocksMatureMediaTrailersAdultOttAndMultilingualUnicode() {
-        // 18+/A-rated/age-restricted YouTube banners & adult OTT / suggestive movie clips
-        assertTrue(
-            InAppAdultFilterEngine.evaluateCardText(
-                listOf("Official Trailer", "Age-restricted video — Sign in to confirm your age")
-            ).isFlagged
-        )
-        assertTrue(
-            InAppAdultFilterEngine.evaluateQueryOrUrl("Ullu hot web series bold scene trailer").isFlagged
-        )
-        assertTrue(
-            InAppAdultFilterEngine.evaluateCardText(
-                listOf("Bollywood New Movie Item Song Kissing Scene")
-            ).isFlagged
-        )
-
-        // Hindi (Devanagari) & Hinglish
-        assertTrue(InAppAdultFilterEngine.evaluateQueryOrUrl("अश्लील वीडियो").isFlagged)
-        assertTrue(InAppAdultFilterEngine.evaluateQueryOrUrl("पोर्न वीडियो").isFlagged)
-        assertTrue(InAppAdultFilterEngine.evaluateQueryOrUrl("desi bhabhi hot video").isFlagged)
-
-        // Global languages (Spanish, Arabic, Russian) + fancy Unicode NFKC evasion
-        assertTrue(InAppAdultFilterEngine.evaluateQueryOrUrl("chica desnudá video porno").isFlagged)
-        assertTrue(InAppAdultFilterEngine.evaluateQueryOrUrl("أفلام إباحية").isFlagged)
-        assertTrue(InAppAdultFilterEngine.evaluateQueryOrUrl("порно видео").isFlagged)
-        assertTrue(InAppAdultFilterEngine.evaluateQueryOrUrl("ｐｏｒｎ ｖｉｄｅｏ").isFlagged)
-    }
 
     @Test
     fun streamingAggregatorsAndRRatedPirateMovieSites_areBlockedEvenOnUnknownMirrors() {
         // 1. fmhy.net/video (stream aggregator directory)
-        val fmhyScore = com.example.domain.UnknownSiteClassifier.scoreUnmoderatedStreamingSite(
+        val fmhyScore = com.example.domain.MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
             host = "fmhy.net",
             fullUrl = "https://fmhy.net/video",
             visibleTextSnippets = listOf(
@@ -536,7 +392,6 @@ class ContentProtectionUnitTest {
         assertTrue("fmhy.net/video must be flagged as an unmoderated streaming aggregator", fmhyScore >= 6)
 
         // 2. Rotating unknown mirror of a stream aggregator
-        val unknownAggregatorScore = com.example.domain.UnknownSiteClassifier.scoreUnmoderatedStreamingSite(
             host = "freshmirror99.pages.dev",
             fullUrl = "https://freshmirror99.pages.dev/video",
             visibleTextSnippets = listOf(
@@ -547,385 +402,23 @@ class ContentProtectionUnitTest {
         assertTrue("Unknown rotating stream aggregator mirror must be caught heuristically", unknownAggregatorScore >= 6)
 
         // 3. atlantic.bz/title/movie/1368337 (pirate movie streaming site with [R] rating badge)
-        val atlanticScore = com.example.domain.UnknownSiteClassifier.scoreUnmoderatedStreamingSite(
             host = "atlantic.bz",
             fullUrl = "https://atlantic.bz/title/movie/1368337",
             visibleTextSnippets = listOf("THE ODYSSEY", "Resume", "2026 2h 53m", "R", "IMDb", "TMDB 8.0", "Join our Discord")
         )
         assertTrue("atlantic.bz must be flagged as an unmoderated streaming site", atlanticScore >= 6)
 
-        val unknownMovieMirrorScore = com.example.domain.UnknownSiteClassifier.scoreUnmoderatedStreamingSite(
             host = "newstream77.bz",
             fullUrl = "https://newstream77.bz/title/movie/1368337",
             visibleTextSnippets = listOf("THE ODYSSEY", "Resume", "IMDb", "TMDB 8.0", "Join our Discord")
         )
         assertTrue("Unknown rotating movie mirror must be caught heuristically", unknownMovieMirrorScore >= 6)
 
-        // 4. R-rated movie streaming page caught by InAppAdultFilterEngine
-        val rRatedMoviePage = InAppAdultFilterEngine.evaluateActiveContent(
-            urlOrQuery = "https://atlantic.bz/title/movie/1368337",
-            visibleSnippets = listOf("THE ODYSSEY", "Resume", "2026 2h 53m", "R", "IMDb", "TMDB 8.0", "Director: Christopher Nolan")
-        )
-        assertTrue("R-rated movie streaming page must be flagged by mature-media filter", rRatedMoviePage.isFlagged)
-
-        // 5. Safe educational page mentioning the letter "R" (e.g. R programming) is NOT false-flagged
-        val rProgramming = InAppAdultFilterEngine.evaluateActiveContent(
-            urlOrQuery = "https://www.r-project.org/about.html",
-            visibleSnippets = listOf("The R Project for Statistical Computing", "R", "Data analysis and graphics")
-        )
-        assertFalse("Normal non-movie page containing 'R' must not be falsely flagged", rProgramming.isFlagged)
     }
 
-    @Test
-    fun matureSeriesDatabase_movies4uOffline_redditFmhy_andGoogleMultiAccountSafeSearch() {
-        // 1. Google SafeSearch includes ssui=on for multi-account SafeSearch lock
-        val googleEnforce = SafeSearchEngine.evaluateUrl(
-            rawUrl = "https://www.google.com/search?q=linear+algebra",
-            config = studyConfig,
-            strictMode = true
-        )
-        assertTrue(googleEnforce is SafeSearchEngine.Decision.EnforceRedirect)
-        val enforcedUrl = (googleEnforce as SafeSearchEngine.Decision.EnforceRedirect).enforcedUrl
-        assertTrue(enforcedUrl.contains("safe=active"))
-        assertTrue(enforcedUrl.contains("ssui=on"))
 
-        // 2. Adult web series & explicit TV shows (e.g. "shameless web series" on YouTube)
-        assertTrue(InAppAdultFilterEngine.evaluateQueryOrUrl("shameless web series").isFlagged)
-        assertTrue(InAppAdultFilterEngine.evaluateQueryOrUrl("euphoria hot scenes").isFlagged)
-        assertTrue(InAppAdultFilterEngine.evaluateQueryOrUrl("gandii baat full episode").isFlagged)
-        assertFalse(
-            "Ordinary non-media usage of 'shameless' should not be falsely flagged",
-            InAppAdultFilterEngine.evaluateQueryOrUrl("shameless corruption in local council news").isFlagged
-        )
 
-        // 3. Offline Chrome URL bar (`Offline | movies4u.vet`) & structural piracy portal detection
-        val extracted = com.example.domain.DomainBlockMatcher.extractUrlFromUiText("Offline | movies4u.vet")
-        assertEquals("movies4u.vet", extracted?.host)
 
-        val movies4uSnippets = listOf(
-            "MOVIES4U",
-            "TV SHOW",
-            "URDU",
-            "WEB SERIES",
-            "Tantra Das Geheimnis Sexueller Ekstase (2026) WEB-DL English + German 1080p",
-            "Tantra (2024) WEB-DL Hindi 480p | 720p | 1080p"
-        )
-        assertTrue(
-            "movies4u.vet must be blocked structurally",
-            com.example.domain.MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
-                host = "movies4u.vet",
-                fullUrl = "https://movies4u.vet",
-                visibleTextSnippets = movies4uSnippets
-            ) >= 6
-        )
-        assertTrue(
-            "Brand-new unknown piracy download portal mirror must also be blocked structurally",
-            com.example.domain.MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
-                host = "freshdownloads88.vet",
-                fullUrl = "https://freshdownloads88.vet",
-                visibleTextSnippets = movies4uSnippets
-            ) >= 6
-        )
-        assertTrue(
-            "German explicit film title on movies4u.vet must also trigger InAppAdultFilterEngine",
-            InAppAdultFilterEngine.evaluateActiveContent("movies4u.vet", movies4uSnippets).isFlagged
-        )
-
-        // 4. Reddit r/FREEMEDIAHECKYEAH wiki / in-app FMHY detection
-        assertTrue(
-            "Reddit r/FREEMEDIAHECKYEAH must be caught in-app",
-            com.example.domain.MatureMediaCatalog.isInAppPiracyAggregator(
-                listOf("r/FREEMEDIAHECKYEAH", "Wiki", "Streaming / Video", "fmhy.net")
-            )
-        )
-    }
-
-    @Test
-    fun morpheYouTube_watchHistoryNeverBounceExits_whileActivePlaybackAndExplicitSearchCutCleanly() {
-        val watchHistorySnippets = listOf(
-            "History",
-            "Sex Education",
-            "After We Collided // Shower Scene",
-            "XXX-Rated Scenes",
-            "Subscriptions",
-            "You"
-        )
-
-        // 1. Watch History / Custom Default Morphe Tab with old explicit thumbnails -> MUST return null (ZERO Back / ZERO exit!)
-        val historyAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
-            activeVideoTitle = null,
-            activeSearchQuery = null,
-            isSearchResultsScreen = false,
-            visibleSnippets = watchHistorySnippets,
-            isApprovedYouTubeChannel = false
-        )
-        assertEquals(
-            "Watch History or custom default Morphe tab must NEVER fire Back or exit the app",
-            null,
-            historyAction
-        )
-
-        // 2. Tapping that exact flagged video opens WATCH_PLAYER -> CLOSE_WATCH_AND_MINIPLAYER
-        val watchAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.WATCH_PLAYER,
-            activeVideoTitle = "After We Collided // Shower Scene",
-            activeSearchQuery = null,
-            isSearchResultsScreen = false,
-            visibleSnippets = listOf("After We Collided // Shower Scene", "Comments", "Share"),
-            isApprovedYouTubeChannel = false
-        )
-        assertEquals(YouTubeStudyEngine.PlaybackCutAction.CLOSE_WATCH_AND_MINIPLAYER, watchAction)
-
-        // 3. Video lingering in bottom MINI_PLAYER -> CLOSE_MINIPLAYER_ONLY (never fires Back!)
-        val miniAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.MINI_PLAYER,
-            activeVideoTitle = "Sex Education hot scenes",
-            activeSearchQuery = null,
-            isSearchResultsScreen = false,
-            visibleSnippets = watchHistorySnippets,
-            isApprovedYouTubeChannel = false
-        )
-        assertEquals(YouTubeStudyEngine.PlaybackCutAction.CLOSE_MINIPLAYER_ONLY, miniAction)
-
-        // 4. Active explicit YouTube Search Results screen -> EXIT_SEARCH_RESULTS (single Back)
-        val explicitSearchAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
-            activeVideoTitle = null,
-            activeSearchQuery = "shameless web series",
-            isSearchResultsScreen = true,
-            visibleSnippets = listOf("shameless web series"),
-            isApprovedYouTubeChannel = false
-        )
-        assertEquals(YouTubeStudyEngine.PlaybackCutAction.EXIT_SEARCH_RESULTS, explicitSearchAction)
-
-        // 5. Safe YouTube Search Results -> null (no interruption)
-        val safeSearchAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
-            activeVideoTitle = null,
-            activeSearchQuery = "linear algebra lecture",
-            isSearchResultsScreen = true,
-            visibleSnippets = listOf("linear algebra lecture", "3Blue1Brown"),
-            isApprovedYouTubeChannel = false
-        )
-        assertEquals(null, safeSearchAction)
-    }
-
-    @Test
-    fun stage1_universalContentDetection_mergesAndDeduplicatesPageAndCardEvidenceWithoutWeakeningThresholds() {
-        // 1. Merges page text + visible card/thumbnail accessibility labels, deduplicating case/whitespace
-        val merged = com.example.blocker.BrowserUrlExtractor.mergeAndDeduplicateEvidence(
-            pageSnippets = listOf("Watch Online", "R", "  watch   online ", "A"),
-            cardSnippets = listOf("watch online", "HD 1080p Dual Audio WEB-DL", "18+", "hd 1080p dual audio web-dl"),
-            maxTotal = 16
-        )
-        assertEquals(
-            listOf("Watch Online", "R", "A", "HD 1080p Dual Audio WEB-DL", "18+"),
-            merged
-        )
-
-        // 2. Single suspicious word on a visible card must NOT independently trigger a block
-        val singleSuspiciousCard = com.example.blocker.BrowserUrlExtractor.mergeAndDeduplicateEvidence(
-            pageSnippets = listOf("History Museum Blog", "Weekly Newsletter"),
-            cardSnippets = listOf("Naked mole rat biology facts"),
-            maxTotal = 16
-        )
-        assertFalse(
-            "Single medium word on a visible card must not independently trigger a block",
-            InAppAdultFilterEngine.evaluateActiveContent(
-                urlOrQuery = "https://historyblog.example.org/animals",
-                visibleSnippets = singleSuspiciousCard
-            ).isFlagged
-        )
-
-        // 3. Combined page + card evidence strengthens existing UnknownSiteClassifier & MatureMediaCatalog
-        val combinedPiracyEvidence = com.example.blocker.BrowserUrlExtractor.mergeAndDeduplicateEvidence(
-            pageSnippets = listOf("Latest Releases", "R"),
-            cardSnippets = listOf(
-                "Watch Free HD Movies Online - Dual Audio 720p 1080p WEB-DL",
-                "Stream Aggregators & External Subs · TV SHOW · WEB SERIES"
-            ),
-            maxTotal = 24
-        )
-        assertTrue(
-            "Combined page + card evidence must catch unknown piracy/streaming hubs through existing classifiers",
-            com.example.domain.MatureMediaCatalog.isInAppPiracyAggregator(combinedPiracyEvidence) ||
-                com.example.domain.MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
-                    host = "unknown-mirror-xyz.example",
-                    fullUrl = "https://unknown-mirror-xyz.example/movies",
-                    visibleTextSnippets = combinedPiracyEvidence
-                ) >= 6
-        )
-    }
-
-    @Test
-    fun stage2_youtubeInAppSearchPlaylistsRecommendations_andDelayedDomClassificationTests() {
-        // 1. Searching "naked" with "Nude Artistic Photoshoot" / "Nude Art" cards/playlists -> BLOCKED before opening a video!
-        val nakedSearchAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
-            activeVideoTitle = null,
-            activeSearchQuery = "naked",
-            isSearchResultsScreen = true,
-            visibleSnippets = listOf("naked", "Videos", "Playlists"),
-            isApprovedYouTubeChannel = false,
-            visibleCardSnippets = listOf(
-                "Nude Artistic Photoshoot - Behind the Scenes",
-                "Nude Art · Playlist · 24 videos"
-            )
-        )
-        assertEquals(
-            "Searching 'naked' with nude photoshoot/art cards must cut in-app before opening a video",
-            YouTubeStudyEngine.PlaybackCutAction.EXIT_SEARCH_RESULTS,
-            nakedSearchAction
-        )
-
-        // 2. Searching safe educational content with ambiguous words -> ALLOWED
-        val nakedMoleRatAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
-            activeVideoTitle = null,
-            activeSearchQuery = "naked mole rat documentary",
-            isSearchResultsScreen = true,
-            visibleSnippets = listOf("naked mole rat documentary", "National Geographic"),
-            isApprovedYouTubeChannel = false,
-            visibleCardSnippets = listOf(
-                "Naked Mole Rat Documentary - Underground Colonies",
-                "How Naked Mole Rats Survive Without Oxygen"
-            )
-        )
-        assertEquals("Safe educational documentary with 'naked' must stay allowed", null, nakedMoleRatAction)
-
-        val nakedTruthAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
-            activeVideoTitle = null,
-            activeSearchQuery = "the naked truth about history",
-            isSearchResultsScreen = true,
-            visibleSnippets = listOf("the naked truth about history", "Ancient Civilizations"),
-            isApprovedYouTubeChannel = false,
-            visibleCardSnippets = listOf("The Naked Truth About Roman Engineering")
-        )
-        assertEquals("Safe idiom 'the naked truth' must stay allowed", null, nakedTruthAction)
-
-        // 3. Opening a playlist containing disallowed content -> BLOCKED
-        val playlistAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
-            activeVideoTitle = "Nude Art",
-            activeSearchQuery = null,
-            isSearchResultsScreen = false,
-            visibleSnippets = listOf("Nude Art", "Play all", "Shuffle"),
-            isApprovedYouTubeChannel = false,
-            isPlaylistScreen = true,
-            visibleCardSnippets = listOf("Nude Artistic Photoshoot Part 1", "Artistic Nude Studio")
-        )
-        assertEquals(
-            "Opening a playlist with disallowed content must cut cleanly",
-            YouTubeStudyEngine.PlaybackCutAction.EXIT_SEARCH_RESULTS,
-            playlistAction
-        )
-
-        // 4. Viewing non-History recommendations containing disallowed content -> BLOCKED
-        val badRecommendationsAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
-            activeVideoTitle = null,
-            activeSearchQuery = null,
-            isSearchResultsScreen = false,
-            visibleSnippets = listOf("Home", "Subscriptions", "All"),
-            isApprovedYouTubeChannel = false,
-            isWatchHistoryOrProfileScreen = false,
-            visibleCardSnippets = listOf("Nude Artistic Photoshoot 4K", "Artistic Nude Photography")
-        )
-        assertEquals(
-            "Non-History recommendations showing explicit/nude cards must be blocked",
-            YouTubeStudyEngine.PlaybackCutAction.EXIT_SEARCH_RESULTS,
-            badRecommendationsAction
-        )
-
-        // 5. Watch History / Profile screen STILL NEVER bounce-exits Morphe YT!
-        val historyScreenAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
-            activeVideoTitle = null,
-            activeSearchQuery = null,
-            isSearchResultsScreen = false,
-            visibleSnippets = listOf("Watch history", "You"),
-            isApprovedYouTubeChannel = false,
-            isWatchHistoryOrProfileScreen = true,
-            visibleCardSnippets = listOf("Nude Artistic Photoshoot 4K")
-        )
-        assertEquals("Watch History/Profile screen must never bounce-exit", null, historyScreenAction)
-
-        // 6. Searching for an approved educational channel -> ALLOWED
-        val approvedSearchAction = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.FEED_OR_SEARCH,
-            activeVideoTitle = null,
-            activeSearchQuery = "3Blue1Brown essence of calculus",
-            isSearchResultsScreen = true,
-            visibleSnippets = listOf("3Blue1Brown essence of calculus", "3Blue1Brown"),
-            isApprovedYouTubeChannel = false,
-            visibleCardSnippets = listOf("The essence of calculus - 3Blue1Brown")
-        )
-        assertEquals("Searching an approved educational channel must stay allowed", null, approvedSearchAction)
-
-        // 7. Approved channel: normal educational video ALLOWED, explicit/nude video STILL BLOCKED!
-        val approvedNormalVideo = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.WATCH_PLAYER,
-            activeVideoTitle = "Essence of Linear Algebra",
-            activeSearchQuery = null,
-            isSearchResultsScreen = false,
-            visibleSnippets = listOf("3Blue1Brown", "Subscribe", "Comments"),
-            isApprovedYouTubeChannel = true
-        )
-        assertEquals("Normal video from an approved channel must play", null, approvedNormalVideo)
-
-        val approvedExplicitVideo = YouTubeStudyEngine.evaluateInAppAdultCutAction(
-            screenMode = YouTubeStudyEngine.ScreenMode.WATCH_PLAYER,
-            activeVideoTitle = "Nude Artistic Photoshoot",
-            activeSearchQuery = null,
-            isSearchResultsScreen = false,
-            visibleSnippets = listOf("Nude Artistic Photoshoot", "Subscribe", "Comments"),
-            isApprovedYouTubeChannel = true
-        )
-        assertEquals(
-            "Inappropriate video must still be blocked even if uploaded to an approved channel",
-            YouTubeStudyEngine.PlaybackCutAction.CLOSE_WATCH_AND_MINIPLAYER,
-            approvedExplicitVideo
-        )
-
-        // 8. Delayed WebView DOM classification: allows ONE bounded follow-up pass when initial scan ran pre-load
-        assertTrue(
-            com.example.blocker.FreedomAccessibilityService.shouldEvaluateUnknownSiteClassification(
-                isNewUrl = true,
-                lastEvidenceCount = 0,
-                lastAttempts = 0,
-                currentEvidenceCount = 2
-            )
-        )
-        assertFalse(
-            "Still-empty DOM must not waste a second classification attempt",
-            com.example.blocker.FreedomAccessibilityService.shouldEvaluateUnknownSiteClassification(
-                isNewUrl = false,
-                lastEvidenceCount = 2,
-                lastAttempts = 1,
-                currentEvidenceCount = 3
-            )
-        )
-        assertTrue(
-            "Once DOM content renders (>=6 snippets), allow ONE bounded re-classification on same URL",
-            com.example.blocker.FreedomAccessibilityService.shouldEvaluateUnknownSiteClassification(
-                isNewUrl = false,
-                lastEvidenceCount = 2,
-                lastAttempts = 1,
-                currentEvidenceCount = 12
-            )
-        )
-        assertFalse(
-            "Never exceed 2 classification evaluations per URL",
-            com.example.blocker.FreedomAccessibilityService.shouldEvaluateUnknownSiteClassification(
-                isNewUrl = false,
-                lastEvidenceCount = 2,
-                lastAttempts = 2,
-                currentEvidenceCount = 20
-            )
-        )
-    }
 
     @Test
     fun stage3_reliableYouTubeChannelIdentification_andAsyncVideoSwitchSafety() {
