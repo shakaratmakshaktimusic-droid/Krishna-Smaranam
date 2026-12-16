@@ -29,6 +29,7 @@ import com.example.domain.BlockDecisionEngine
 import com.example.domain.ContentProtectionConfig
 import com.example.domain.DomainBlockMatcher
 import com.example.domain.ProhibitedOttAndPiracyPolicy
+import com.example.domain.SafeSearchEngine
 import com.example.domain.WebsiteCategory
 import com.example.domain.YouTubeChannelVerificationTracker
 import com.example.domain.YouTubeClientRegistry
@@ -1294,6 +1295,37 @@ class FreedomAccessibilityService : AccessibilityService() {
         val bounds: Rect
     )
 
+    private fun collectVisibleText(root: AccessibilityNodeInfo): List<String> {
+        val result = ArrayList<String>(48)
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 18 || result.size >= 120) return
+            node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(result::add)
+            node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let(result::add)
+            for (index in 0 until minOf(node.childCount, 60)) {
+                val child = runCatching { node.getChild(index) }.getOrNull() ?: continue
+                try {
+                    visit(child, depth + 1)
+                } finally {
+                    runCatching { child.recycle() }
+                }
+                if (result.size >= 120) break
+            }
+        }
+        visit(root, 0)
+        return result
+    }
+
+    private fun extractFocusedSearchQuery(root: AccessibilityNodeInfo): String? {
+        val focused = runCatching {
+            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        }.getOrNull() ?: return null
+        return try {
+            focused.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        } finally {
+            runCatching { focused.recycle() }
+        }
+    }
+
     private fun isRecentApprovedYouTubeWatch(pkg: String): Boolean {
         if (pkg != lastApprovedYouTubePkg) return false
         return (SystemClock.elapsedRealtime() - lastApprovedYouTubeTimeMs) < 90_000L
@@ -1364,6 +1396,48 @@ class FreedomAccessibilityService : AccessibilityService() {
             if (pkg in dynamicExempt || pkg == "com.android.systemui") continue
 
             val appLabel = container.installedAppsProvider.getAppLabel(pkg)
+
+            // Forced SafeSearch applies to the native Google app only; YouTube is never
+            // treated as a search engine and remains unrestricted unless Study Mode is on.
+            if (pkg == GOOGLE_SEARCH_APP_PACKAGE && contentConfig.safeSearchEnabled) {
+                val snippets = collectVisibleText(root)
+                val focusedQuery = extractFocusedSearchQuery(root)
+                when (val decision = SafeSearchEngine.evaluateNativeGoogleApp(
+                    query = focusedQuery,
+                    visibleSnippets = snippets,
+                    config = contentConfig,
+                    strictMode = strictMode
+                )) {
+                    is SafeSearchEngine.NativeGoogleAppDecision.BlockSafeSearchTamper -> {
+                        enforceContentProtectionEviction(
+                            blockedPackage = pkg,
+                            navigateHome = true,
+                            reason = decision.reason,
+                            notificationText = "Google SafeSearch is protected and must remain enabled.",
+                            sessionId = sessionId,
+                            isNativeThirdPartyApp = true
+                        )
+                        return
+                    }
+                    is SafeSearchEngine.NativeGoogleAppDecision.EnforceSafeSearchInBrowser -> {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(decision.enforcedUrl))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        if (runCatching { startActivity(intent) }.isFailure) {
+                            enforceContentProtectionEviction(
+                                blockedPackage = pkg,
+                                navigateHome = true,
+                                reason = "Google SafeSearch is turned off",
+                                notificationText = "Google SafeSearch must remain enabled.",
+                                sessionId = sessionId,
+                                isNativeThirdPartyApp = true
+                            )
+                        }
+                        return
+                    }
+                    is SafeSearchEngine.NativeGoogleAppDecision.ImageSearchActive,
+                    SafeSearchEngine.NativeGoogleAppDecision.None -> Unit
+                }
+            }
 
             // -----------------------------------------------------------------
             // 0. Always-On Prohibited DRM/OTT Movie & Piracy App Enforcement
@@ -2339,6 +2413,7 @@ class FreedomAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val GOOGLE_SEARCH_APP_PACKAGE = "com.google.android.googlequicksearchbox"
         @Volatile
         private var instance: FreedomAccessibilityService? = null
 
