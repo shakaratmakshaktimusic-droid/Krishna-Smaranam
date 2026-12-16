@@ -230,6 +230,36 @@ class FreedomAccessibilityService : AccessibilityService() {
         }
     }
 
+    private val lastDbAuditTimesMs = ConcurrentHashMap<String, Long>()
+
+    private fun recordThrottledBlockEvent(
+        sessionId: Long,
+        blockedPackage: String,
+        appLabel: String,
+        reason: String
+    ) {
+        val key = "$blockedPackage:$reason"
+        val now = SystemClock.elapsedRealtime()
+        val prev = lastDbAuditTimesMs[key]
+        if (prev != null && now - prev < 3_000L) return
+        lastDbAuditTimesMs[key] = now
+        if (lastDbAuditTimesMs.size > 96) {
+            val cutoff = now - 60_000L
+            lastDbAuditTimesMs.entries.removeAll { it.value < cutoff }
+        }
+        val container = (applicationContext as? FreedomApplication)?.container ?: return
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                container.repository.recordBlockEvent(
+                    sessionId = sessionId,
+                    packageName = blockedPackage,
+                    appLabel = appLabel,
+                    reason = reason
+                )
+            }
+        }
+    }
+
     private val trailingContentRecheckRunnable = Runnable { recheckActiveWindowsNow() }
     private val evictionFollowUpRecheckRunnable = Runnable { recheckActiveWindowsNow() }
 
