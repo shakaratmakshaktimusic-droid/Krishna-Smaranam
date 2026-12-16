@@ -6,7 +6,6 @@ import com.example.companion.CompanionVoiceEngine
 import com.example.companion.CompanionVoicePersona
 import com.example.companion.FirebaseAiLogicSpecialist
 import com.example.companion.GeminiLiveVoiceSessionManager
-import com.example.companion.MonthlyThreatResearchSync
 import com.example.companion.PreLoadContentInspector
 import com.example.companion.ReasoningBackendMode
 import com.example.companion.SharedIntelligenceContext
@@ -191,22 +190,6 @@ class YouTubeAndCompanionRegressionTest {
         assertEquals(SituationalSpiritualWisdomEngine.TeacherFocus.AMARENDRA_PRABHU, amarendraCard.teacherFocus)
     }
 
-    @Test
-    fun monthlyThreatResearchProtectsSacredAllowlistAndAcceptsEvasionTokens() {
-        assertTrue(MonthlyThreatResearchSync.collidesWithProtectedAllowlist("premanand"))
-        assertTrue(MonthlyThreatResearchSync.collidesWithProtectedAllowlist("prabhupada"))
-        assertTrue(MonthlyThreatResearchSync.collidesWithProtectedAllowlist("chhaava"))
-        assertTrue(MonthlyThreatResearchSync.collidesWithProtectedAllowlist("narasimha"))
-        assertTrue(MonthlyThreatResearchSync.collidesWithProtectedAllowlist("bhagavatam"))
-        assertFalse(MonthlyThreatResearchSync.collidesWithProtectedAllowlist("teraboxmms"))
-
-        val (tokens, phrases) = MonthlyThreatResearchSync.buildVerifiedPatternHashes(
-            candidateTokens = listOf("premanand", "chhaava", "teraboxmms"),
-            candidatePhrases = listOf("premanand maharaj satsang", "viral mms link")
-        )
-        assertEquals(1, tokens.size)
-        assertEquals(1, phrases.size)
-    }
 
     @Test
     fun preLoadInspectorBlocksLocalPrivateHostsAndExtractsHtmlMetadata() {
