@@ -257,12 +257,12 @@ class FastBlockStateStore(context: Context) {
         val enforced = config.copy(
             youtubeMaskFeedCards = false,
             safeSearchEnabled = true,
-            blockUnverifiedSearchEnginesInStrictMode = true,
-            inAppAdultFilterEnabled = true,
-            visualProtectionEnabled = true,
-            strictRomanticKissingEnabled = true,
-            blockImageSearchInStrictMode = true,
-            blockUnfilterableAppsInStrictMode = true
+            blockUnverifiedSearchEnginesInStrictMode = false,
+            inAppAdultFilterEnabled = false,
+            visualProtectionEnabled = false,
+            strictRomanticKissingEnabled = false,
+            blockImageSearchInStrictMode = false,
+            blockUnfilterableAppsInStrictMode = false
         )
         prefs.edit()
             .putBoolean(KEY_YT_STUDY_MODE, enforced.youtubeStudyModeEnabled)
