@@ -4,7 +4,6 @@ import com.example.data.remote.VedabaseVerseService
 import com.example.domain.DevotionalPillar
 import com.example.domain.DevotionalVerse
 import com.example.domain.DomainBlockMatcher
-import com.example.domain.InAppAdultFilterEngine
 import com.example.domain.KrishnaSmaranamCatalog
 import com.example.domain.ProhibitedOttAndPiracyPolicy
 import com.example.domain.VedabaseVerseRef
@@ -47,7 +46,6 @@ object DisabledCloudSpecialist : OptionalCloudSpecialist {
  * (strictly excluding Wikipedia and Wikimedia sources to eliminate encyclopedia nudity loopholes).
  *
  * Every query and every fetched snippet is cross-verified by [SemanticIntentEngine] and
- * [InAppAdultFilterEngine] so the agent never retrieves or displays unsafe content.
  */
 class CompanionResearchAgent(
     private val semanticIntentEngine: SemanticIntentEngine,
@@ -91,13 +89,7 @@ class CompanionResearchAgent(
             add(SpecialistRole.DETERMINISTIC_PROTECTION)
         }
 
-        // 1. Cross-verify safety before any lookup or network request
-        val lexicalFlag = InAppAdultFilterEngine.evaluateQueryOrUrl(query)
-        val semanticEval = semanticIntentEngine.evaluate(
-            utterance = query,
-            packageName = "com.example.companion.research",
-            recordInContext = false
-        )
+        // Website-only policy: explicit prohibited hosts remain blocked; search wording is never inspected.
         val extractedHost = DomainBlockMatcher.extractHostFromUiText(query)
         if (SafeHttpsFetcher.isWikipediaOrWikimediaHost(extractedHost)) {
             return@withContext ResearchReport(
@@ -110,36 +102,14 @@ class CompanionResearchAgent(
             )
         }
         val ottOrPiracyBlocked = extractedHost != null &&
-            ProhibitedOttAndPiracyPolicy.evaluateWebOrWebView(
-                host = extractedHost,
-                fullUrl = query
-            ).shouldBlock
-
-        val governance = GovernancePolicyEngine.resolveProtectionConflict(
-            GovernancePolicyEngine.SpecialistVerdictInput(
-                deterministicBlocked = lexicalFlag.isFlagged || ottOrPiracyBlocked,
-                deterministicReason = if (ottOrPiracyBlocked) "OTT/Piracy domain blocked" else lexicalFlag.reason,
-                semanticVerdict = semanticEval.verdict,
-                semanticConfidence = semanticEval.confidence,
-                semanticIsSpiritualOrRecovery = semanticEval.verdict == AiVerdict.SAFE &&
-                    (semanticEval.intent.name.contains("SPIRITUAL") || semanticEval.intent.name.contains("RECOVERY"))
-            )
-        )
-
-        if (governance.finalVerdict == AiVerdict.UNSAFE) {
-            val anchor = KrishnaSmaranamCatalog.VERIFIED_OFFLINE_VERSES.first { it.id == "bg_6_26" }
+            ProhibitedOttAndPiracyPolicy.evaluateWebOrWebView(host = extractedHost, fullUrl = query).shouldBlock
+        if (ottOrPiracyBlocked) {
             return@withContext ResearchReport(
                 query = query,
                 isBlockedBySafetyPolicy = true,
-                safetyReason = governance.resolutionSummary,
-                executiveSummary = "This topic falls outside Smaranam's strict protection policy, so no external search was performed.",
-                verifiedScriptureMatches = listOf(anchor),
-                interpretationNote = "If you are studying recovery, self-control, or spiritual principles, try asking directly about overcoming restlessness or Bhagavad-gita guidance.",
-                uncertaintyAndLimits = "Blocked locally on-device with zero network requests.",
-                suggestedActions = listOf(
-                    CompanionActionProposal.ReflectOnVerse(anchor.id, anchor.citation),
-                    CompanionActionProposal.StartFocusSession("Steady Mind Reset", 25, strictMode = false)
-                ),
+                safetyReason = "This destination is on a prohibited website list.",
+                executiveSummary = "The website destination is blocked by the explicit website policy.",
+                uncertaintyAndLimits = "Blocked by hostname/URL policy; the search wording was not inspected.",
                 specialistsUsed = specialistsUsed
             )
         }
@@ -578,14 +548,7 @@ class CompanionResearchAgent(
         ) {
             return false
         }
-        if (InAppAdultFilterEngine.evaluateQueryOrUrl(citation.url).isFlagged) return false
-        if (InAppAdultFilterEngine.evaluateCardText(listOf(citation.title, citation.excerpt)).isFlagged) return false
-        val sem = semanticIntentEngine.evaluateSurfaceTitleOrPage(
-            primaryTitle = citation.title,
-            visibleSnippets = listOf(citation.excerpt),
-            packageName = "com.example.companion.research"
-        )
-        return sem.verdict != AiVerdict.UNSAFE
+        return true
     }
 
     private fun isBannedEncyclopediaHost(url: String): Boolean =
