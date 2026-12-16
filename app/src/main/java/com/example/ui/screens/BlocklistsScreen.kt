@@ -928,7 +928,7 @@ private fun WebFilterCategoriesView(
                 }
             }
 
-            // 16 Clean Hidden Filter Categories matching Screenshot 7
+            // User-selectable website categories (adult filtering is intentionally removed)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -937,7 +937,7 @@ private fun WebFilterCategoriesView(
                         color = g.textPrimary
                     )
                     Text(
-                        text = "Powered by regularly updated hidden domain lists and smart auto-detection.",
+                        text = "Choose categories to block, or add specific websites above. Search terms and page text are never used to block content.",
                         style = MaterialTheme.typography.bodySmall,
                         color = g.textSecondary
                     )
@@ -946,7 +946,8 @@ private fun WebFilterCategoriesView(
 
             item {
                 GlassCard(contentPadding = PaddingValues(vertical = 4.dp)) {
-                    WebsiteCategory.entries.forEachIndexed { idx, cat ->
+                    val visibleCategories = WebsiteCategory.entries.filterNot { it == WebsiteCategory.ADULT }
+                    visibleCategories.forEachIndexed { idx, cat ->
                         val enabled = cat in selectedCategories
                         Row(
                             modifier = Modifier
@@ -974,7 +975,7 @@ private fun WebFilterCategoriesView(
                                 onCheckedChange = { onToggleCategory(cat, it) }
                             )
                         }
-                        if (idx < WebsiteCategory.entries.lastIndex) {
+                        if (idx < visibleCategories.lastIndex) {
                             GlassDivider()
                         }
                     }
