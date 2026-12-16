@@ -31,7 +31,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
@@ -115,8 +114,6 @@ fun SettingsScreen(
     onSetStrictRomanticKissing: (Boolean) -> Unit = {},
     onSetFilterFrequency: (FilterUpdateFrequency) -> Unit,
     onUpdateFiltersNow: () -> Unit,
-    companionMemoryCount: Int = 0,
-    onOpenCompanionSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var subScreen by remember(openBlockingDirectly) {
@@ -256,15 +253,6 @@ private fun SettingsRootView(
                         trailingText = if (uiState.filterSync.isSyncing) "Syncing…" else uiState.filterUpdateFrequency.label,
                         onClick = onOpenFilterUpdates,
                         modifier = Modifier.testTag("settings_filter_updates_row")
-                    )
-                    GlassDivider()
-                    GlassGroupedRow(
-                        title = "Companion Intelligence & Memory",
-                        subtitle = "Unified local brain, personal growth & bounded memory",
-                        leadingIcon = Icons.Rounded.AutoAwesome,
-                        trailingText = "$companionMemoryCount saved",
-                        onClick = onOpenCompanionSettings,
-                        modifier = Modifier.testTag("settings_companion_row")
                     )
                     GlassDivider()
                     GlassGroupedRow(
