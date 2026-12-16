@@ -263,6 +263,13 @@ object ProhibitedOttAndPiracyPolicy {
             }
         }
 
+        // Inspect only explicit URL-valued redirect parameters. Ordinary search terms and
+        // arbitrary query text are never classified or blocked.
+        val redirectTarget = extractRedirectTarget(normHost, pathOnly, fullUrl)
+        if (redirectTarget != null) {
+            evaluateRedirectTarget(redirectTarget)?.let { return it }
+        }
+
         val piracyScore = MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
             host = normHost,
             fullUrl = pathOnly,
@@ -278,6 +285,63 @@ object ProhibitedOttAndPiracyPolicy {
             )
         }
         return OttPiracyDecision(false)
+    }
+
+    private fun extractRedirectTarget(normalizedHost: String, pathOnly: String, fullUrl: String?): String? {
+        val query = fullUrl?.substringAfter('?', "")?.substringBefore('#').orEmpty()
+        if (query.isBlank()) return null
+        val googleRedirect = matchesDomainSet(normalizedHost, setOf("google.com")) && pathOnly == "/url"
+        val redirectKeys = setOf("url", "u", "target", "redirect", "redirect_url", "dest", "destination", "to", "continue") +
+            if (googleRedirect) setOf("q") else emptySet()
+        for (pair in query.split('&')) {
+            val rawKey = pair.substringBefore('=')
+            val key = decodeQueryValue(rawKey).lowercase()
+            if (key !in redirectKeys || !pair.contains('=')) continue
+            var value = decodeQueryValue(pair.substringAfter('='))
+            repeat(2) { value = decodeQueryValue(value) }
+            if (value.startsWith("https://", ignoreCase = true) || value.startsWith("http://", ignoreCase = true)) {
+                return value
+            }
+        }
+        return null
+    }
+
+    private fun decodeQueryValue(value: String): String =
+        runCatching { java.net.URLDecoder.decode(value, Charsets.UTF_8.name()) }.getOrDefault(value)
+
+    private fun evaluateRedirectTarget(rawUrl: String): OttPiracyDecision? {
+        val uri = runCatching { java.net.URI(rawUrl) }.getOrNull() ?: return null
+        val host = uri.host?.let { DomainBlockMatcher.normalizeDomain(it).lowercase() }.orEmpty()
+        if (host.isBlank() || isPreservedYouTubeHost(host)) return null
+        if (matchesDomainSet(host, PROHIBITED_OTT_DOMAINS)) {
+            return OttPiracyDecision(
+                shouldBlock = true,
+                blockType = BlockType.PROHIBITED_OTT_WEB,
+                reason = "Redirect to prohibited OTT/DRM destination blocked ($host)",
+                notificationText = "OTT streaming site blocked by Smaranam."
+            )
+        }
+        if (matchesDomainSet(host, PROHIBITED_PIRACY_DOMAINS)) {
+            return OttPiracyDecision(
+                shouldBlock = true,
+                blockType = BlockType.PROHIBITED_PIRACY_WEB,
+                reason = "Redirect to prohibited piracy destination blocked ($host)",
+                notificationText = "Piracy or streaming aggregator site blocked by Smaranam."
+            )
+        }
+        val path = uri.rawPath.orEmpty().lowercase()
+        for ((baseHost, paths) in GENERAL_HOST_BLOCKED_PATHS) {
+            if ((host == baseHost || host.endsWith(".$baseHost")) && paths.any { path.contains(it) }) {
+                val amazonVideo = baseHost.startsWith("amazon.")
+                return OttPiracyDecision(
+                    shouldBlock = true,
+                    blockType = if (amazonVideo) BlockType.PROHIBITED_OTT_WEB else BlockType.PROHIBITED_PIRACY_WEB,
+                    reason = "Redirect to prohibited destination path blocked ($host)",
+                    notificationText = if (amazonVideo) "OTT streaming platform blocked by Smaranam." else "Piracy directory blocked by Smaranam."
+                )
+            }
+        }
+        return null
     }
 
     fun isPreservedYouTubeHost(normalizedHost: String): Boolean {
