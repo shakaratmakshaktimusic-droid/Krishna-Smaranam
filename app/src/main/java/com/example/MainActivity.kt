@@ -95,7 +95,7 @@ private enum class FreedomTab(
 ) {
     TODAY("Today", Icons.Rounded.WbSunny, Icons.Outlined.WbSunny, "nav_today"),
     SESSIONS("Sessions", Icons.Rounded.Flag, Icons.Outlined.Flag, "nav_sessions"),
-    BLOCKLISTS("Blocklists", Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_blocklists"),
+    BLOCKLISTS("Allowlist", Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_allowlist"),
     SETTINGS("Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
 }
 
