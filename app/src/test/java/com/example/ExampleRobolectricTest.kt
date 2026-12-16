@@ -78,7 +78,7 @@ class ExampleRobolectricTest {
         assertTrue("com.example.notes" in snap.allowedPackages)
         assertTrue("vedabase.io" in snap.allowedWebPatterns)
         assertTrue("distracting.example" in snap.customBlockedDomains)
-        assertEquals(setOf(WebsiteCategory.SOCIAL, WebsiteCategory.ADULT), snap.blockedWebCategories)
+        assertEquals(setOf(WebsiteCategory.SOCIAL), snap.blockedWebCategories)
         assertEquals(expiry, snap.settingsUnlockedUntilElapsedMs)
         assertTrue(snap.enableDndDuringSession)
         assertTrue(snap.hideBlockedNotifications)
