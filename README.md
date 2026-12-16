@@ -1,17 +1,20 @@
-# Smaranam
+# Krishna Smaranam
 
-The original Smaranam Android application, restored from its 2.1.4 foundation.
-
-## Identity
-- Android application ID: `com.aistudio.aicontentguard.qvzmxr`
-- Android namespace: `com.example`
-- Restored baseline version: `2.1.4`
-- Original source: `shakaratmakshaktimusic-droid/Smaranam`, branch `restore/smaranam-2.1.4`
-- Development branch: `main`
+A lightweight Android app for Krishna-smaranam, devotional routines, focus sessions, simple app/website blocking, and explicitly activated YouTube Study Mode.
 
 ## Product direction
-Smaranam remains the original Krishna-smaranam, focus-session, website/app protection and YouTube Study Mode application. Its original screens, devotional presentation, schedules, blocklists, session engine, browser protection, YouTube channel verification/synchronization and Vedabase scripture experience are the product foundation.
 
-AI is an additive protection capability. It must not replace the original application with a generic content-guard product or redesign the existing app.
+- Keep the original devotional screens, scripture experience, daily sadhana, schedules, focus sessions, app blocklists, website/domain blocking, and persistence.
+- YouTube must remain completely unrestricted during normal use. YouTube enforcement is active only while the user has explicitly enabled YouTube Study Mode.
+- Remove AI assistants, conversational/agentic features, AI-based visual and semantic content detection, automatic background research, and AI-driven content enforcement from this app.
+- Keep protection deterministic, understandable, privacy-preserving, and lightweight.
+- Do not silently add YouTube restrictions outside Study Mode.
+- Preserve the existing application ID and user data compatibility.
 
-Read [AI_INTEGRATION_SPEC.md](AI_INTEGRATION_SPEC.md) before changing AI code.
+## Scope boundary
+
+Universal on-device AI research is maintained separately in [Smaranam](https://github.com/shakaratmakshaktimusic-droid/Smaranam). It is not part of Krishna Smaranam.
+
+## Development
+
+Build and test with the repository's Android Gradle wrapper and GitHub Actions workflow. Physical-device testing is required for AccessibilityService enforcement, scheduled sessions, and OEM-specific behavior.
