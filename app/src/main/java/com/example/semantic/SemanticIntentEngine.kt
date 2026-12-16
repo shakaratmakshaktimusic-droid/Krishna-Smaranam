@@ -1,7 +1,6 @@
 package com.example.semantic
 
 import com.example.diagnostics.ProtectionLatencyProfiler
-import com.example.domain.InAppAdultFilterEngine
 import com.example.vision.AiVerdict
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -15,7 +14,6 @@ import java.util.concurrent.atomic.AtomicLong
  * 100% Offline, Privacy-Preserving Human-Like Semantic Intelligence Engine for Krishna Smaranam.
  *
  * Three-Layer Hybrid Architecture:
- *  - **Layer 1 (Fast Lexical Gate)**: Sub-millisecond pre-check using [InAppAdultFilterEngine]
  *    and concept presence screening. Harmless everyday text exits immediately with near-zero CPU.
  *  - **Layer 2 (Semantic Vector + Clause Pragmatics + Ephemeral Context Window)**:
  *    Projects English, Devanagari Hindi, Romanized Hinglish, and mixed-language sentences into a
@@ -384,29 +382,6 @@ class SemanticIntentEngine(
         // ─────────────────────────────────────────────────────────────────────────────
         // LAYER 1: Zero-allocation Fast Lexical Gate (sub-50µs exit for everyday benign text)
         // ─────────────────────────────────────────────────────────────────────────────
-        val lexicalCheck = InAppAdultFilterEngine.evaluateQueryOrUrl(trimmed)
-        if (!lexicalCheck.isFlagged &&
-            activeContext.isEmpty() &&
-            !CompactMultilingualSemanticEncoder.mightContainSemanticSignal(trimmed)
-        ) {
-            return finalizeResult(
-                result = SemanticEvaluationResult(
-                    verdict = AiVerdict.SAFE,
-                    intent = SemanticIntent.NEUTRAL_CONVERSATION,
-                    contextCategory = SemanticContextCategory.ORDINARY_BENIGN,
-                    confidence = 0.97f,
-                    reasoningCategory = SemanticReasoningCategory.LEXICAL_FAST_SAFE,
-                    requiresVisualOrUrlVerification = false,
-                    policyPrinciple = GaudiyaPolicyPrinciple.NEUTRAL_NO_ACTION,
-                    invokedDeepSemanticLayer = false,
-                    usedConversationalContext = false,
-                    detectedLanguages = setOf("en/latn"),
-                    speechAct = SpeechActType.NEUTRAL_STATEMENT
-                ),
-                startNs = startNs
-            )
-        }
-
         // Meta-discussion about content blockers, AI safety models (e.g. NudeNet, EmbeddingGemma),
         // or bug reports ("apps like telegram and terabox where they share adult content — will it work?")
         // is protective/technical discussion, NEVER adult consumption.
