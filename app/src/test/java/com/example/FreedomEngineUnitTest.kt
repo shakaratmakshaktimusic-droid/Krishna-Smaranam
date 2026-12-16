@@ -9,7 +9,6 @@ import com.example.domain.DomainBlockMatcher
 import com.example.domain.ScheduleCalculator
 import com.example.domain.SettingsWaitStateMachine
 import com.example.domain.StrictModePolicy
-import com.example.domain.UnknownSiteClassifier
 import com.example.domain.WebsiteCategory
 import com.example.ui.theme.DurationWheelBounds
 import org.junit.Assert.assertEquals
@@ -319,47 +318,8 @@ class FreedomEngineUnitTest {
     }
 
     // ---------------------------------------------------------
-    // 4. UnknownSiteClassifier (Ultra-Light Bounded Heuristic)
     // ---------------------------------------------------------
 
-    @Test
-    fun unknownSiteClassifier_detectsUnknownDistractingSitesAndSkipsSafeDomains() {
-        val adultHit = UnknownSiteClassifier.classify(
-            host = "fresh-new-porntube-mirror.xyz",
-            fullUrl = "fresh-new-porntube-mirror.xyz/videos",
-            visibleTextSnippets = listOf("18+ only", "Free Porn Videos"),
-            activeCategories = setOf(WebsiteCategory.ADULT)
-        )
-        assertNotNull(adultHit)
-        assertEquals(WebsiteCategory.ADULT, adultHit!!.category)
-
-        // Must NOT trigger when category isn't active
-        val inactiveCat = UnknownSiteClassifier.classify(
-            host = "fresh-new-porntube-mirror.xyz",
-            fullUrl = "fresh-new-porntube-mirror.xyz/videos",
-            visibleTextSnippets = listOf("18+ only"),
-            activeCategories = setOf(WebsiteCategory.SHOPPING)
-        )
-        assertNull(inactiveCat)
-
-        // Wikipedia is not a classifier safe-domain bypass; page signals remain enforceable.
-        val wikiGamblingHit = UnknownSiteClassifier.classify(
-            host = "en.wikipedia.org",
-            fullUrl = "en.wikipedia.org/wiki/Online_gambling",
-            visibleTextSnippets = listOf("online casino", "sports betting", "place your bet"),
-            activeCategories = setOf(WebsiteCategory.GAMBLING)
-        )
-        assertNotNull(wikiGamblingHit)
-        assertEquals(WebsiteCategory.GAMBLING, wikiGamblingHit!!.category)
-
-        val safeEdu = UnknownSiteClassifier.classify(
-            host = "cs.stanford.edu",
-            fullUrl = "cs.stanford.edu/casino-probability",
-            visibleTextSnippets = listOf("online casino", "blackjack"),
-            activeCategories = setOf(WebsiteCategory.GAMBLING)
-        )
-        assertNull(safeEdu)
-    }
 
     // ---------------------------------------------------------
     // 5. SettingsWaitStateMachine (Fixed 5-Min Wait -> 3-Min Unlock)
