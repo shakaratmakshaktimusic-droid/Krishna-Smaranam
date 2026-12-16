@@ -1800,6 +1800,11 @@ class FreedomAccessibilityService : AccessibilityService() {
                 if (shouldSkipIdleBrowserChrome) {
                     continue
                 }
+                // Mobile-web YouTube Study Mode check when browsing m.youtube.com/youtube.com in a browser
+                if (contentConfig.youtubeStudyModeEnabled &&
+                    !extractedHost.isNullOrBlank() &&
+                    (extractedHost == "youtube.com" || extractedHost.endsWith(".youtube.com"))
+                ) {
                 val pageSnippets = BrowserUrlExtractor.collectCombinedContentEvidence(
                     root = root,
                     displayWidth = screenWidth,
@@ -1809,11 +1814,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                     maxTotalEvidence = 64
                 ).mergedEvidence
 
-                // Mobile-web YouTube Study Mode check when browsing m.youtube.com/youtube.com in a browser
-                if (contentConfig.youtubeStudyModeEnabled &&
-                    !extractedHost.isNullOrBlank() &&
-                    (extractedHost == "youtube.com" || extractedHost.endsWith(".youtube.com"))
-                ) {
                     val isLiveLikePage = pageSnippets.any { s ->
                         YouTubeAccessibilityInspector.isLivePlayerIndicator("", s, s)
                     }
@@ -1867,8 +1867,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                     val ottPiracyDecision = ProhibitedOttAndPiracyPolicy.evaluateWebOrWebView(
                         host = extractedHost,
                         fullUrl = fullUrl ?: rawUrl,
-                        visibleSnippets = pageSnippets,
-                        isCustomTabOrWebView = webInfo.isCustomTabOrWebView
                     )
                     if (ottPiracyDecision.shouldBlock) {
                         if (!extractedHost.isNullOrBlank() &&
