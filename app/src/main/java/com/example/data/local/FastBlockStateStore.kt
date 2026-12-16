@@ -254,6 +254,9 @@ class FastBlockStateStore(context: Context) {
         cachedContentProtectionConfig = enforced
     }
 
+    fun getSafeSearchRules(): List<com.example.domain.SafeSearchProviderRule> =
+        com.example.domain.SafeSearchEngine.DEFAULT_PROVIDER_RULES
+
     fun readApprovedChannelsSnapshot(): com.example.domain.YouTubeStudyEngine.ApprovedChannelSnapshot {
         cachedApprovedChannels?.let { return it }
         synchronized(stateLock) {
