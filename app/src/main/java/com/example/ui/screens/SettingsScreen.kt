@@ -96,8 +96,7 @@ private enum class SettingsSubScreen {
  *  - Configure Freedom grouped card (Blocking Settings, Website Filter Updates, Appearance, About)
  *  - Blocking Settings: Locked Mode (5-min Settings wait -> 3-min auto-relock + hard-locked system apps),
  *    Do Not Disturb + DnD Mode, Disable Notifications from blocked apps, and Blocking Permissions checklist.
- *  - Website Filter Updates: aggregate sync health, Update Now button, auto-update cadence, Smart Auto-Detect
- *    toggle — NEVER displaying any blocked domain lists.
+ *  - Website Filter Updates: aggregate sync health, Update Now button, and auto-update cadence.
  */
 @Composable
 fun SettingsScreen(
@@ -114,7 +113,6 @@ fun SettingsScreen(
     onSetDndMode: (DndMode) -> Unit,
     onSetHideNotifications: (Boolean) -> Unit,
     onSetStrictRomanticKissing: (Boolean) -> Unit = {},
-    onSetAutoDetectUnknownSites: (Boolean) -> Unit,
     onSetFilterFrequency: (FilterUpdateFrequency) -> Unit,
     onUpdateFiltersNow: () -> Unit,
     companionMemoryCount: Int = 0,
@@ -182,7 +180,6 @@ fun SettingsScreen(
                 BackHandler { subScreen = SettingsSubScreen.ROOT }
                 FilterUpdatesView(
                     uiState = uiState,
-                    onSetAutoDetectUnknownSites = onSetAutoDetectUnknownSites,
                     onSetFilterFrequency = onSetFilterFrequency,
                     onUpdateFiltersNow = onUpdateFiltersNow,
                     onBack = { subScreen = SettingsSubScreen.ROOT },
@@ -254,7 +251,7 @@ private fun SettingsRootView(
                     GlassDivider()
                     GlassGroupedRow(
                         title = "Website Filter Updates",
-                        subtitle = "Regular hidden domain updates & unknown-site auto-blocking",
+                        subtitle = "Scheduled updates for website domain lists",
                         leadingIcon = Icons.Rounded.CloudSync,
                         trailingText = if (uiState.filterSync.isSyncing) "Syncing…" else uiState.filterUpdateFrequency.label,
                         onClick = onOpenFilterUpdates,
@@ -682,7 +679,6 @@ private fun PermissionRowItem(
 @Composable
 private fun FilterUpdatesView(
     uiState: FreedomUiState,
-    onSetAutoDetectUnknownSites: (Boolean) -> Unit,
     onSetFilterFrequency: (FilterUpdateFrequency) -> Unit,
     onUpdateFiltersNow: () -> Unit,
     onBack: () -> Unit,
@@ -808,41 +804,7 @@ private fun FilterUpdatesView(
                 }
             }
 
-            item {
-                GlassCard(contentPadding = PaddingValues(18.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = g.primaryAccent,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Smart Auto-Detect Unknown Sites",
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = g.textPrimary
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "Ultra-light (<2ms) on-page check catches unrecognized sites matching your active categories and silently blocks & remembers them. Add any site to Allowed Websites if you want an exception.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = g.textSecondary
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        FreedomSwitch(
-                            checked = uiState.autoDetectUnknownSites,
-                            onCheckedChange = onSetAutoDetectUnknownSites,
-                            modifier = Modifier.testTag("auto_detect_unknown_switch")
-                        )
-                    }
-                }
-            }
+
         }
     }
 }
