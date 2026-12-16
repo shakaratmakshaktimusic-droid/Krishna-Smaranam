@@ -209,7 +209,7 @@ fun BlocklistsScreen(
                     onSave = {
                         onSaveBlocklist(
                             draftProfileId,
-                            draftName.ifBlank { "My Blocklist" },
+                            draftName.ifBlank { "My Allowlist" },
                             draftFullBrowsing,
                             draftCategories,
                             draftAllowedApps
@@ -303,7 +303,7 @@ private fun BlocklistListView(
                     drawableResId = R.drawable.img_blocker_vrindavan_foliage,
                     contentDescription = "Nocturnal Vrindavan Kadamba foliage illuminated by warm golden fireflies",
                     overline = "YOUR DIGITAL BOUNDARIES",
-                    title = "Blocklists",
+                    title = "Allowlist",
                     subtitle = "Shape the apps and websites that can reach you during focus.",
                     minHeight = 136.dp,
                     badgeText = "${uiState.blocklists.size} Profiles",
@@ -432,7 +432,7 @@ private fun BlocklistListView(
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
             GlassPillButton(
-                text = "Create a Blocklist",
+                text = "Create an Allowlist Profile",
                 onClick = onCreateNew,
                 testTag = "create_blocklist_button"
             )
@@ -473,7 +473,7 @@ private fun BlocklistEditorView(
                         Text("Cancel", color = g.primaryAccent, fontWeight = FontWeight.Medium)
                     }
                     Text(
-                        text = if (isNew) "Create Blocklist" else "Edit Blocklist",
+                        text = if (isNew) "Create Allowlist Profile" else "Edit Allowlist Profile",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = g.textPrimary,
                         textAlign = TextAlign.Center,
@@ -491,7 +491,7 @@ private fun BlocklistEditorView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Blocklist Name",
+                            text = "Profile Name",
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = g.textPrimary
                         )
@@ -620,7 +620,7 @@ private fun BlocklistEditorView(
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
             GlassPillButton(
-                text = if (isNew) "Create Blocklist" else "Save Blocklist",
+                text = if (isNew) "Create Profile" else "Save Profile",
                 onClick = onSave,
                 testTag = "save_blocklist_button"
             )
