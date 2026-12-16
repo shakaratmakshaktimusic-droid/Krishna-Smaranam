@@ -311,7 +311,7 @@ object ProhibitedOttAndPiracyPolicy {
 
     private fun evaluateRedirectTarget(rawUrl: String): OttPiracyDecision? {
         val uri = runCatching { java.net.URI(rawUrl) }.getOrNull() ?: return null
-        val host = uri.host?.let { DomainBlockMatcher.normalizeDomain(it).lowercase() }.orEmpty()
+        val host = uri.host?.let { DomainBlockMatcher.normalizeDomain(it)?.lowercase() }.orEmpty()
         if (host.isBlank() || isPreservedYouTubeHost(host)) return null
         if (matchesDomainSet(host, PROHIBITED_OTT_DOMAINS)) {
             return OttPiracyDecision(
