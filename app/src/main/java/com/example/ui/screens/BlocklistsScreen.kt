@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -290,6 +291,7 @@ private fun BlocklistListView(
     modifier: Modifier = Modifier
 ) {
     val g = FreedomGlass.colors
+    val uriHandler = LocalUriHandler.current
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -378,7 +380,27 @@ private fun BlocklistListView(
                 }
             }
 
-            // YouTube Study Mode (SafeSearch & Adult Protection run silently in backend)
+            // Google SafeSearch is configured by Google, not by keyword blocking or DNS.
+            item(key = "blocklists_google_safe_search") {
+                Text(
+                    text = "Google SafeSearch",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = g.textPrimary
+                )
+                Spacer(Modifier.height(8.dp))
+                GlassCard(contentPadding = PaddingValues(0.dp)) {
+                    GlassGroupedRow(
+                        title = "Configure Google SafeSearch",
+                        subtitle = "Choose Filter in Google Search settings. Google app: Profile → Settings → SafeSearch. Sign in to sync this preference across browsers.",
+                        leadingIcon = Icons.Rounded.Shield,
+                        trailingText = "Open",
+                        onClick = { uriHandler.openUri("https://www.google.com/safesearch") },
+                        modifier = Modifier.testTag("blocklists_google_safe_search_row")
+                    )
+                }
+            }
+
+            // YouTube Study Mode is separate from Google SafeSearch.
             item(key = "blocklists_youtube_study") {
                 val studyOn = uiState.contentProtection.youtubeStudyModeEnabled
                 Spacer(Modifier.height(6.dp))
