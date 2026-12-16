@@ -93,6 +93,7 @@ class YouTubeFiveClientAndOttPiracyTest {
         val allowedUrls = listOf(
             "www.amazon.in" to "https://www.amazon.in/dp/B08XYZ1234",
             "www.amazon.com" to "https://www.amazon.com/s?k=bhagavad+gita+as+it+is",
+            "www.google.com" to "https://www.google.com/search?q=netflix",
             "www.youtube.com" to "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             "m.youtube.com" to "https://m.youtube.com/@iskcondesiretree",
             "github.com" to "https://github.com/torvalds/linux"
