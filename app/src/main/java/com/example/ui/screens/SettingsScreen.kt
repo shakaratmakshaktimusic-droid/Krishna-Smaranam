@@ -92,7 +92,7 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Security,
                         title = "Accessibility Service",
                         subtitle = "Runs the app and website blocking rules.",
-                        granted = permissions?.isCoreBlockingReady == true
+                        granted = permissions?.accessibilityEnabled == true && permissions.accessibilityServiceConnected
                     ) {
                         runCatching { context.startActivity(permissionChecker.createAccessibilitySettingsIntent()) }
                     }
