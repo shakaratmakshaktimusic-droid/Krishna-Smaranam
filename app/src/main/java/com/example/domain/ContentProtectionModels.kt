@@ -15,6 +15,10 @@ data class ContentProtectionConfig(
     val youtubeAllowLiveFromApproved: Boolean = true,
     val youtubeAutoSyncSubscriptionsEnabled: Boolean = false,
     val youtubeDataApiKey: String = "",
+    // Forced on by the app; there is intentionally no user-facing off switch.
+    val safeSearchEnabled: Boolean = true,
+    val blockUnverifiedSearchEnginesInStrictMode: Boolean = false,
+    val blockImageSearchInStrictMode: Boolean = false,
 ) {
     val anyProtectionEnabled: Boolean
         get() = true
@@ -88,3 +92,28 @@ sealed class ChannelLookupState {
     ) : ChannelLookupState()
 }
 
+
+
+enum class SafeSearchEnforceMethod(val label: String) {
+    URL_PARAM("Strict URL Enforcement"),
+    COOKIE_ONLY("Settings Guard Only");
+
+    companion object {
+        fun fromName(raw: String?): SafeSearchEnforceMethod =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: URL_PARAM
+    }
+}
+
+@Immutable
+data class SafeSearchProviderRule(
+    val providerId: String,
+    val displayName: String,
+    val hosts: List<String>,
+    val searchPaths: List<String>,
+    val strictParamKey: String,
+    val strictParamValue: String,
+    val unsafeParamValues: List<String> = emptyList(),
+    val settingsPaths: List<String> = emptyList(),
+    val imageIndicators: List<String> = emptyList(),
+    val enforceMethod: SafeSearchEnforceMethod = SafeSearchEnforceMethod.URL_PARAM
+)
