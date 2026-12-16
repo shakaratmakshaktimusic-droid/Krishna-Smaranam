@@ -1714,6 +1714,10 @@ class FreedomAccessibilityService : AccessibilityService() {
                 !webInfo.extractedHost.isNullOrBlank()
 
             if (isBrowserOrWeb) {
+                // Native Google Search is never inspected: typing/searching must not trigger blocking.
+                // A genuine embedded web page is still checked by its actual hostname.
+                if (isGoogleApp && !webInfo.isCustomTabOrWebView) continue
+
                 // While the user is actively typing in the browser address bar, avoid premature
                 // autocomplete-URL evictions until they submit/load the page.
                 if (webInfo.isKnownBrowser && webInfo.isUrlBarFocused) {
@@ -1787,12 +1791,10 @@ class FreedomAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // B4. Deep Browser/WebView DOM Inspection (Works across Chrome, Brave, Edge, Firefox,
-                //     Samsung Internet, Opera, Vivo Browser, Reddit In-App WebView, etc.)
+                // B4. Browser/WebView URL enforcement (hostname and explicit path rules only).
                 //     Anti-bounce guard: ONLY skip DOM eviction on genuine empty browser chrome
                 //     (New Tab, History, Bookmarks, Downloads) with NO active scrolled WebView.
                 //     Never skip when a browser merely auto-hid its URL bar while scrolling a webpage!
-                // NEVER skip native Google App (Search, Images, Discover, Lens) as idle browser chrome!
                 val shouldSkipIdleBrowserChrome = isKnownBrowserOrGoogle &&
                     !isGoogleApp &&
                     extractedHost.isNullOrBlank() &&
