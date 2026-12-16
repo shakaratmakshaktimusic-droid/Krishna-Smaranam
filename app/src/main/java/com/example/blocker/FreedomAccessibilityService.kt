@@ -1491,7 +1491,6 @@ class FreedomAccessibilityService : AccessibilityService() {
     //     — Cuts unapproved videos INSIDE YouTube (Watch -> Back + Miniplayer ×, Shorts -> Home,
     //       and PiP safety close) so YouTube never minimizes into PiP and keeps playing.
     //  2. Silent Always-On Universal SafeSearch Enforcement (Google, Bing, DDG, Yahoo, Brave...)
-    //  3. Silent Always-On Multilingual & Mature-Media Adult Filter (Direct Back Cut, No Overlays)
     // =========================================================================
 
     private data class ObservedAppWindow(
@@ -1904,7 +1903,7 @@ class FreedomAccessibilityService : AccessibilityService() {
 
             // -----------------------------------------------------------------
             // B. Browsers, Embedded WebViews, Google App, Google Search & Google Images
-            //    (Explicit/Adult/Piracy Cut FIRST -> Loop-Free SafeSearch -> Deep DOM + Visual!)
+            //    (Explicit website rules -> user-selected website categories)
             // -----------------------------------------------------------------
             val classForWindow = if (pkg == triggerPackage) triggerClassName else null
             val dynamicBrowsers = container.installedAppsProvider.getInstalledBrowserPackages()
@@ -1987,21 +1986,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                         }
 
                         YouTubeStudyEngine.StudyDecision.Allow -> Unit
-                    }
-                }
-
-                // B2. Instant Adult Domain Index + Explicit Search Query Cut BEFORE SafeSearch Redirect!
-                //     (Prevents explicit searches from reloading or opening a new tab before being cut!)
-                if (!isUserAllowlisted && !extractedHost.isNullOrBlank()) {
-                    if (container.domainIndex.containsDomain(extractedHost, setOf(WebsiteCategory.ADULT)) != null) {
-                        enforceContentProtectionEviction(
-                            blockedPackage = pkg,
-                            navigateHome = false,
-                            reason = "Adult domain blocked by always-on protection",
-                            notificationText = "Adult site blocked by Freedom.",
-                            sessionId = sessionId
-                        )
-                        return
                     }
                 }
 
