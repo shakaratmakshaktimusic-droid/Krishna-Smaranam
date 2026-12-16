@@ -241,12 +241,12 @@ class FastBlockStateStore(context: Context) {
                 youtubeAutoSyncSubscriptionsEnabled = prefs.getBoolean(KEY_YT_AUTO_SYNC_SUBSCRIPTIONS, false),
                 youtubeDataApiKey = prefs.getString(KEY_YT_API_KEY, "") ?: "",
                 safeSearchEnabled = true,
-                blockUnverifiedSearchEnginesInStrictMode = true,
-                inAppAdultFilterEnabled = true,
-                visualProtectionEnabled = true,
-                strictRomanticKissingEnabled = true,
-                blockImageSearchInStrictMode = true,
-                blockUnfilterableAppsInStrictMode = true
+                blockUnverifiedSearchEnginesInStrictMode = false,
+                inAppAdultFilterEnabled = false,
+                visualProtectionEnabled = false,
+                strictRomanticKissingEnabled = false,
+                blockImageSearchInStrictMode = false,
+                blockUnfilterableAppsInStrictMode = false
             )
             cachedContentProtectionConfig = loaded
             return loaded
@@ -272,12 +272,12 @@ class FastBlockStateStore(context: Context) {
             .putBoolean(KEY_YT_AUTO_SYNC_SUBSCRIPTIONS, enforced.youtubeAutoSyncSubscriptionsEnabled)
             .putString(KEY_YT_API_KEY, enforced.youtubeDataApiKey.trim())
             .putBoolean(KEY_SAFE_SEARCH_ENABLED, true)
-            .putBoolean(KEY_BLOCK_UNVERIFIED_SEARCH, true)
-            .putBoolean(KEY_IN_APP_ADULT_FILTER, true)
-            .putBoolean(KEY_VISUAL_PROTECTION_ENABLED, true)
-            .putBoolean(KEY_STRICT_ROMANTIC_KISSING, true)
-            .putBoolean(KEY_BLOCK_IMAGE_SEARCH_STRICT, true)
-            .putBoolean(KEY_BLOCK_UNFILTERABLE_APPS_STRICT, true)
+            .putBoolean(KEY_BLOCK_UNVERIFIED_SEARCH, false)
+            .putBoolean(KEY_IN_APP_ADULT_FILTER, false)
+            .putBoolean(KEY_VISUAL_PROTECTION_ENABLED, false)
+            .putBoolean(KEY_STRICT_ROMANTIC_KISSING, false)
+            .putBoolean(KEY_BLOCK_IMAGE_SEARCH_STRICT, false)
+            .putBoolean(KEY_BLOCK_UNFILTERABLE_APPS_STRICT, false)
             .apply()
         cachedContentProtectionConfig = enforced
     }
