@@ -1796,6 +1796,49 @@ class FreedomAccessibilityService : AccessibilityService() {
                 val rawUrl = webInfo.rawUrlWithQuery ?: webInfo.extractedFullUrl
                 val extractedHost = webInfo.extractedHost
                 val fullUrl = webInfo.extractedFullUrl ?: rawUrl
+
+                // Force SafeSearch for supported browser search engines at all times.
+                // YouTube is not in the provider rules and is governed only by Study Mode.
+                if (contentConfig.safeSearchEnabled && !rawUrl.isNullOrBlank()) {
+                    when (val safeDecision = SafeSearchEngine.evaluateUrl(
+                        rawUrl = rawUrl,
+                        config = contentConfig,
+                        strictMode = true,
+                        rules = container.fastStore.getSafeSearchRules()
+                    )) {
+                        is SafeSearchEngine.Decision.EnforceRedirect -> {
+                            val safeIntent = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(safeDecision.enforcedUrl)
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            if (runCatching { startActivity(safeIntent) }.isFailure) {
+                                enforceContentProtectionEviction(
+                                    blockedPackage = pkg,
+                                    navigateHome = false,
+                                    reason = "SafeSearch could not be enforced for ${safeDecision.providerName}",
+                                    notificationText = "SafeSearch must remain enabled.",
+                                    sessionId = sessionId
+                                )
+                            }
+                            return
+                        }
+                        is SafeSearchEngine.Decision.BlockSettingsTamper -> {
+                            enforceContentProtectionEviction(
+                                blockedPackage = pkg,
+                                navigateHome = false,
+                                reason = safeDecision.reason,
+                                notificationText = "SafeSearch settings are protected.",
+                                sessionId = sessionId
+                            )
+                            return
+                        }
+                        is SafeSearchEngine.Decision.BlockImageSearch,
+                        is SafeSearchEngine.Decision.BlockUnverifiedSearchEngine,
+                        is SafeSearchEngine.Decision.Compliant,
+                        SafeSearchEngine.Decision.NotASearchUrl -> Unit
+                    }
+                }
+
                 val isUserAllowlisted = !extractedHost.isNullOrBlank() &&
                     DomainBlockMatcher.isAllowedByWebsiteAllowlist(
                         extractedHost,
