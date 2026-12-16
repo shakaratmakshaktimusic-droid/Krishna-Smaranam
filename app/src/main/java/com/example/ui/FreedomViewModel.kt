@@ -77,7 +77,6 @@ data class FreedomUiState(
     val dndEnabled: Boolean = false,
     val dndMode: DndMode = DndMode.PRIORITY_ONLY,
     val hideBlockedNotifications: Boolean = false,
-    val autoDetectUnknownSites: Boolean = true,
     val filterUpdateFrequency: FilterUpdateFrequency = FilterUpdateFrequency.DAILY,
     val contentProtection: ContentProtectionConfig = ContentProtectionConfig(),
     val approvedYouTubeChannels: List<ApprovedYouTubeChannelEntity> = emptyList(),
@@ -324,7 +323,6 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
     private val _dndEnabled = MutableStateFlow(repository.isDndEnabled())
     private val _dndMode = MutableStateFlow(repository.getDndMode())
     private val _hideBlockedNotifications = MutableStateFlow(repository.isHideBlockedNotificationsEnabled())
-    private val _autoDetectUnknownSites = MutableStateFlow(repository.isAutoDetectUnknownSitesEnabled())
     private val _filterUpdateFrequency = MutableStateFlow(repository.getFilterUpdateFrequency())
     private val _contentProtection = MutableStateFlow(repository.getContentProtectionConfig())
 
@@ -362,7 +360,6 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
         val dndEnabled: Boolean,
         val dndMode: DndMode,
         val hideBlockedNotifications: Boolean,
-        val autoDetectUnknownSites: Boolean,
         val filterUpdateFrequency: FilterUpdateFrequency
     )
 
@@ -408,11 +405,8 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             dndEnabled = dnd,
             dndMode = dndMode,
             hideBlockedNotifications = hideNotifs,
-            autoDetectUnknownSites = _autoDetectUnknownSites.value,
             filterUpdateFrequency = _filterUpdateFrequency.value
         )
-    }.combine(_autoDetectUnknownSites) { bundle, autoDetect ->
-        bundle.copy(autoDetectUnknownSites = autoDetect)
     }.combine(_filterUpdateFrequency) { bundle, freq ->
         bundle.copy(filterUpdateFrequency = freq)
     }
@@ -475,7 +469,6 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
             dndEnabled = prefs.dndEnabled,
             dndMode = prefs.dndMode,
             hideBlockedNotifications = prefs.hideBlockedNotifications,
-            autoDetectUnknownSites = prefs.autoDetectUnknownSites,
             filterUpdateFrequency = prefs.filterUpdateFrequency,
             contentProtection = cp.config,
             approvedYouTubeChannels = cp.approvedChannels,
@@ -1064,13 +1057,6 @@ class FreedomViewModel(application: Application) : AndroidViewModel(application)
     fun setHideBlockedNotifications(enabled: Boolean) {
         repository.setHideBlockedNotificationsEnabled(enabled)
         _hideBlockedNotifications.value = enabled
-    }
-
-    fun setAutoDetectUnknownSites(enabled: Boolean) {
-        when (val res = repository.setAutoDetectUnknownSitesEnabled(enabled)) {
-            StrictModePolicy.GuardResult.Permitted -> _autoDetectUnknownSites.value = enabled
-            is StrictModePolicy.GuardResult.Denied -> _messages.tryEmit(res.reason)
-        }
     }
 
     fun setFilterUpdateFrequency(freq: FilterUpdateFrequency) {
