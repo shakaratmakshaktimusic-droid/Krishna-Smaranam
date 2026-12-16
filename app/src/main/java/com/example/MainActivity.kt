@@ -471,7 +471,6 @@ private fun FreedomAppRoot(
                                 onSetDndMode = { viewModel.setDndMode(it) },
                                 onSetHideNotifications = { viewModel.setHideBlockedNotifications(it) },
                                 onSetStrictRomanticKissing = { viewModel.setStrictRomanticKissingEnabled(it) },
-                                onSetAutoDetectUnknownSites = { viewModel.setAutoDetectUnknownSites(it) },
                                 onSetFilterFrequency = { viewModel.setFilterUpdateFrequency(it) },
                                 onUpdateFiltersNow = { viewModel.updateFilterListsNow() },
                                 companionMemoryCount = companionMemories.size,
