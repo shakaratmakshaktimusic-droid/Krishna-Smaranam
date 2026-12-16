@@ -1,6 +1,5 @@
 package com.example.semantic
 
-import com.example.domain.InAppAdultFilterEngine
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -905,7 +904,7 @@ object CompactMultilingualSemanticEncoder {
      */
     fun encode(rawText: String): EncodedUtterance {
         val cleaned = ZERO_WIDTH_REGEX.replace(rawText, "")
-        val normalized = InAppAdultFilterEngine.normalizeUnicodeForMatching(cleaned)
+        val normalized = TextNormalizer.normalizeUnicodeForMatching(cleaned)
         val rawHits = FloatArray(VECTOR_SIZE)
         val languages = LinkedHashSet<String>(3)
 
