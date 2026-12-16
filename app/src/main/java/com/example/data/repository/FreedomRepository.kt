@@ -696,15 +696,6 @@ class FreedomRepository(
             if (!current.youtubeAutoSyncSubscriptionsEnabled && updated.youtubeAutoSyncSubscriptionsEnabled) {
                 return StrictModePolicy.canWeakenContentProtectionRule("YouTube subscription auto-sync", true)
             }
-            if (current.youtubeMaskFeedCards && !updated.youtubeMaskFeedCards) {
-                return StrictModePolicy.canWeakenContentProtectionRule("YouTube feed card masking", true)
-            }
-            if (current.visualProtectionEnabled && !updated.visualProtectionEnabled) {
-                return StrictModePolicy.canDisableContentProtection("On-Device Visual Protection", true)
-            }
-            if (current.strictRomanticKissingEnabled && !updated.strictRomanticKissingEnabled) {
-                return StrictModePolicy.canWeakenContentProtectionRule("Strict romantic & kissing recognition", true)
-            }
         }
 
         fastStore.writeContentProtectionConfig(updated)
