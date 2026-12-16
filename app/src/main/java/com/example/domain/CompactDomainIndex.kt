@@ -30,6 +30,7 @@ class CompactDomainIndex {
         val snapshot = categoryHashes
 
         for (category in activeCategories) {
+            if (category == WebsiteCategory.ADULT) continue
             val sortedHashes = snapshot[category]
             val learned = autoLearnedByCategory[category]
 
