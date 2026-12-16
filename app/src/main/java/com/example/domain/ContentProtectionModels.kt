@@ -5,8 +5,9 @@ import androidx.compose.runtime.Immutable
 /**
  * Content Protection configuration.
  *
- * Google SafeSearch is configured in Google Search settings. Smaranam does not inspect
- * search terms or page text for adult content. YouTube Study Mode remains user-configurable.
+ * SafeSearch is forced on for the native Google app and supported browser search engines.
+ * YouTube is excluded from SafeSearch and remains user-configurable through Study Mode only.
+ * Smaranam does not perform AI-based adult-content inspection of page text or media.
  */
 @Immutable
 data class ContentProtectionConfig(
