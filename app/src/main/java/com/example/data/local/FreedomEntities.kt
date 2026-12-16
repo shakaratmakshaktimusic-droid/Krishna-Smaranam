@@ -48,7 +48,7 @@ data class CustomBlockedWebsiteEntity(
 
 /**
  * Hidden 64-bit hashes of unrecognized distracting/adult domains automatically detected
- * on-device by UnknownSiteClassifier. Plain-text domains are NOT stored or displayed.
+ * from the local website/domain catalog. Plain-text domains are NOT stored or displayed.
  */
 @Entity(tableName = "auto_learned_hashes")
 data class AutoLearnedHashEntity(
@@ -153,7 +153,8 @@ data class YouTubeVideoChannelCacheEntity(
 )
 
 /**
- * Dedicated, extensible SafeSearch provider rules table (kept separate from website blocklists).
+ * Legacy SafeSearch provider table retained only for existing Room database compatibility.
+ * No runtime code reads or enforces these rules.
  * Pre-seeded offline and safely updated with rollback-to-last-valid-state on sync failure.
  */
 @Entity(tableName = "safesearch_provider_rules")
