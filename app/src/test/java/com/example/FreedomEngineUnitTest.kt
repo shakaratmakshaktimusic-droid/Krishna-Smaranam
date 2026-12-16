@@ -273,8 +273,8 @@ class FreedomEngineUnitTest {
             WebsiteCategory.SOCIAL,
             domainIndex.containsDomain("m.instagram.com", setOf(WebsiteCategory.SOCIAL))
         )
-        assertEquals(
-            WebsiteCategory.ADULT,
+        assertNull(
+            "Legacy adult domains must no longer be automatically blocked",
             domainIndex.containsDomain("www.pornhub.com", setOf(WebsiteCategory.ADULT))
         )
         assertNull(
@@ -297,8 +297,8 @@ class FreedomEngineUnitTest {
 
             val autoHash = DomainBlockMatcher.fnv1a64("brandnew-unknown-mirror.top")
             loadedIndex.addAutoLearnedHash(WebsiteCategory.ADULT, autoHash)
-            assertEquals(
-                WebsiteCategory.ADULT,
+            assertNull(
+                "Legacy auto-learned adult hashes must not block",
                 loadedIndex.containsDomain("brandnew-unknown-mirror.top", setOf(WebsiteCategory.ADULT))
             )
         } finally {
