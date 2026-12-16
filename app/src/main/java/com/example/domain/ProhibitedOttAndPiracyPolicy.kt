@@ -207,25 +207,19 @@ object ProhibitedOttAndPiracyPolicy {
     }
 
     /**
-     * Evaluates browser URLs, alternate domains, subpath mirrors, redirect landing URLs,
-     * and embedded WebView text evidence.
+     * Website-only policy. Only the hostname and path before query/fragment are evaluated.
+     * Search queries, visible text, titles, cards and page contents are never inspected.
      */
     fun evaluateWebOrWebView(
         host: String?,
         fullUrl: String?,
-        visibleSnippets: List<String> = emptyList(),
-        isCustomTabOrWebView: Boolean = false
+        @Suppress("UNUSED_PARAMETER") visibleSnippets: List<String> = emptyList(),
+        @Suppress("UNUSED_PARAMETER") isCustomTabOrWebView: Boolean = false
     ): OttPiracyDecision {
         val normHost = host?.let { DomainBlockMatcher.normalizeDomain(it) }?.lowercase().orEmpty()
-        val lowerUrl = fullUrl?.lowercase().orEmpty()
+        if (normHost.isBlank() || isPreservedYouTubeHost(normHost)) return OttPiracyDecision(false)
 
-        // Strictly preserve YouTube domains for Study Mode evaluation
-        if (isPreservedYouTubeHost(normHost)) {
-            return OttPiracyDecision(false)
-        }
-
-        // 1. Direct prohibited OTT domains (including subdomains)
-        if (normHost.isNotEmpty() && matchesDomainSet(normHost, PROHIBITED_OTT_DOMAINS)) {
+        if (matchesDomainSet(normHost, PROHIBITED_OTT_DOMAINS)) {
             return OttPiracyDecision(
                 shouldBlock = true,
                 blockType = BlockType.PROHIBITED_OTT_WEB,
@@ -235,8 +229,7 @@ object ProhibitedOttAndPiracyPolicy {
             )
         }
 
-        // 2. Direct prohibited piracy / FMHY domains
-        if (normHost.isNotEmpty() && matchesDomainSet(normHost, PROHIBITED_PIRACY_DOMAINS)) {
+        if (matchesDomainSet(normHost, PROHIBITED_PIRACY_DOMAINS)) {
             return OttPiracyDecision(
                 shouldBlock = true,
                 blockType = BlockType.PROHIBITED_PIRACY_WEB,
@@ -246,111 +239,44 @@ object ProhibitedOttAndPiracyPolicy {
             )
         }
 
-        // 3. Subpath-based OTT/FMHY/piracy mirrors on general-purpose hosts
-        //    (e.g., amazon.in/gp/video, github.com/fmhy, reddit.com/r/FREEMEDIAHECKYEAH)
-        if (normHost.isNotEmpty() && lowerUrl.isNotEmpty()) {
-            for ((baseHost, paths) in GENERAL_HOST_BLOCKED_PATHS) {
-                if (normHost == baseHost || normHost.endsWith(".$baseHost")) {
-                    if (paths.any { lowerUrl.contains(it) }) {
-                        val isAmazonVideo = baseHost.startsWith("amazon.")
-                        return OttPiracyDecision(
-                            shouldBlock = true,
-                            blockType = if (isAmazonVideo) BlockType.PROHIBITED_OTT_WEB else BlockType.PROHIBITED_PIRACY_WEB,
-                            navigateHome = false,
-                            reason = if (isAmazonVideo) {
-                                "Amazon Prime Video / miniTV path blocked ($normHost)"
-                            } else {
-                                "FMHY or piracy directory path blocked ($normHost)"
-                            },
-                            notificationText = if (isAmazonVideo) {
-                                "OTT streaming platform blocked by Smaranam."
-                            } else {
-                                "Piracy directory blocked by Smaranam."
-                            }
-                        )
-                    }
-                }
-            }
-        }
-
-        // 4. Redirect URL query-target inspection (e.g., l.instagram.com/?u=https://netflix.com,
-        //    google.com/url?q=https://fmhy.net, link shortener landing previews)
-        if (lowerUrl.isNotEmpty() && (lowerUrl.contains("http") || lowerUrl.contains("%2f"))) {
-            val decoded = lowerUrl
-                .replace("%3a", ":")
-                .replace("%2f", "/")
-                .replace("%2e", ".")
-            val embeddedOtt = PROHIBITED_OTT_DOMAINS.firstOrNull { domain ->
-                decoded.contains("://$domain") || decoded.contains(".$domain/")
-            }
-            if (embeddedOtt != null) {
-                return OttPiracyDecision(
-                    shouldBlock = true,
-                    blockType = BlockType.PROHIBITED_OTT_WEB,
-                    navigateHome = false,
-                    reason = "Redirect to prohibited OTT platform blocked ($embeddedOtt)",
-                    notificationText = "OTT streaming redirect blocked by Smaranam."
-                )
-            }
-            val embeddedPiracy = PROHIBITED_PIRACY_DOMAINS.firstOrNull { domain ->
-                decoded.contains("://$domain") || decoded.contains(".$domain/")
-            }
-            if (embeddedPiracy != null) {
-                return OttPiracyDecision(
-                    shouldBlock = true,
-                    blockType = BlockType.PROHIBITED_PIRACY_WEB,
-                    navigateHome = false,
-                    reason = "Redirect to piracy/FMHY destination blocked ($embeddedPiracy)",
-                    notificationText = "Piracy redirect blocked by Smaranam."
-                )
-            }
-        }
-
-        // 5. Structural piracy score for rotating unknown mirrors
-        if (normHost.isNotEmpty()) {
-            val piracyScore = MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
-                host = normHost,
-                fullUrl = fullUrl ?: normHost,
-                visibleTextSnippets = visibleSnippets
-            )
-            if (piracyScore >= 6) {
-                return OttPiracyDecision(
-                    shouldBlock = true,
-                    blockType = BlockType.PROHIBITED_PIRACY_WEB,
-                    navigateHome = false,
-                    reason = "Unmoderated streaming or piracy mirror blocked ($normHost)",
-                    notificationText = "Piracy streaming site blocked by Smaranam."
-                )
-            }
-        }
-
-        // 6. Embedded WebView / URL-less page content inspection (OTT players & FMHY/piracy hubs)
-        if (visibleSnippets.isNotEmpty()) {
-            if (MatureMediaCatalog.isInAppPiracyAggregator(visibleSnippets)) {
-                return OttPiracyDecision(
-                    shouldBlock = true,
-                    blockType = BlockType.PROHIBITED_OTT_OR_PIRACY_WEBVIEW,
-                    navigateHome = false,
-                    reason = "Piracy or FMHY hub detected inside WebView/page",
-                    notificationText = "Piracy streaming hub blocked by Smaranam."
-                )
-            }
-            if (isCustomTabOrWebView || normHost.isEmpty()) {
-                val joined = visibleSnippets.take(40).joinToString(" ") { it.take(160) }.lowercase()
-                val hasOttBrand = OTT_WEBVIEW_BRAND_MARKERS.any { joined.contains(it) }
-                val hasPlayerCue = OTT_WEBVIEW_PLAYER_CUES.any { joined.contains(it) }
-                if (hasOttBrand && hasPlayerCue) {
+        val pathOnly = fullUrl?.substringBefore('?')?.substringBefore('#')?.lowercase().orEmpty()
+        for ((baseHost, paths) in GENERAL_HOST_BLOCKED_PATHS) {
+            if (normHost == baseHost || normHost.endsWith(".$baseHost")) {
+                if (paths.any { pathOnly.contains(it) }) {
+                    val isAmazonVideo = baseHost.startsWith("amazon.")
                     return OttPiracyDecision(
                         shouldBlock = true,
-                        blockType = BlockType.PROHIBITED_OTT_OR_PIRACY_WEBVIEW,
+                        blockType = if (isAmazonVideo) BlockType.PROHIBITED_OTT_WEB else BlockType.PROHIBITED_PIRACY_WEB,
                         navigateHome = false,
-                        reason = "Embedded OTT streaming WebView detected",
-                        notificationText = "OTT streaming WebView blocked by Smaranam."
+                        reason = if (isAmazonVideo) {
+                            "Amazon Prime Video / miniTV path blocked ($normHost)"
+                        } else {
+                            "FMHY or piracy directory path blocked ($normHost)"
+                        },
+                        notificationText = if (isAmazonVideo) {
+                            "OTT streaming platform blocked by Smaranam."
+                        } else {
+                            "Piracy directory blocked by Smaranam."
+                        }
                     )
                 }
             }
         }
 
+        val piracyScore = MatureMediaCatalog.scorePiracyOrUnmoderatedMediaSite(
+            host = normHost,
+            fullUrl = pathOnly,
+            visibleTextSnippets = emptyList()
+        )
+        if (piracyScore >= 6) {
+            return OttPiracyDecision(
+                shouldBlock = true,
+                blockType = BlockType.PROHIBITED_PIRACY_WEB,
+                navigateHome = false,
+                reason = "Prohibited piracy website blocked ($normHost)",
+                notificationText = "Piracy website blocked by Smaranam."
+            )
+        }
         return OttPiracyDecision(false)
     }
 
