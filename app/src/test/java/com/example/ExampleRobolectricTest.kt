@@ -12,6 +12,7 @@ import com.example.data.local.CustomBlockedWebsiteEntity
 import com.example.data.local.FastBlockStateStore
 import com.example.data.local.FreedomDatabase
 import com.example.data.local.ScheduleEntity
+import com.example.domain.ContentProtectionConfig
 import com.example.domain.DndMode
 import com.example.domain.DomainBlockMatcher
 import com.example.domain.FilterUpdateFrequency
@@ -217,6 +218,14 @@ class ExampleRobolectricTest {
         assertEquals(3, nextDayItems.size)
         assertEquals("Mangala Arati", nextDayItems[2].title)
         assertTrue("Expected all Sadhana items unchecked on new day", nextDayItems.none { it.completed })
+    }
+
+    @Test
+    fun safeSearchCannotBeDisabledInTheFastStore() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = FastBlockStateStore(context)
+        store.writeContentProtectionConfig(ContentProtectionConfig(safeSearchEnabled = false))
+        assertTrue(store.readContentProtectionConfig().safeSearchEnabled)
     }
 
     @Test
