@@ -12,7 +12,6 @@ import com.example.blocker.FreedomMonitorService
 import com.example.blocker.PermissionStatusChecker
 import com.example.blocker.SessionAlarmScheduler
 import com.example.companion.BehavioralRhythmLearner
-import com.example.companion.CompanionAutoInvoker
 import com.example.companion.DevotionalVisualFetcher
 import com.example.companion.LocalConversationalEngine
 import com.example.companion.OptionalLocalLlmBridge
@@ -166,21 +165,6 @@ class FreedomContainer(app: Application) {
             speechRate = fastStore.getLocalVoiceSpeechRate(),
             pitch = fastStore.getLocalVoicePitch()
         )
-        repository.onSessionCompleted = { durationMinutes, strictMode, blockedAttempts ->
-            intelligenceCoordinator.onFocusSessionCompleted(
-                durationMinutes = durationMinutes,
-                strictMode = strictMode,
-                blockedAttempts = blockedAttempts
-            )
-            containerScope.launch {
-                val rhythm = behavioralRhythmLearner.onFocusCompleted(durationMinutes)
-                companionAutoInvoker.invokeIfPermitted(
-                    trigger = CompanionAutoInvoker.AutoInvokeTrigger.FOCUS_SESSION_COMPLETE,
-                    activeBucket = intelligenceCoordinator.sharedContext.value.activeBucket,
-                    rhythmSnapshot = rhythm
-                )
-            }
-        }
     }
 
     private fun isPreLoadNetworkPermitted(context: Context, policy: PreLoadNetworkPolicy): Boolean {
@@ -208,14 +192,8 @@ class FreedomApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         FreedomMonitorService.ensureNotificationChannels(this)
-        com.example.companion.MonthlyThreatResearchSync.loadPersistedPatternsIntoEngine(this)
         container = FreedomContainer(this)
-        container.companionNotificationController.ensureChannel()
-        com.example.companion.MonthlyThreatResearchSync.scheduleMonthlyJob(this)
         appScope.launch {
-            // Scrub any sensitive legacy records before the Companion loads persistent history.
-            runCatching { container.companionMemoryRepository.purgeSensitiveStoredData() }
-            container.intelligenceCoordinator.initializeAsync()
             container.repository.initialize()
         }
     }
