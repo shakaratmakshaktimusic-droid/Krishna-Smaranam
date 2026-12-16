@@ -71,7 +71,6 @@ object BlockDecisionEngine {
         val allowedWebPatterns: Set<String> = emptySet(),
         val customBlockedDomains: Set<String> = emptySet(),
         val blockedWebCategories: Set<WebsiteCategory> = emptySet(),
-        val autoDetectUnknownSites: Boolean = true,
         val enableDndDuringSession: Boolean = false,
         val hideBlockedNotifications: Boolean = false
     ) {
