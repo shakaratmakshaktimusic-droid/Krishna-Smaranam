@@ -21,9 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -51,6 +48,7 @@ import com.example.ui.theme.DevotionalArtworkBanner
 import com.example.ui.theme.FreedomGlass
 import com.example.ui.theme.PeacockFeatherEmblem
 import com.example.ui.theme.SacredTilakDivider
+import com.example.ui.theme.SmaranamIcons
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -146,7 +144,7 @@ fun FocusHomeScreen(
                         modifier = Modifier.size(42.dp)
                     ) {
                         Icon(
-                            imageVector = if (activeSession != null) Icons.Rounded.Shield else Icons.Rounded.PlayArrow,
+                            imageVector = if (activeSession != null) SmaranamIcons.Shield else Icons.Rounded.PlayArrow,
                             contentDescription = null,
                             tint = g.primaryAccent,
                             modifier = Modifier.padding(10.dp)
@@ -187,7 +185,7 @@ fun FocusHomeScreen(
                             contentColor = g.onPrimaryAccent
                         )
                     ) {
-                        Icon(Icons.Rounded.Stop, contentDescription = null)
+                        Icon(SmaranamIcons.Stop, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text("End Focus Session", fontWeight = FontWeight.Bold)
                     }
@@ -243,7 +241,7 @@ fun FocusHomeScreen(
                     modifier = Modifier.padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Rounded.Schedule, contentDescription = null, tint = g.devotionalGold)
+                    Icon(SmaranamIcons.Schedule, contentDescription = null, tint = g.devotionalGold)
                     Text("No saved sessions yet", fontWeight = FontWeight.SemiBold, color = g.textPrimary)
                     Text("Create a session schedule and it will appear here.", color = g.textSecondary, style = MaterialTheme.typography.bodySmall)
                 }
@@ -269,7 +267,7 @@ fun FocusHomeScreen(
                             modifier = Modifier.size(42.dp)
                         ) {
                             Icon(
-                                imageVector = if (schedule.enabled) Icons.Rounded.CheckCircle else Icons.Rounded.Schedule,
+                                imageVector = if (schedule.enabled) Icons.Rounded.CheckCircle else SmaranamIcons.Schedule,
                                 contentDescription = null,
                                 tint = if (schedule.enabled) g.primaryAccent else g.textSecondary,
                                 modifier = Modifier.padding(10.dp)

@@ -29,12 +29,6 @@ val LoraFontFamily = FontFamily(
     Font(R.font.lora, FontWeight.SemiBold)
 )
 
-/**
- * Alias preserved for numeric/timer sites; pair with fontFeatureSettings = "tnum"
- * so countdowns and rotary wheels stay tabular and aligned in Inter.
- */
-val JetBrainsMono: FontFamily = InterFontFamily
-
 val FreedomTypography = Typography(
     displayLarge = TextStyle(
         fontFamily = InterFontFamily,

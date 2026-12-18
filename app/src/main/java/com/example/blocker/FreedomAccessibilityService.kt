@@ -1,14 +1,12 @@
 package com.example.blocker
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
 import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.core.content.ContextCompat
-import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
 import android.media.AudioAttributes
@@ -50,21 +48,13 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Pure zero-VPN real-time blocking engine powered by Android AccessibilityService.
  *
  * Enforces:
- *  1. Non-intrusive Home eviction + multi-pass ActivityManager.killBackgroundProcesses() +
- *     clean Freedom heads-up notification ("Blocked by Freedom. Do what matters.") for
- *     normal blocked apps & websites.
- *  2. Reliable Vivo Small Window & Mini Window / OEM floating-window & PiP teardown:
- *     - First tries Accessibility Close node click across the app window & overlapping OEM caption windows.
- *     - When the OEM draws the Small Window caption bar natively without Accessibility labels (e.g., Vivo),
- *       dispatches a real tap gesture directly on the top-right Close ("×") control — closing the window
- *       completely instead of shrinking it to a Mini Window.
- *     - For collapsed Mini Windows, taps to expand (or swipes to the bottom close zone) so it can be
- *       immediately closed and killed with killBackgroundProcesses().
- *     - Never flickers a popup overlay; only shows a rock-solid, in-place fallback shield if an unknown
- *       OEM still refuses all teardown passes after 4 attempts.
+ *  1. Instantaneous, smooth Home eviction with a brief non-touchable transition cover,
+ *     transient audio pause, MediaSession termination, and staggered background process
+ *     termination + heads-up notification.
+ *  2. Semantic floating-window & PiP teardown without blind coordinate clicks or drags.
  *  3. Locked Mode 5-minute continuous Emergency Settings Waiting Room -> 3-minute unlock.
- *  4. Highest-precedence Website Allowlist, Full Internet Browsing Block across browsers &
- *     in-app WebViews, 16 hidden filter categories (<0.01ms CompactDomainIndex), and
+ *  4. Website Allowlist, Full Internet Browsing Block, hostname filters, SafeSearch, and
+ *     YouTube Study Mode.
  */
 class FreedomAccessibilityService : AccessibilityService() {
 
@@ -159,16 +149,6 @@ class FreedomAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastWatchCollapseCutTimeMs: Long = 0L
-
-    // Bounded single-hop recheck tracking for browser / third-party app evictions
-    @Volatile
-    private var lastEvictionRecheckPkg: String = ""
-
-    @Volatile
-    private var lastEvictionRecheckCount: Int = 0
-
-    @Volatile
-    private var lastEvictionTimeMs: Long = 0L
 
     private val ytVerificationTracker = YouTubeChannelVerificationTracker()
 
@@ -392,7 +372,19 @@ class FreedomAccessibilityService : AccessibilityService() {
         val eventClass = event.className?.toString()
         val now = SystemClock.elapsedRealtime()
 
+        val isInteractiveNavEvent = eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_SELECTED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
+        val isContentOrScrollEvent = eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+
+        // Never spend work re-scanning windows on our own UI's recomposition/scroll chatter.
+        if (eventPkg == packageName && (isContentOrScrollEvent || isInteractiveNavEvent)) {
+            return
+        }
+
         val container = (applicationContext as? FreedomApplication)?.container
+        val snapshot = container?.fastStore?.readSnapshot()
         val dynamicBrowsers = container
             ?.installedAppsProvider
             ?.getInstalledBrowserPackages()
@@ -406,35 +398,41 @@ class FreedomAccessibilityService : AccessibilityService() {
                 BrowserUrlExtractor.isBrowserPackage(eventPkg, dynamicBrowsers)
             )
 
+        // Never throttle window transitions or content events coming from a likely blocked app.
+        val isLikelyBlockedTarget = snapshot != null &&
+            !eventPkg.isNullOrBlank() &&
+            eventPkg != packageName &&
+            eventPkg != "com.android.systemui" &&
+            !eventPkg.startsWith("com.android.launcher") &&
+            snapshot.isStillActive(System.currentTimeMillis(), now) &&
+            eventPkg !in snapshot.allowedPackages
+
         // Cheaply ignore view click/selection/focus events from non-target apps (zero overhead)
-        val isInteractiveNavEvent = eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
-            eventType == AccessibilityEvent.TYPE_VIEW_SELECTED ||
-            eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED
         if (isInteractiveNavEvent) {
-            if (!isPriorityEvent) return
-            mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-            mainHandler.postDelayed(trailingContentRecheckRunnable, 160L)
+            if (!isPriorityEvent && !isLikelyBlockedTarget) return
+            if (isPriorityEvent) {
+                mainHandler.removeCallbacks(trailingContentRecheckRunnable)
+                mainHandler.postDelayed(trailingContentRecheckRunnable, 65L)
+            }
         } else if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
             if (isPriorityEvent) {
                 mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-                mainHandler.postDelayed(trailingContentRecheckRunnable, 180L)
+                mainHandler.postDelayed(trailingContentRecheckRunnable, 85L)
             }
         }
-        // Per-package throttle with trailing debounce for priority apps so SystemUI or overlay
-        // events can NEVER drop a Google App, browser, or YouTube tab-switch event.
-        if (eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
-            eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED ||
-            isInteractiveNavEvent
-        ) {
-            val minInterval = if (isPriorityEvent) 110L else 220L
+
+        // Per-package throttle with trailing debounce; bypassed for likely blocked apps so
+        // launch frames are cut immediately instead of waiting for a slow timer.
+        if ((isContentOrScrollEvent || isInteractiveNavEvent) && !isLikelyBlockedTarget) {
+            val minInterval = if (isPriorityEvent) 55L else 140L
             val eventKey = eventPkg.orEmpty()
             val previousAt = lastContentEventTimesMs[eventKey]
             if (previousAt != null && now - previousAt < minInterval) {
                 if (isPriorityEvent) {
                     mainHandler.removeCallbacks(trailingContentRecheckRunnable)
-                    mainHandler.postDelayed(trailingContentRecheckRunnable, 115L)
+                    mainHandler.postDelayed(trailingContentRecheckRunnable, 60L)
                 }
                 return
             }
@@ -495,6 +493,9 @@ class FreedomAccessibilityService : AccessibilityService() {
         val hasSplitDivider = allWindows.any {
             it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER
         }
+        val hasImeWindow = allWindows.any {
+            it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+        }
 
         val observedWindows = mutableListOf<BlockDecisionEngine.ObservedWindow>()
         val windowNodesByPkg = HashMap<String, Pair<AccessibilityNodeInfo?, Rect>>()
@@ -520,10 +521,12 @@ class FreedomAccessibilityService : AccessibilityService() {
 
             val bounds = Rect()
             win.getBoundsInScreen(bounds)
-            // Detect Vivo Small Window, Vivo Mini Window, ColorOS Flexible Window, MIUI Floating Window
-            val isFloating = !isPip && !hasSplitDivider &&
+            // Require BOTH dimensions below threshold and no soft keyboard open so normal
+            // apps or dialogs with an open IME are never misclassified as floating windows.
+            val isFloating = !isPip && !hasSplitDivider && !hasImeWindow &&
                 bounds.width() > 0 && bounds.height() > 0 &&
-                (bounds.width() < (screenWidth * 0.94f) || bounds.height() < (screenHeight * 0.86f))
+                bounds.width() < (screenWidth * 0.86f) &&
+                bounds.height() < (screenHeight * 0.80f)
 
             if (isFloating || isPip) {
                 windowNodesByPkg[pkg] = root to Rect(bounds)
@@ -557,6 +560,17 @@ class FreedomAccessibilityService : AccessibilityService() {
             )
         }
 
+        // If a newly launched app window has not attached to AccessibilityWindows yet, schedule
+        // an immediate short recheck so it is caught as soon as its first frame renders.
+        if (!triggerPackage.isNullOrBlank() &&
+            triggerPackage != packageName &&
+            triggerPackage !in snapshot.allowedPackages &&
+            observedWindows.none { it.packageName == triggerPackage }
+        ) {
+            mainHandler.removeCallbacks(trailingContentRecheckRunnable)
+            mainHandler.postDelayed(trailingContentRecheckRunnable, 55L)
+        }
+
         // Fallback if window enumeration returned empty
         if (observedWindows.isEmpty() && !triggerPackage.isNullOrBlank()) {
             val root = runCatching { rootInActiveWindow }.getOrNull()
@@ -568,8 +582,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                 )
             }
             val webInspection = resolveEffectiveWebInspection(triggerPackage, rawWebInspection, nowElapsed)
-            if (root != null && !webInspection.extractedHost.isNullOrBlank() && !webInspection.isUrlBarFocused) {
-            }
             observedWindows.add(
                 BlockDecisionEngine.ObservedWindow(
                     packageName = triggerPackage,
@@ -651,8 +663,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                 clearFloatingShieldAndCounters()
                 enforceQuietWebBlock(
                     blockedPackage = decision.packageName,
-                    isInAppWebView = decision.isInAppWebView,
-                    killBrowserProcess = !decision.isInAppWebView,
                     reason = if (decision.isInAppWebView) {
                         "In-app web link blocked"
                     } else {
@@ -667,8 +677,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                 clearFloatingShieldAndCounters()
                 enforceQuietWebBlock(
                     blockedPackage = decision.packageName,
-                    isInAppWebView = true,
-                    killBrowserProcess = false,
                     reason = "Website blocked (${decision.categoryTitle})",
                     notificationText = "Website blocked by Freedom. Do what matters.",
                     snapshot = snapshot
@@ -687,8 +695,8 @@ class FreedomAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Quietly evicts a blocked fullscreen/split-screen app to Home, pauses its active media audio,
-     * terminates its background processes across multiple passes, and shows a clean heads-up notification.
+     * Immediately covers the transitioning app frame with a smooth non-touchable shield,
+     * exits directly to Home, stops media/audio, and schedules staggered background process kills.
      */
     private fun enforceQuietAppBlock(
         blockedPackage: String,
@@ -698,25 +706,29 @@ class FreedomAccessibilityService : AccessibilityService() {
         isSplitScreen: Boolean = false
     ) {
         val key = "app:$blockedPackage"
-        if (shouldThrottle(key, 320L)) {
-            scheduleThrottledRecheck(360L)
+        if (shouldThrottle(key, 180L)) {
+            scheduleThrottledRecheck(200L)
             return
         }
 
         val container = (applicationContext as? FreedomApplication)?.container ?: return
         val appLabel = container.installedAppsProvider.getAppLabel(blockedPackage)
+        lastLoadedBrowserHosts.remove(blockedPackage)
 
-        // 1. Immediately evict to Home screen & briefly claim transient audio focus so reels/music pause.
+        // 1. Cover the outgoing app frame seamlessly and exit directly to Home.
+        overlayManager.showTransitionCover(
+            title = "$appLabel Paused",
+            subtitle = reason,
+            durationMs = 340L
+        )
         performGlobalAction(GLOBAL_ACTION_HOME)
+        FreedomNotificationListenerService.terminateMediaSessionForPackage(blockedPackage)
         pauseEvictedMediaAudio()
 
-        // 2. Android may ignore killBackgroundProcesses while a task remains foreground.
-        // Re-check once after the transition settles (faster for split-screen); if the blocked app
-        // is still visible, issue one bounded second eviction (never an unbounded retry loop).
+        // 2. Kill the process once Android moves it out of foreground, plus one quick bounded check.
         scheduleBackgroundProcessKill(blockedPackage)
-        val recheckDelayMs = if (isSplitScreen) 450L else 850L
+        val recheckDelayMs = if (isSplitScreen) 240L else 300L
         mainHandler.postDelayed({
-            // Re-verify the blocking session is still active before issuing the bounded retry
             val freshSnapshot = container.fastStore.readSnapshot()
             if (!freshSnapshot.isActive) return@postDelayed
             if (freshSnapshot.remainingMillis(System.currentTimeMillis(), SystemClock.elapsedRealtime()) <= 0L) {
@@ -737,15 +749,16 @@ class FreedomAccessibilityService : AccessibilityService() {
             }.getOrDefault(false)
             if (stillVisible) {
                 performGlobalAction(GLOBAL_ACTION_HOME)
+                FreedomNotificationListenerService.terminateMediaSessionForPackage(blockedPackage)
                 pauseEvictedMediaAudio()
                 scheduleBackgroundProcessKill(blockedPackage)
             }
         }, recheckDelayMs)
 
-        // 3. Clean heads-up focus notification (rate-limited so rapid retries never stall NotificationManager IPC)
+        // 3. Clean heads-up focus notification
         showThrottledBlockedAlert(blockedPackage, notificationText)
 
-        // 4. Coalesced audit log write on IO dispatcher (eliminates SQLite write storms under rapid retries)
+        // 4. Coalesced audit log write on IO dispatcher
         recordThrottledBlockEvent(
             sessionId = snapshot.sessionId,
             blockedPackage = blockedPackage,
@@ -791,13 +804,11 @@ class FreedomAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Reliable, flicker-free teardown for Vivo Small Window & Mini Window, ColorOS Flexible Window,
-     * MIUI Floating Window, and Android Picture-in-Picture:
-     *  - Never flashes or recreates a full-screen overlay while closing.
-     *  - Uses Accessibility Close node clicks first, then real dispatchGesture() taps on the Small
-     *    Window's top-right "×" button (and expand/drag-to-close gestures for Mini Windows).
-     *  - Kills background processes AFTER the floating window leaves foreground so Android actually
-     *    terminates the process.
+     * Semantic teardown for genuine floating windows and Picture-in-Picture:
+     *  - Never dispatches coordinate taps/drags or clicks unlabeled buttons (so it never opens
+     *    Control Center, notification shade, or unrelated app buttons).
+     *  - Uses platform ACTION_DISMISS / explicit semantic close nodes, pauses audio, terminates
+     *    the process, and falls back directly to a clean non-flickering shield if needed.
      */
     private fun enforceFloatingOrPipTeardown(
         blockedPackage: String,
@@ -809,14 +820,13 @@ class FreedomAccessibilityService : AccessibilityService() {
         isPip: Boolean,
         snapshot: BlockDecisionEngine.ActiveBlockSnapshot
     ) {
-        // If fallback shield is already up and steady for this same blocked package, do NOT re-add or flicker!
         if (persistentFloatingShieldActive && lastFloatingPkg == blockedPackage && overlayManager.isVisible) {
             return
         }
 
         val key = "float:$blockedPackage:$isPip"
-        if (shouldThrottle(key, 320L)) {
-            scheduleThrottledRecheck(360L)
+        if (shouldThrottle(key, 220L)) {
+            scheduleThrottledRecheck(240L)
             return
         }
 
@@ -830,14 +840,7 @@ class FreedomAccessibilityService : AccessibilityService() {
         val container = (applicationContext as? FreedomApplication)?.container ?: return
         val appLabel = container.installedAppsProvider.getAppLabel(blockedPackage)
 
-        val isMiniWindow = !isPip && targetBounds != null &&
-            (targetBounds.width() < (screenWidth * 0.45f) || targetBounds.height() < (screenHeight * 0.36f))
-
-        // PiP is a system-managed surface: never guess its close-button coordinates or send
-        // global Back. First request the platform's accessibility dismiss action, then look
-        // only for explicitly identified close controls. OEM freeform windows retain their
-        // existing gesture fallback because their caption controls are different.
-        val clickedClose = if (isPip) {
+        val dismissed = if (isPip) {
             attemptDismissPictureInPicture(targetRoot, targetBounds, allWindows)
         } else {
             attemptCloseFloatingOrPipWindow(
@@ -847,65 +850,20 @@ class FreedomAccessibilityService : AccessibilityService() {
             )
         }
 
-        // Coordinate gestures are reserved for OEM freeform windows, never Android PiP.
-        if (!isPip && !clickedClose && targetBounds != null) {
-            val density = resources.displayMetrics.density
-            if (isMiniWindow) {
-                when (consecutiveFloatingHits) {
-                    1 -> {
-                        // Tap center of Vivo Mini Window to expand it into Small Window / Fullscreen
-                        // where either × or GLOBAL_ACTION_HOME immediately closes & kills it!
-                        dispatchTapGesture(
-                            x = targetBounds.exactCenterX().coerceIn(8f, screenWidth - 8f),
-                            y = targetBounds.exactCenterY().coerceIn(8f, screenHeight - 8f)
-                        )
-                    }
-                    else -> {
-                        // Drag Mini Window smoothly down to Vivo's bottom-center Close drop zone
-                        dispatchDragGesture(
-                            startX = targetBounds.exactCenterX().coerceIn(8f, screenWidth - 8f),
-                            startY = targetBounds.exactCenterY().coerceIn(8f, screenHeight - 8f),
-                            endX = screenWidth * 0.5f,
-                            endY = screenHeight * 0.90f,
-                            durationMs = 260L
-                        )
-                    }
-                }
-            } else {
-                // Vivo Small Window / OEM Freeform Window / PiP: tap top-right Close ("×") icon!
-                // Vary vertical offset cleanly across attempts to cover both inside-bounds caption bars
-                // (standard Vivo Funtouch/OriginOS) and above-bounds caption decorations.
-                val tapX = (targetBounds.right - 22f * density).coerceIn(16f, screenWidth - 16f)
-                val tapY = when (consecutiveFloatingHits) {
-                    1 -> targetBounds.top + 20f * density
-                    2 -> targetBounds.top + 30f * density
-                    3 -> targetBounds.top - 16f * density
-                    else -> targetBounds.top + 24f * density
-                }.coerceIn(16f, screenHeight - 16f)
-
-                dispatchTapGesture(x = tapX, y = tapY)
-            }
-        } else if (!isPip && !clickedClose) {
-            // Back can dismiss an unrelated screen or trigger system navigation; do not
-            // use it as a blind PiP/freeform close fallback.
-            performGlobalAction(GLOBAL_ACTION_BACK)
+        FreedomNotificationListenerService.terminateMediaSessionForPackage(blockedPackage)
+        pauseEvictedMediaAudio()
+        if (!dismissed && !isPip) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
         }
-
-        // Step 3: Schedule staggered background process termination AFTER the window closes
         scheduleBackgroundProcessKill(blockedPackage)
 
-        // Step 4: Post clean notification ONCE per floating block incident (no spam on retries)
         if (lastNotifiedFloatingPkg != blockedPackage) {
             lastNotifiedFloatingPkg = blockedPackage
-            FreedomBlockNotifier.showBlockedAlert(
-                context = this,
-                message = "Blocked by Freedom. Do what matters."
-            )
+            showThrottledBlockedAlert(blockedPackage, "Blocked by Freedom. Do what matters.")
         }
 
-        // Step 5: Only if the OEM STILL refuses all 4 real close/gesture attempts, show ONE steady,
-        // non-flickering fallback shield and stop the watchdog loop while the shield is up.
-        if (consecutiveFloatingHits >= 5) {
+        // If semantic close didn't remove the floating/PiP surface after 2 passes, show ONE steady shield.
+        if (consecutiveFloatingHits >= 2 && !dismissed) {
             mainHandler.removeCallbacks(floatingWatchdogRunnable)
             persistentFloatingShieldActive = true
             overlayManager.showShield(
@@ -921,80 +879,39 @@ class FreedomAccessibilityService : AccessibilityService() {
                     consecutiveFloatingHits = 0
                     performGlobalAction(GLOBAL_ACTION_HOME)
                     scheduleBackgroundProcessKill(blockedPackage)
-                    mainHandler.postDelayed({ recheckActiveWindowsNow() }, 480L)
+                    mainHandler.postDelayed({ recheckActiveWindowsNow() }, 300L)
                 }
             )
             return
         }
 
-        // Follow-up check after gesture/close settles to confirm the window disappeared and kill process
         mainHandler.removeCallbacks(floatingWatchdogRunnable)
-        mainHandler.postDelayed(floatingWatchdogRunnable, 460L)
+        mainHandler.postDelayed(floatingWatchdogRunnable, 220L)
 
-        // Record only on initial hit so retries don't inflate stats
         if (consecutiveFloatingHits == 1) {
-            serviceScope.launch {
-                container.repository.recordBlockEvent(
-                    sessionId = snapshot.sessionId,
-                    packageName = blockedPackage,
-                    appLabel = appLabel,
-                    reason = if (isPip) "Blocked Picture-in-Picture window" else "Blocked floating / mini window"
-                )
-            }
+            recordThrottledBlockEvent(
+                sessionId = snapshot.sessionId,
+                blockedPackage = blockedPackage,
+                appLabel = appLabel,
+                reason = if (isPip) "Blocked Picture-in-Picture window" else "Blocked floating / mini window"
+            )
         }
     }
 
     /**
-     * Dispatches a fast, real single tap at (x, y) via AccessibilityService.dispatchGesture().
-     */
-    private fun dispatchTapGesture(x: Float, y: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
-        val path = Path().apply {
-            moveTo(x, y)
-            lineTo(x + 0.5f, y + 0.5f)
-        }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 40L)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        runCatching { dispatchGesture(gesture, null, null) }
-    }
-
-    /**
-     * Dispatches a smooth drag gesture (used to drag stubborn OEM Mini Windows into the bottom close target).
-     */
-    private fun dispatchDragGesture(
-        startX: Float,
-        startY: Float,
-        endX: Float,
-        endY: Float,
-        durationMs: Long
-    ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
-        val path = Path().apply {
-            moveTo(startX, startY)
-            lineTo(endX, endY)
-        }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        runCatching { dispatchGesture(gesture, null, null) }
-    }
-
-    /**
-     * Quietly closes a blocked website or in-app WebView/Custom Tab and notifies cleanly.
-     * For blocked websites inside allowed browsers: navigates Back first, then performs ONE
-     * bounded check (460ms) — if the tab has no Back history and is still stuck on the blocked
-     * domain, escalates cleanly to Home + audio pause + background kill.
+     * Direct exit for blocked websites and in-app WebViews/Custom Tabs.
+     * Covers the blocked page immediately, returns straight to Home (without stepping page-by-page
+     * through browser history), pauses audio, and schedules background process termination.
      */
     private fun enforceQuietWebBlock(
         blockedPackage: String,
-        isInAppWebView: Boolean,
-        killBrowserProcess: Boolean,
         reason: String,
         notificationText: String,
         snapshot: BlockDecisionEngine.ActiveBlockSnapshot
     ) {
-        val key = "web:$blockedPackage:$reason"
-        if (shouldThrottle(key, 340L)) {
-            scheduleThrottledRecheck(380L)
+        val key = "web:$blockedPackage"
+        if (shouldThrottle(key, 200L)) {
+            scheduleThrottledRecheck(220L)
             return
         }
 
@@ -1002,59 +919,56 @@ class FreedomAccessibilityService : AccessibilityService() {
         val appLabel = container.installedAppsProvider.getAppLabel(blockedPackage)
         lastLoadedBrowserHosts.remove(blockedPackage)
 
-        if (isInAppWebView) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            // Bounded single follow-up: if the browser tab had no Back history (e.g. direct deep link
-            // or fresh tab) and is STILL parked on a blocked website, escalate cleanly to Home!
-            val dynamicBrowsers = container.installedAppsProvider.getInstalledBrowserPackages()
-            if (BrowserUrlExtractor.isBrowserPackage(blockedPackage, dynamicBrowsers)) {
-                mainHandler.postDelayed({
-                    val freshSnap = container.fastStore.readSnapshot()
-                    val nowW = System.currentTimeMillis()
-                    val nowE = SystemClock.elapsedRealtime()
-                    if (!freshSnap.isStillActive(nowW, nowE)) return@postDelayed
-                    val activeRoot = runCatching { rootInActiveWindow }.getOrNull() ?: return@postDelayed
-                    if (activeRoot.packageName?.toString() != blockedPackage) return@postDelayed
-                    val checkWeb = BrowserUrlExtractor.inspectWindow(activeRoot, blockedPackage, null, dynamicBrowsers)
-                    if (checkWeb.isUrlBarFocused || checkWeb.isBrowserHomeOrHistoryScreen) return@postDelayed
-                    val host = checkWeb.extractedHost
-                    if (!host.isNullOrBlank()) {
-                        val obs = BlockDecisionEngine.ObservedWindow(
-                            packageName = blockedPackage,
-                            extractedHost = host,
-                            extractedFullUrl = checkWeb.extractedFullUrl,
-                            isKnownBrowser = true,
-                            isCustomTabOrWebView = checkWeb.isCustomTabOrWebView,
-                            isUrlBarFocused = false
-                        )
-                        val reDecision = BlockDecisionEngine.evaluateWindows(
-                            windows = listOf(obs),
-                            snapshot = freshSnap,
-                            domainIndex = container.domainIndex,
-                            ownPackageName = packageName,
-                            dynamicExemptPackages = container.installedAppsProvider.getDynamicExemptPackages(),
-                            nowWallMs = nowW,
-                            nowElapsedRealtimeMs = nowE
-                        )
-                        if (reDecision is BlockDecisionEngine.Decision.BlockWebsite ||
-                            reDecision is BlockDecisionEngine.Decision.BlockBrowsing
-                        ) {
-                            lastLoadedBrowserHosts.remove(blockedPackage)
-                            performGlobalAction(GLOBAL_ACTION_HOME)
-                            pauseEvictedMediaAudio()
-                            scheduleBackgroundProcessKill(blockedPackage)
-                        }
-                    }
-                }, 440L)
-            }
-        } else {
-            performGlobalAction(GLOBAL_ACTION_HOME)
-            pauseEvictedMediaAudio()
-        }
+        overlayManager.showTransitionCover(
+            title = "Site Paused",
+            subtitle = reason,
+            durationMs = 340L
+        )
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        FreedomNotificationListenerService.terminateMediaSessionForPackage(blockedPackage)
+        pauseEvictedMediaAudio()
+        scheduleBackgroundProcessKill(blockedPackage)
 
-        if (killBrowserProcess) {
-            scheduleBackgroundProcessKill(blockedPackage)
-        }
+        mainHandler.postDelayed({
+            val freshSnap = container.fastStore.readSnapshot()
+            val nowW = System.currentTimeMillis()
+            val nowE = SystemClock.elapsedRealtime()
+            if (!freshSnap.isStillActive(nowW, nowE)) return@postDelayed
+            val activeRoot = runCatching { rootInActiveWindow }.getOrNull() ?: return@postDelayed
+            if (activeRoot.packageName?.toString() != blockedPackage) return@postDelayed
+            val dynamicBrowsers = container.installedAppsProvider.getInstalledBrowserPackages()
+            val checkWeb = BrowserUrlExtractor.inspectWindow(activeRoot, blockedPackage, null, dynamicBrowsers)
+            if (checkWeb.isUrlBarFocused || checkWeb.isBrowserHomeOrHistoryScreen) return@postDelayed
+            val host = checkWeb.extractedHost
+            if (!host.isNullOrBlank()) {
+                val obs = BlockDecisionEngine.ObservedWindow(
+                    packageName = blockedPackage,
+                    extractedHost = host,
+                    extractedFullUrl = checkWeb.extractedFullUrl,
+                    isKnownBrowser = true,
+                    isCustomTabOrWebView = checkWeb.isCustomTabOrWebView,
+                    isUrlBarFocused = false
+                )
+                val reDecision = BlockDecisionEngine.evaluateWindows(
+                    windows = listOf(obs),
+                    snapshot = freshSnap,
+                    domainIndex = container.domainIndex,
+                    ownPackageName = packageName,
+                    dynamicExemptPackages = container.installedAppsProvider.getDynamicExemptPackages(),
+                    nowWallMs = nowW,
+                    nowElapsedRealtimeMs = nowE
+                )
+                if (reDecision is BlockDecisionEngine.Decision.BlockWebsite ||
+                    reDecision is BlockDecisionEngine.Decision.BlockBrowsing
+                ) {
+                    lastLoadedBrowserHosts.remove(blockedPackage)
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                    FreedomNotificationListenerService.terminateMediaSessionForPackage(blockedPackage)
+                    pauseEvictedMediaAudio()
+                    scheduleBackgroundProcessKill(blockedPackage)
+                }
+            }
+        }, 280L)
 
         showThrottledBlockedAlert(blockedPackage, notificationText)
         recordThrottledBlockEvent(
@@ -1106,16 +1020,18 @@ class FreedomAccessibilityService : AccessibilityService() {
 
     /**
      * Deduplicated background-process kill running off the AccessibilityService main thread
-     * so rapid repeated retries NEVER pile up dozens of main-thread ActivityManager Binder calls.
+     * across rapid staggered passes right as the evicted task leaves the foreground.
      */
     private fun scheduleBackgroundProcessKill(targetPackage: String) {
         if (targetPackage.isBlank() || targetPackage == packageName) return
         pendingBgKillJobs.remove(targetPackage)?.cancel()
         val job = serviceScope.launch(Dispatchers.IO) {
             val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@launch
-            kotlinx.coroutines.delay(180L)
+            kotlinx.coroutines.delay(90L)
             runCatching { am.killBackgroundProcesses(targetPackage) }
-            kotlinx.coroutines.delay(420L)
+            kotlinx.coroutines.delay(160L)
+            runCatching { am.killBackgroundProcesses(targetPackage) }
+            kotlinx.coroutines.delay(300L)
             runCatching { am.killBackgroundProcesses(targetPackage) }
             pendingBgKillJobs.remove(targetPackage)
         }
@@ -1141,29 +1057,25 @@ class FreedomAccessibilityService : AccessibilityService() {
         return attemptCloseFloatingOrPipWindow(
             targetRoot = targetRoot,
             targetBounds = targetBounds,
-            allWindows = allWindows,
-            allowCornerHeuristic = false
+            allWindows = allWindows
         )
     }
 
     /**
-     * Searches BOTH the floating/PiP app window AND any overlapping OEM window-manager
-     * caption window (Vivo smartmultiwindow, ColorOS, MIUI, SystemUI) for Close controls,
-     * including unlabeled clickable buttons located in the top-right caption corner.
+     * Searches the floating/PiP app window and overlapping caption windows for explicitly
+     * labelled close controls only (no unlabeled corner heuristics).
      */
     private fun attemptCloseFloatingOrPipWindow(
         targetRoot: AccessibilityNodeInfo?,
         targetBounds: Rect?,
-        allWindows: List<AccessibilityWindowInfo>,
-        allowCornerHeuristic: Boolean = true
+        allWindows: List<AccessibilityWindowInfo>
     ): Boolean {
         val density = resources.displayMetrics.density
-        if (targetRoot != null && findAndClickCloseNode(targetRoot, targetBounds, density, allowCornerHeuristic)) {
+        if (targetRoot != null && findAndClickCloseNode(targetRoot)) {
             return true
         }
         if (targetBounds == null) return false
 
-        // Expand slightly upward to catch OEM caption bars docked right above the Small/Mini Window
         val expanded = Rect(
             targetBounds.left - (48 * density).toInt(),
             (targetBounds.top - (72 * density).toInt()).coerceAtLeast(0),
@@ -1178,7 +1090,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             val winBounds = Rect()
             win.getBoundsInScreen(winBounds)
             if (Rect.intersects(expanded, winBounds)) {
-                if (findAndClickCloseNode(winRoot, targetBounds, density, allowCornerHeuristic)) {
+                if (findAndClickCloseNode(winRoot)) {
                     return true
                 }
             }
@@ -1186,12 +1098,7 @@ class FreedomAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun findAndClickCloseNode(
-        root: AccessibilityNodeInfo,
-        targetBounds: Rect?,
-        density: Float,
-        allowCornerHeuristic: Boolean = true
-    ): Boolean {
+    private fun findAndClickCloseNode(root: AccessibilityNodeInfo): Boolean {
         val closeTokens = listOf(
             "close", "dismiss", "exit picture-in-picture", "exit freeform",
             "close window", "close mini", "关闭", "退出"
@@ -1204,9 +1111,6 @@ class FreedomAccessibilityService : AccessibilityService() {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
-        val nodeBounds = Rect()
-        val cornerToleranceX = (60f * density).toInt()
-        val cornerToleranceY = (56f * density).toInt()
 
         while (queue.isNotEmpty() && visited < 80) {
             val node = queue.removeFirst()
@@ -1218,20 +1122,7 @@ class FreedomAccessibilityService : AccessibilityService() {
             val matchesLabel = closeTokens.any { desc.contains(it) || text == it } ||
                 closeIdTokens.any { resId.contains(it) }
 
-            val matchesTopRightCorner = if (allowCornerHeuristic && !matchesLabel && targetBounds != null && node.isClickable) {
-                node.getBoundsInScreen(nodeBounds)
-                val isSmallIcon = nodeBounds.width() in 1..(64 * density).toInt() &&
-                    nodeBounds.height() in 1..(64 * density).toInt()
-                val nearRight = nodeBounds.right >= (targetBounds.right - cornerToleranceX) &&
-                    nodeBounds.right <= (targetBounds.right + cornerToleranceX / 2)
-                val nearTop = nodeBounds.top >= (targetBounds.top - cornerToleranceY) &&
-                    nodeBounds.top <= (targetBounds.top + cornerToleranceY)
-                isSmallIcon && nearRight && nearTop
-            } else {
-                false
-            }
-
-            if (matchesLabel || matchesTopRightCorner) {
+            if (matchesLabel) {
                 var clickable: AccessibilityNodeInfo? = node
                 var hops = 0
                 while (clickable != null && !clickable.isClickable && hops < 3) {
@@ -1348,6 +1239,7 @@ class FreedomAccessibilityService : AccessibilityService() {
         screenHeight: Int
     ) {
         val container = (applicationContext as? FreedomApplication)?.container ?: return
+        val hasImeWindow = allWindows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         val observedApps = ArrayList<ObservedAppWindow>(3)
 
         for (win in allWindows) {
@@ -1420,17 +1312,19 @@ class FreedomAccessibilityService : AccessibilityService() {
                         return
                     }
                     is SafeSearchEngine.NativeGoogleAppDecision.EnforceSafeSearchInBrowser -> {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(decision.enforcedUrl))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        if (runCatching { startActivity(intent) }.isFailure) {
-                            enforceContentProtectionEviction(
-                                blockedPackage = pkg,
-                                navigateHome = true,
-                                reason = "Google SafeSearch is turned off",
-                                notificationText = "Google SafeSearch must remain enabled.",
-                                sessionId = sessionId,
-                                isNativeThirdPartyApp = true
-                            )
+                        if (!shouldThrottle("safesearch:$pkg", 1_400L)) {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(decision.enforcedUrl))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            if (runCatching { startActivity(intent) }.isFailure) {
+                                enforceContentProtectionEviction(
+                                    blockedPackage = pkg,
+                                    navigateHome = true,
+                                    reason = "Google SafeSearch is turned off",
+                                    notificationText = "Google SafeSearch must remain enabled.",
+                                    sessionId = sessionId,
+                                    isNativeThirdPartyApp = true
+                                )
+                            }
                         }
                         return
                     }
@@ -1469,8 +1363,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                 // A0. Android System PiP & Third-Party Popup Floating Player Mode (NewPipe/LibreTube):
                 //  - Allowed ONLY for verified approved/subscribed channels; unapproved, unknown, or
                 //    uncertain PiP/Popup players (or Live when disabled) are closed & paused immediately.
-                val isFloatingPopupPlayer = !win.isPip &&
-                    win.bounds.width() in 160..(screenWidth * 0.88f).toInt() &&
+                val isFloatingPopupPlayer = !win.isPip && !hasImeWindow &&
+                    win.bounds.width() in 160..(screenWidth * 0.85f).toInt() &&
                     win.bounds.height() in 120..(screenHeight * 0.72f).toInt()
                 if (win.isPip || isFloatingPopupPlayer) {
                     if (contentConfig.youtubeStudyModeEnabled) {
@@ -1807,18 +1701,20 @@ class FreedomAccessibilityService : AccessibilityService() {
                         rules = container.fastStore.getSafeSearchRules()
                     )) {
                         is SafeSearchEngine.Decision.EnforceRedirect -> {
-                            val safeIntent = Intent(
-                                Intent.ACTION_VIEW,
-                                Uri.parse(safeDecision.enforcedUrl)
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            if (runCatching { startActivity(safeIntent) }.isFailure) {
-                                enforceContentProtectionEviction(
-                                    blockedPackage = pkg,
-                                    navigateHome = false,
-                                    reason = "SafeSearch could not be enforced for ${safeDecision.providerName}",
-                                    notificationText = "SafeSearch must remain enabled.",
-                                    sessionId = sessionId
-                                )
+                            if (!shouldThrottle("safesearch:$pkg", 1_400L)) {
+                                val safeIntent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse(safeDecision.enforcedUrl)
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                if (runCatching { startActivity(safeIntent) }.isFailure) {
+                                    enforceContentProtectionEviction(
+                                        blockedPackage = pkg,
+                                        navigateHome = true,
+                                        reason = "SafeSearch could not be enforced for ${safeDecision.providerName}",
+                                        notificationText = "SafeSearch must remain enabled.",
+                                        sessionId = sessionId
+                                    )
+                                }
                             }
                             return
                         }
@@ -2067,18 +1963,12 @@ class FreedomAccessibilityService : AccessibilityService() {
             }
 
             YouTubeStudyEngine.PlaybackCutAction.CLOSE_MINIPLAYER_ONLY -> {
-                // Pause FIRST, even when the close button is immediately available.
                 YouTubeAccessibilityInspector.tryPauseActiveVideo(root)
                 val closed = YouTubeAccessibilityInspector.tryCloseMiniPlayer(root, screenWidth, screenHeight)
                 if (!closed) {
                     val liveBounds = miniPlayerBounds
                         ?: YouTubeAccessibilityInspector.findLiveMiniPlayerBounds(root, screenWidth, screenHeight)
-                    if (liveBounds != null && liveBounds.width() > 0) {
-                        val tapX = (liveBounds.right - (26f * resources.displayMetrics.density))
-                            .coerceIn(liveBounds.left + 8f, screenWidth - 8f)
-                        val tapY = liveBounds.exactCenterY().coerceIn(8f, screenHeight - 8f)
-                        dispatchTapGesture(tapX, tapY)
-                    }
+                    stopBackgroundYouTubePlayback(blockedPackage, sessionId, notify = false)
                     scheduleMiniPlayerClosePasses(blockedPackage, screenWidth, screenHeight, liveBounds)
                 }
             }
@@ -2090,13 +1980,8 @@ class FreedomAccessibilityService : AccessibilityService() {
                     screenWidth = screenWidth
                 )
                 if (!switchedTab) {
-                    if (!isWithinWatchCollapseBackLockout(blockedPackage)) {
-                        lastWatchCollapseCutPkg = blockedPackage
-                        lastWatchCollapseCutTimeMs = SystemClock.elapsedRealtime()
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                    } else {
-                        scheduleThrottledRecheck(450L)
-                    }
+                    stopBackgroundYouTubePlayback(blockedPackage, sessionId, notify = false)
+                    performGlobalAction(GLOBAL_ACTION_HOME)
                 }
             }
 
@@ -2106,7 +1991,7 @@ class FreedomAccessibilityService : AccessibilityService() {
                     lastWatchCollapseCutTimeMs = SystemClock.elapsedRealtime()
                     performGlobalAction(GLOBAL_ACTION_BACK)
                 } else {
-                    scheduleThrottledRecheck(450L)
+                    scheduleThrottledRecheck(300L)
                 }
             }
 
@@ -2223,7 +2108,7 @@ class FreedomAccessibilityService : AccessibilityService() {
         screenHeight: Int,
         fallbackMiniBounds: Rect? = null
     ) {
-        val delays = longArrayOf(150L, 350L, 620L, 960L)
+        val delays = longArrayOf(120L, 280L, 500L)
         var miniPlayerConfirmedClosed = false
         for ((idx, delayMs) in delays.withIndex()) {
             mainHandler.postDelayed({
@@ -2237,7 +2122,6 @@ class FreedomAccessibilityService : AccessibilityService() {
                     return@postDelayed
                 }
 
-                // Dynamically re-locate the freshly rendered miniplayer bar on screen
                 val liveBounds = YouTubeAccessibilityInspector.findLiveMiniPlayerBounds(
                     root = activeRoot,
                     screenWidth = screenWidth,
@@ -2245,23 +2129,13 @@ class FreedomAccessibilityService : AccessibilityService() {
                 ) ?: if (idx == 0) fallbackMiniBounds else null
 
                 if (liveBounds == null) {
-                    // After the initial 150ms settle window, absence of any live miniplayer means it's closed!
                     if (idx >= 1) miniPlayerConfirmedClosed = true
                     return@postDelayed
                 }
 
                 YouTubeAccessibilityInspector.tryPauseActiveVideo(activeRoot)
 
-                if (liveBounds.width() > 0 && (idx == 1 || idx == 2)) {
-                    val density = resources.displayMetrics.density
-                    val rightInsetDp = if (idx == 1) 26f else 36f
-                    val tapX = (liveBounds.right - (rightInsetDp * density))
-                        .coerceIn(liveBounds.left + 8f, screenWidth - 8f)
-                    val tapY = liveBounds.exactCenterY().coerceIn(8f, screenHeight - 8f)
-                    dispatchTapGesture(tapX, tapY)
-                } else if (idx == 3) {
-                    // Final safety pass: terminate OS MediaSession + send STOP/PAUSE so playback
-                    // can never linger even if an OEM blocked tap gestures!
+                if (idx == delays.lastIndex) {
                     FreedomNotificationListenerService.terminateMediaSessionForPackage(ytPackage)
                     val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                     if (am != null) {
@@ -2326,14 +2200,9 @@ class FreedomAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Clean eviction for explicit website rules and user-selected app blocks.
-     * Never logs URLs, search queries, or explicit titles, and never attaches a floating mask overlay.
-     *
-     * Bug 2 anti-bypass guarantee:
-     *  - Uses a tight 320ms anti-double-back debounce (instead of 1,200ms) so rapid repeated attempts
-     *    cannot slip through a long throttle window.
-     *  - Always schedules a single bounded 420ms follow-up recheck (including on Google App &
-     *    repeated attempt #2..#50) so returning to or retrying unsafe content NEVER bypasses blocking.
+     * Direct exit for explicit content/website protection rules: immediately covers the outgoing
+     * frame, exits straight to Home (never stepping page-by-page with Back), pauses audio,
+     * kills background processes, and verifies once after transition settles.
      */
     private fun enforceContentProtectionEviction(
         blockedPackage: String,
@@ -2344,37 +2213,31 @@ class FreedomAccessibilityService : AccessibilityService() {
         isNativeThirdPartyApp: Boolean = false
     ) {
         val key = "cp:$blockedPackage"
-        val throttleMs = 320L
-        if (shouldThrottle(key, throttleMs)) {
-            // Even when debouncing duplicate Back presses within 320ms, NEVER drop verification!
+        if (shouldThrottle(key, 200L)) {
             mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
-            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 360L)
+            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 220L)
             return
         }
 
+        val container = (applicationContext as? FreedomApplication)?.container ?: return
+        val appLabel = container.installedAppsProvider.getAppLabel(blockedPackage)
+        lastLoadedBrowserHosts.remove(blockedPackage)
 
-        if (navigateHome) {
-            performGlobalAction(GLOBAL_ACTION_HOME)
-            scheduleBackgroundProcessKill(blockedPackage)
-        } else {
-            val now = SystemClock.elapsedRealtime()
-            if (blockedPackage == lastEvictionRecheckPkg && (now - lastEvictionTimeMs) < 2_200L) {
-                lastEvictionRecheckCount++
-            } else {
-                lastEvictionRecheckPkg = blockedPackage
-                lastEvictionRecheckCount = 1
-            }
-            lastEvictionTimeMs = now
+        overlayManager.showTransitionCover(
+            title = "$appLabel Paused",
+            subtitle = reason,
+            durationMs = 340L
+        )
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        FreedomNotificationListenerService.terminateMediaSessionForPackage(blockedPackage)
+        pauseEvictedMediaAudio()
+        scheduleBackgroundProcessKill(blockedPackage)
 
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
-            mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 420L)
-        }
+        mainHandler.removeCallbacks(evictionFollowUpRecheckRunnable)
+        mainHandler.postDelayed(evictionFollowUpRecheckRunnable, 280L)
 
         showThrottledBlockedAlert(blockedPackage, notificationText)
 
-        val container = (applicationContext as? FreedomApplication)?.container ?: return
-        val appLabel = container.installedAppsProvider.getAppLabel(blockedPackage)
         recordThrottledBlockEvent(
             sessionId = sessionId,
             blockedPackage = blockedPackage,
@@ -2437,9 +2300,6 @@ class FreedomAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         mainHandler.removeCallbacks(floatingWatchdogRunnable)
         mainHandler.removeCallbacks(throttledEnforcementRecheckRunnable)
-        if (::overlayManager.isInitialized) {
-            overlayManager.dismissTransientInspectionVeil()
-        }
     }
 
     override fun onDestroy() {

@@ -215,7 +215,6 @@ object YouTubeAccessibilityInspector {
         val subscriptionCandidates = ArrayList<YouTubeSubscriptionSyncEngine.SubscriptionCaptureCandidate>(24)
         val seenSubscriptionKeys = HashSet<String>(32)
         val snippets = ArrayList<String>(84)
-        val visibleCardSnippets = ArrayList<String>(32)
 
         val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
         queue.add(root to 0)
@@ -227,9 +226,6 @@ object YouTubeAccessibilityInspector {
         val miniPlayerMaxY = (screenHeight * 0.99f).toInt()
         val searchTopBarMaxY = (screenHeight * 0.16f).toInt()
         val bottomDockMinY = (screenHeight * 0.86f).toInt()
-        val cardMinWidth = (screenWidth * 0.24f).toInt()
-        val cardMinHeight = (screenHeight * 0.05f).toInt()
-        val cardMaxHeight = (screenHeight * 0.55f).toInt()
 
         while (queue.isNotEmpty() && visited < 420) {
             val (node, depth) = queue.removeFirst()
@@ -362,30 +358,6 @@ object YouTubeAccessibilityInspector {
                         val rowCandidate = YouTubeSubscriptionSyncEngine.extractSubscribedChannelFromRowText(rowTokens)
                         if (rowCandidate != null && seenSubscriptionKeys.add(rowCandidate.lookupKey)) {
                             subscriptionCandidates.add(rowCandidate)
-                        }
-                    }
-                }
-            }
-
-            // Harvest visible feed / search / playlist / recommendation card labels & thumbnail descriptions
-            if (visibleCardSnippets.size < 32 && depth in 2..10 && (node.isClickable || cls.contains("Image", true))) {
-                val hasCardLabel = (desc.length in 6..220 && !lowerDesc.startsWith("go to channel")) ||
-                    (text.length in 6..220 && lowerText !in NON_SEARCH_TOP_LABELS)
-                if (hasCardLabel) {
-                    node.getBoundsInScreen(bounds)
-                    if (bounds.top >= searchTopBarMaxY &&
-                        bounds.bottom <= bottomDockMinY &&
-                        bounds.width() >= cardMinWidth &&
-                        bounds.height() in cardMinHeight..cardMaxHeight
-                    ) {
-                        if (text.length in 6..220 && lowerText !in NON_SEARCH_TOP_LABELS) {
-                            visibleCardSnippets.add(text)
-                        }
-                        if (visibleCardSnippets.size < 32 &&
-                            desc.length in 6..220 &&
-                            !desc.equals(text, ignoreCase = true)
-                        ) {
-                            visibleCardSnippets.add(desc)
                         }
                     }
                 }
@@ -784,11 +756,6 @@ object YouTubeAccessibilityInspector {
             cardSnippets = emptyList(),
             maxTotal = 60
         )
-        val dedupedCards = BrowserUrlExtractor.mergeAndDeduplicateEvidence(
-            pageSnippets = visibleCardSnippets,
-            cardSnippets = emptyList(),
-            maxTotal = 32
-        )
 
         val isSubscriptionsListScreen = !hasWatchPlayer && !hasShortsContainer && !hasMiniPlayer &&
             (hasAllSubscriptionsHeader || (hasSubscriptionsSelectedTab && hasSubscriptionsManageCue))
@@ -811,7 +778,7 @@ object YouTubeAccessibilityInspector {
             isWatchHistoryOrProfileScreen = isWatchHistoryOrProfileScreen,
             activeSearchQuery = resolvedSearchQuery,
             allVisibleSnippets = dedupedSnippets,
-            visibleCardSnippets = dedupedCards,
+            visibleCardSnippets = emptyList(),
             isSubscribedToActiveChannel = isSubscribedToActiveChannel,
             isSubscriptionsListScreen = isSubscriptionsListScreen,
             subscriptionListCandidates = if (isSubscriptionsListScreen || (collectSubscriptionRows && hasSubscriptionsSelectedTab)) {
@@ -1021,7 +988,7 @@ object YouTubeAccessibilityInspector {
 
     /**
      * Attempts to click YouTube's Pause button on the active player or miniplayer so audio
-     * stops immediately before collapsing/closing.
+     * stops immediately before collapsing/closing. Uses exact control descriptions only.
      */
     fun tryPauseActiveVideo(root: AccessibilityNodeInfo?): Boolean {
         if (root == null) return false
@@ -1031,9 +998,9 @@ object YouTubeAccessibilityInspector {
         while (queue.isNotEmpty() && visited < 110) {
             val node = queue.removeFirst()
             visited++
-            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-            val text = node.text?.toString()?.lowercase().orEmpty()
-            if (desc == "pause video" || desc == "pause" || desc.startsWith("pause ") || text == "pause") {
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            if (desc == "pause video" || desc == "pause playback" || desc == "pause" || text == "pause") {
                 if (clickNodeOrParent(node)) return true
             }
             for (i in 0 until node.childCount.coerceAtMost(10)) {
@@ -1044,8 +1011,8 @@ object YouTubeAccessibilityInspector {
     }
 
     /**
-     * Finds and clicks YouTube's in-app bottom miniplayer Close ("×") button so playback
-     * stops completely inside YouTube / Morphe YT without exiting the app into PiP.
+     * Finds and clicks ONLY explicitly identified YouTube miniplayer Close ("×") controls so
+     * playback stops cleanly without ever clicking unrelated buttons by position.
      */
     fun tryCloseMiniPlayer(
         root: AccessibilityNodeInfo?,
@@ -1059,18 +1026,14 @@ object YouTubeAccessibilityInspector {
         val bounds = Rect()
         val miniBarTopMin = (screenHeight * 0.58f).toInt()
         val miniBarBottomMax = (screenHeight * 0.99f).toInt()
-        var miniContainerNode: AccessibilityNodeInfo? = null
-        var miniPlayButtonNode: AccessibilityNodeInfo? = null
-        val miniPlayBounds = Rect()
 
         while (queue.isNotEmpty() && visited < 160) {
             val node = queue.removeFirst()
             visited++
             val resId = node.viewIdResourceName?.lowercase().orEmpty()
-            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-            val text = node.text?.toString()?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
 
-            // Direct match on miniplayer close button ID or description
             val isDirectMiniClose = MINIPLAYER_CLOSE_ID_TOKENS.any { resId.contains(it) } ||
                 desc == "close miniplayer" ||
                 desc == "dismiss miniplayer" ||
@@ -1081,9 +1044,8 @@ object YouTubeAccessibilityInspector {
                 return true
             }
 
-            // Generic "Close" / "Dismiss" button positioned inside the lower miniplayer band (right half)
             if (desc == "close" || desc == "dismiss" || text == "close" ||
-                resId.endsWith(":id/close_button") || resId.contains("close")
+                resId.endsWith(":id/close_button")
             ) {
                 node.getBoundsInScreen(bounds)
                 if (bounds.top >= miniBarTopMin && bounds.bottom <= miniBarBottomMax &&
@@ -1094,94 +1056,15 @@ object YouTubeAccessibilityInspector {
                 }
             }
 
-            // Track miniplayer bar container in case its close button lacks text/desc
-            if (miniContainerNode == null && MINIPLAYER_ID_TOKENS.any { resId.contains(it) }) {
-                node.getBoundsInScreen(bounds)
-                if (bounds.top >= miniBarTopMin && bounds.bottom <= miniBarBottomMax &&
-                    bounds.height() in 32..(screenHeight * 0.24f).toInt()
-                ) {
-                    miniContainerNode = node
-                }
-            }
-
-            // Track Play/Pause or buffering ProgressBar in the bottom miniplayer band so we can click its right-hand sibling (×)
-            val cls = node.className?.toString().orEmpty()
-            val isMiniPlayOrBuffering = desc == "pause video" || desc == "play video" || desc == "replay video" ||
-                desc == "pause" || desc == "play" || resId.contains("miniplayer_play") ||
-                cls.contains("ProgressBar", ignoreCase = true)
-            if (miniPlayButtonNode == null && isMiniPlayOrBuffering) {
-                node.getBoundsInScreen(bounds)
-                val validMinLeft = if (cls.contains("ProgressBar", true)) (screenWidth * 0.35f).toInt() else (screenWidth * 0.45f).toInt()
-                if (bounds.top >= miniBarTopMin && bounds.bottom <= miniBarBottomMax &&
-                    bounds.left >= validMinLeft &&
-                    bounds.height() in 12..(screenHeight * 0.14f).toInt()
-                ) {
-                    miniPlayButtonNode = node
-                    miniPlayBounds.set(bounds)
-                }
-            }
-
             for (i in 0 until node.childCount.coerceAtMost(10)) {
                 node.getChild(i)?.let { queue.add(it) }
-            }
-        }
-
-        // Structural fallback 1: click the clickable sibling immediately to the right of miniplayer Play/Pause!
-        // Works on Morphe YT / ReVanced even when the × button has stripped IDs and empty contentDescription.
-        miniPlayButtonNode?.parent?.let { parent ->
-            var bestSibling: AccessibilityNodeInfo? = null
-            var maxRight = miniPlayBounds.right
-            val sibBounds = Rect()
-            for (i in 0 until parent.childCount.coerceAtMost(12)) {
-                val sib = parent.getChild(i) ?: continue
-                if (sib == miniPlayButtonNode) continue
-                sib.getBoundsInScreen(sibBounds)
-                if (sibBounds.left >= miniPlayBounds.right - 12 &&
-                    sibBounds.right > maxRight &&
-                    sibBounds.width() in 16..(screenWidth * 0.24f).toInt()
-                ) {
-                    maxRight = sibBounds.right
-                    bestSibling = sib
-                }
-            }
-            if (bestSibling != null && clickNodeOrParent(bestSibling)) {
-                return true
-            }
-        }
-
-        // Structural fallback 2: inside the detected miniplayer container, click the rightmost small clickable button (×)
-        miniContainerNode?.let { container ->
-            var rightmostNode: AccessibilityNodeInfo? = null
-            var maxRight = -1
-            val subQueue = ArrayDeque<AccessibilityNodeInfo>()
-            subQueue.add(container)
-            var scanned = 0
-            while (subQueue.isNotEmpty() && scanned < 30) {
-                val n = subQueue.removeFirst()
-                scanned++
-                if (n.isClickable && n !== container) {
-                    n.getBoundsInScreen(bounds)
-                    if (bounds.width() in 20..(screenWidth * 0.22f).toInt() && bounds.right > maxRight) {
-                        maxRight = bounds.right
-                        rightmostNode = n
-                    }
-                }
-                for (i in 0 until n.childCount.coerceAtMost(8)) {
-                    n.getChild(i)?.let { subQueue.add(it) }
-                }
-            }
-            if (rightmostNode != null && clickNodeOrParent(rightmostNode)) {
-                return true
             }
         }
         return false
     }
 
     /**
-     * Exits YouTube Shorts cleanly by switching to any available non-Shorts bottom navigation tab
-     * (whatever default/custom tabs the user configured in Official YouTube, Morphe YT, or ReVanced:
-     * Home, Subscriptions, History, Library, You, etc.) so Shorts stops immediately inside the app
-     * without assuming a "Home" tab exists and without exiting to Android Home.
+     * Exits YouTube Shorts cleanly by clicking ONLY a clearly labelled non-Shorts bottom navigation tab.
      */
     fun tryNavigateShortsToHome(
         root: AccessibilityNodeInfo?,
@@ -1200,22 +1083,21 @@ object YouTubeAccessibilityInspector {
         while (queue.isNotEmpty() && visited < 160) {
             val node = queue.removeFirst()
             visited++
-            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-            val text = node.text?.toString()?.lowercase().orEmpty()
-            val resId = node.viewIdResourceName?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
 
             val isShortsOrCreate = desc.contains("shorts") || text.contains("shorts") ||
                 desc.contains("create") || text == "+" || desc == "create"
 
             if (!isShortsOrCreate && !node.isSelected) {
-                val isTabLabel = desc == "home" || text == "home" || desc.endsWith(", tab") ||
-                    desc.contains("subscriptions") || text == "subscriptions" ||
-                    desc.contains("library") || text == "library" ||
-                    desc.contains("history") || text == "history" ||
-                    desc == "you" || text == "you" ||
-                    resId.contains("pivot_bar")
+                val isExplicitTabLabel = desc == "home" || text == "home" ||
+                    desc == "home, tab" ||
+                    desc == "subscriptions" || text == "subscriptions" || desc.startsWith("subscriptions, tab") ||
+                    desc == "library" || text == "library" || desc.startsWith("library, tab") ||
+                    desc == "history" || text == "history" || desc.startsWith("history, tab") ||
+                    desc == "you" || text == "you" || desc.startsWith("you, tab")
 
-                if (node.isClickable || isTabLabel) {
+                if (isExplicitTabLabel) {
                     node.getBoundsInScreen(bounds)
                     if (bounds.top >= bottomNavMinY &&
                         bounds.height() in 20..(screenHeight * 0.17f).toInt() &&

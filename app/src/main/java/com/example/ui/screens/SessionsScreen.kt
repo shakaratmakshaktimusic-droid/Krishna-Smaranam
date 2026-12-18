@@ -37,10 +37,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -90,6 +88,7 @@ import com.example.ui.theme.GlassSegmentedControl
 import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.LoraFontFamily
 import com.example.ui.theme.PeacockFeatherEmblem
+import com.example.ui.theme.SmaranamIcons
 import com.example.ui.theme.colorOsPressScale
 import com.example.ui.theme.rememberFreedomHaptics
 import java.text.SimpleDateFormat
@@ -368,7 +367,7 @@ fun SessionsScreen(
                                 GlassCard(contentPadding = PaddingValues(vertical = 2.dp)) {
                                     GlassGroupedRow(
                                         title = "Allowlist Profile",
-                                        leadingIcon = Icons.Rounded.Shield,
+                                        leadingIcon = SmaranamIcons.Shield,
                                         trailingText = selectedBlocklist?.name ?: "Choose Allowlist",
                                         onClick = { showBlocklistSheet = true },
                                         modifier = Modifier.testTag("session_blocklist_row")
@@ -555,7 +554,7 @@ fun SessionsScreen(
                                 GlassCard(contentPadding = PaddingValues(vertical = 2.dp)) {
                                     GlassGroupedRow(
                                         title = "Allowlist Profile",
-                                        leadingIcon = Icons.Rounded.Shield,
+                                        leadingIcon = SmaranamIcons.Shield,
                                         trailingText = selectedBlocklist?.name ?: "Choose Allowlist",
                                         onClick = { showBlocklistSheet = true }
                                     )
@@ -687,7 +686,7 @@ fun SessionsScreen(
                                             }
                                             IconButton(onClick = { onDeleteSchedule(sched) }) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    imageVector = SmaranamIcons.DeleteOutline,
                                                     contentDescription = "Delete",
                                                     tint = g.textSecondary
                                                 )
@@ -909,7 +908,7 @@ fun SessionsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Shield,
+                            imageVector = SmaranamIcons.Shield,
                             contentDescription = null,
                             tint = if (isPicked) g.primaryAccent else g.textSecondary
                         )

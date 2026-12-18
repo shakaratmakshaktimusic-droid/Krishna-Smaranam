@@ -30,9 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +69,7 @@ import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.LoraFontFamily
 import com.example.ui.theme.PeacockFeatherEmblem
 import com.example.ui.theme.SacredTilakDivider
+import com.example.ui.theme.SmaranamIcons
 import kotlinx.coroutines.delay
 
 /**
@@ -171,7 +170,6 @@ class BlockOverlayActivity : ComponentActivity() {
                         onReturnHome = { navigateHome() }
                     )
                 } else {
-                    val dailyOffering = remember { container?.fastStore?.getDailyOffering().orEmpty() }
                     BlockedShieldScreen(
                         isWebsiteMode = mode == MODE_WEBSITE_BLOCKED,
                         blockedLabel = blockedLabel,
@@ -179,7 +177,6 @@ class BlockOverlayActivity : ComponentActivity() {
                         sessionLabel = sessionLabel,
                         strictMode = strictMode,
                         remainingMs = sessionRemainingMs,
-                        dailyOffering = dailyOffering,
                         onReturnHome = { navigateHome() }
                     )
                 }
@@ -218,7 +215,6 @@ private fun BlockedShieldScreen(
     sessionLabel: String,
     strictMode: Boolean,
     remainingMs: Long,
-    dailyOffering: String,
     onReturnHome: () -> Unit
 ) {
     val g = FreedomGlass.colors
@@ -293,24 +289,6 @@ private fun BlockedShieldScreen(
                 color = g.textSecondary,
                 textAlign = TextAlign.Center
             )
-
-            if (dailyOffering.isNotBlank()) {
-                Spacer(Modifier.height(14.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(g.devotionalGold.copy(alpha = 0.14f))
-                        .border(1.dp, g.devotionalGold.copy(alpha = 0.35f), RoundedCornerShape(50))
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                ) {
-                    Text(
-                        text = "My offering today: $dailyOffering",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = g.textPrimary,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
 
             Spacer(Modifier.height(20.dp))
 
@@ -477,7 +455,7 @@ private fun SettingsWaitingRoomScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (unlockedReady) Icons.Rounded.LockOpen else Icons.Rounded.HourglassTop,
+                    imageVector = if (unlockedReady) SmaranamIcons.LockOpen else SmaranamIcons.HourglassTop,
                     contentDescription = "Emergency Wait",
                     tint = g.lockedAmber,
                     modifier = Modifier.size(38.dp)

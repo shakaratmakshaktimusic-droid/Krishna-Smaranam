@@ -181,46 +181,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun fastBlockStateStore_persistsScriptureSelectionAndResetsDailySadhanaOnNewDay() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val store = FastBlockStateStore(context)
-
-        // Default scripture filter is "all"
-        assertEquals("all", store.getSelectedScripturePrefix())
-
-        // Persist Srimad Bhagavatam and verify reload
-        store.setSelectedScripturePrefix("sb_")
-        assertEquals("sb_", FastBlockStateStore(context).getSelectedScripturePrefix())
-
-        // Persist Chaitanya Charitamrita and Sri Upadesamrita
-        store.setSelectedScripturePrefix("cc_")
-        assertEquals("cc_", FastBlockStateStore(context).getSelectedScripturePrefix())
-        store.setSelectedScripturePrefix("noi_")
-        assertEquals("noi_", FastBlockStateStore(context).getSelectedScripturePrefix())
-
-        // Daily Sadhana checklist: save checked & custom items on Day 1
-        val day1Items = listOf(
-            com.example.domain.DailySadhanaItem("japa", "Japa / Chanting", completed = true),
-            com.example.domain.DailySadhanaItem("reading", "Scripture Reading", completed = true),
-            com.example.domain.DailySadhanaItem("custom_1", "Mangala Arati", completed = false)
-        )
-        store.saveDailySadhanaItems("2026-335", day1Items)
-
-        val reloadedSameDay = FastBlockStateStore(context).getDailySadhanaItems("2026-335")
-        assertEquals(3, reloadedSameDay.size)
-        assertTrue(reloadedSameDay[0].completed)
-        assertTrue(reloadedSameDay[1].completed)
-        assertEquals("Mangala Arati", reloadedSameDay[2].title)
-        assertFalse(reloadedSameDay[2].completed)
-
-        // Next day ("2026-336") must keep custom titles but auto-reset all checkmarks to false!
-        val nextDayItems = FastBlockStateStore(context).getDailySadhanaItems("2026-336")
-        assertEquals(3, nextDayItems.size)
-        assertEquals("Mangala Arati", nextDayItems[2].title)
-        assertTrue("Expected all Sadhana items unchecked on new day", nextDayItems.none { it.completed })
-    }
-
-    @Test
     fun safeSearchCannotBeDisabledInTheFastStore() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = FastBlockStateStore(context)

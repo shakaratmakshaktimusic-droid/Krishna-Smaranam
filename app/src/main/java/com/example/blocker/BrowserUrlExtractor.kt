@@ -119,8 +119,6 @@ object BrowserUrlExtractor {
             )
         }
 
-        val isIncognito = detectIncognitoOrPrivateMode(root)
-
         var anyUrlBarFocused = false
 
         // 1. Fast path: known browser URL bar IDs
@@ -142,7 +140,7 @@ object BrowserUrlExtractor {
                                 rawUrlWithQuery = extractRawUrlWithQuery(rawCandidate),
                                 isKnownBrowser = true,
                                 isCustomTabOrWebView = classLooksLikeWebContainer,
-                                isIncognitoOrPrivateMode = isIncognito,
+                                isIncognitoOrPrivateMode = false,
                                 isUrlBarFocused = node.isFocused
                             )
                         }
@@ -242,7 +240,7 @@ object BrowserUrlExtractor {
             rawUrlWithQuery = foundRawUrl,
             isKnownBrowser = isKnownBrowser,
             isCustomTabOrWebView = hasWebViewNode,
-            isIncognitoOrPrivateMode = isIncognito,
+            isIncognitoOrPrivateMode = false,
             isBrowserHomeOrHistoryScreen = isBrowserHomeOrHistory,
             isUrlBarFocused = anyUrlBarFocused,
             googleAppSearchQuery = googleQuery
@@ -273,43 +271,6 @@ object BrowserUrlExtractor {
             }
         }
         return null
-    }
-
-    /**
-     * Lightweight toolbar-only check for Incognito / Private browsing mode across Chrome,
-     * Brave, Edge, Firefox, Samsung Internet, and Opera so Freedom NEVER fires an external
-     * Intent that would kick an Incognito tab into Normal mode.
-     */
-    private fun detectIncognitoOrPrivateMode(root: AccessibilityNodeInfo): Boolean {
-        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
-        queue.add(root to 0)
-        var visited = 0
-        while (queue.isNotEmpty() && visited < 36) {
-            val (node, depth) = queue.removeFirst()
-            visited++
-            val resId = node.viewIdResourceName?.lowercase().orEmpty()
-            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-            val text = node.text?.toString()?.lowercase().orEmpty()
-
-            if (resId.contains("incognito") ||
-                resId.contains("private_browsing") ||
-                resId.contains("secret_mode") ||
-                desc.contains("incognito") ||
-                desc.contains("private tab") ||
-                desc.contains("secret mode") ||
-                text == "incognito" ||
-                text.startsWith("you've gone incognito") ||
-                text.startsWith("you’ve gone incognito")
-            ) {
-                return true
-            }
-            if (depth < 4) {
-                for (i in 0 until node.childCount.coerceAtMost(10)) {
-                    node.getChild(i)?.let { queue.add(it to depth + 1) }
-                }
-            }
-        }
-        return false
     }
 
     /**

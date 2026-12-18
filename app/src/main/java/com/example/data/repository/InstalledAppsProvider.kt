@@ -4,11 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.SystemClock
 import android.view.inputmethod.InputMethodManager
 import com.example.blocker.BrowserUrlExtractor
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -27,6 +27,7 @@ data class InstalledAppInfo(
 class InstalledAppsProvider(private val context: Context) {
 
     private val pm: PackageManager = context.packageManager
+    private val appLabelCache = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var cachedDynamicExempt: Set<String>? = null
@@ -116,6 +117,7 @@ class InstalledAppsProvider(private val context: Context) {
             val isSystem = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             val label = runCatching { info.loadLabel(pm)?.toString() }.getOrNull()
                 ?.takeIf { it.isNotBlank() } ?: pkg
+            appLabelCache[pkg] = label
 
             seen[pkg] = InstalledAppInfo(
                 packageName = pkg,
@@ -132,14 +134,15 @@ class InstalledAppsProvider(private val context: Context) {
     }
 
     fun getAppLabel(packageName: String): String {
-        return runCatching {
+        appLabelCache[packageName]?.let { return it }
+        val resolved = runCatching {
             val appInfo = pm.getApplicationInfo(packageName, 0)
             pm.getApplicationLabel(appInfo).toString()
         }.getOrElse { packageName }
-    }
-
-    fun loadAppIcon(packageName: String): Drawable? {
-        return runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
+        if (appLabelCache.size < 256) {
+            appLabelCache[packageName] = resolved
+        }
+        return resolved
     }
 
     fun getLaunchIntent(packageName: String): Intent? {

@@ -39,14 +39,8 @@ class FreedomOverlayManager(
     private var actionButtonRef: Button? = null
     private var removeRunnable: Runnable? = null
 
-    private var inspectionVeilView: View? = null
-    private var veilAutoRemoveRunnable: Runnable? = null
-
     val isVisible: Boolean
         get() = activeView != null
-
-    val isInspectionVeilVisible: Boolean
-        get() = inspectionVeilView != null
 
     fun showShield(
         title: String,
@@ -59,6 +53,19 @@ class FreedomOverlayManager(
             subtitle = subtitle,
             durationMs = if (persistent) 0L else 950L,
             onDismissAction = onDismissAction
+        )
+    }
+
+    fun showTransitionCover(
+        title: String,
+        subtitle: String = "",
+        durationMs: Long = 380L
+    ) {
+        showInstantShield(
+            title = title,
+            subtitle = subtitle,
+            durationMs = durationMs,
+            onDismissAction = null
         )
     }
 
@@ -76,6 +83,8 @@ class FreedomOverlayManager(
             // Update existing overlay in-place to guarantee ZERO flicker
             val existing = activeView
             if (existing != null && existing.isAttachedToWindow) {
+                existing.animate().cancel()
+                existing.alpha = 1f
                 titleViewRef?.text = reminder
                 subtitleViewRef?.text = if (subtitle.isNotBlank()) "$title · $subtitle" else title
                 actionButtonRef?.apply {
@@ -198,6 +207,7 @@ class FreedomOverlayManager(
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             } else {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
             }
 
@@ -220,35 +230,8 @@ class FreedomOverlayManager(
         }
     }
 
-    /**
-     * Kept for API compatibility; intentionally a flicker-free no-op.
-     *
-     * Root-cause note: Rendering a full-screen opaque `TYPE_ACCESSIBILITY_OVERLAY` veil during
-     * active visual inspection caused two severe defects on Android 11+:
-     *  1. `AccessibilityService.takeScreenshot(Display.DEFAULT_DISPLAY)` captures accessibility
-     *     overlays, causing the blue veil to photobomb its own screenshot, yield `UNCERTAIN`,
-     *     dismiss, re-trigger a forced recheck, and flash/flicker repeatedly.
-     *  2. Whenever on-device analysis returned `UNCERTAIN` on ambiguous or slowly loading views,
-     *     repeated veil show/hide cycles appeared visibly glitchy.
-     *
-     * Visual scanning now runs silently in the background (~80–220 ms) with zero screen flicker,
-     * and the steady in-place Krishna Smaranam block shield ([showShield]) is displayed immediately
-     * once `UNSAFE` is confirmed.
-     */
-    @Suppress("UNUSED_PARAMETER")
-    fun showTransientInspectionVeil(maxDurationMs: Long = 850L) {
-        // Intentionally no-op: never flash a full-screen blue cover during visual checks.
-    }
-
-    fun dismissTransientInspectionVeil() {
-        if (inspectionVeilView != null) {
-            mainHandler.post { removeInspectionVeilInternal() }
-        }
-    }
-
     fun dismiss() {
         mainHandler.post {
-            removeInspectionVeilInternal()
             removeOverlayInternal()
         }
     }
@@ -257,18 +240,27 @@ class FreedomOverlayManager(
         removeRunnable?.let { mainHandler.removeCallbacks(it) }
         removeRunnable = null
         if (durationMs > 0L) {
-            val runnable = Runnable { removeOverlayInternal() }
+            val runnable = Runnable { fadeOutAndRemoveInternal() }
             removeRunnable = runnable
             mainHandler.postDelayed(runnable, durationMs)
         }
     }
 
-    private fun scheduleVeilAutoRemove(durationMs: Long) {
-        veilAutoRemoveRunnable?.let { mainHandler.removeCallbacks(it) }
-        veilAutoRemoveRunnable = null
-        val runnable = Runnable { removeInspectionVeilInternal() }
-        veilAutoRemoveRunnable = runnable
-        mainHandler.postDelayed(runnable, durationMs)
+    private fun fadeOutAndRemoveInternal() {
+        val view = activeView ?: return
+        if (!view.isAttachedToWindow) {
+            removeOverlayInternal()
+            return
+        }
+        view.animate()
+            .alpha(0f)
+            .setDuration(140L)
+            .withEndAction {
+                if (activeView === view) {
+                    removeOverlayInternal()
+                }
+            }
+            .start()
     }
 
     private fun resolveWindowType(): Int {
@@ -283,19 +275,11 @@ class FreedomOverlayManager(
         }
     }
 
-    private fun removeInspectionVeilInternal() {
-        veilAutoRemoveRunnable?.let { mainHandler.removeCallbacks(it) }
-        veilAutoRemoveRunnable = null
-        inspectionVeilView?.let { view ->
-            runCatching { windowManager.removeViewImmediate(view) }
-        }
-        inspectionVeilView = null
-    }
-
     private fun removeOverlayInternal() {
         removeRunnable?.let { mainHandler.removeCallbacks(it) }
         removeRunnable = null
         activeView?.let { view ->
+            view.animate().cancel()
             runCatching { windowManager.removeViewImmediate(view) }
         }
         activeView = null

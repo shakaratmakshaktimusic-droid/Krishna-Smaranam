@@ -32,13 +32,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
@@ -85,6 +81,7 @@ import com.example.ui.theme.GlassGroupedRow
 import com.example.ui.theme.GlassPillButton
 import com.example.ui.theme.GlassSegmentedControl
 import com.example.ui.theme.ShieldActiveDark
+import com.example.ui.theme.SmaranamIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -327,7 +324,7 @@ private fun BlocklistListView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Shield,
+                            imageVector = SmaranamIcons.Shield,
                             contentDescription = null,
                             tint = g.primaryAccent,
                             modifier = Modifier.size(24.dp)
@@ -349,7 +346,7 @@ private fun BlocklistListView(
                         Box {
                             IconButton(onClick = { menuExpanded = true }) {
                                 Icon(
-                                    imageVector = Icons.Rounded.MoreHoriz,
+                                    imageVector = SmaranamIcons.MoreHoriz,
                                     contentDescription = "Profile options",
                                     tint = g.textSecondary
                                 )
@@ -394,7 +391,7 @@ private fun BlocklistListView(
                     GlassGroupedRow(
                         title = "Approved YouTube Channels",
                         subtitle = "${uiState.approvedYouTubeChannels.size} verified channels · Search & add channels directly",
-                        leadingIcon = Icons.Rounded.Shield,
+                        leadingIcon = SmaranamIcons.Shield,
                         trailingText = if (studyOn) "On" else "Off",
                         onClick = onOpenContentProtection,
                         modifier = Modifier.testTag("blocklists_open_content_protection_row")
@@ -415,7 +412,7 @@ private fun BlocklistListView(
                     GlassGroupedRow(
                         title = "Allowed Websites",
                         subtitle = "URLs you add here stay accessible even when categories are blocked",
-                        leadingIcon = Icons.Rounded.Public,
+                        leadingIcon = SmaranamIcons.Public,
                         trailingText = "${uiState.allowedWebsites.size}",
                         onClick = onOpenAllowedWebsites,
                         modifier = Modifier.testTag("open_allowed_websites_row")
@@ -535,7 +532,7 @@ private fun BlocklistEditorView(
                         GlassGroupedRow(
                             title = "Select Allowed Android Apps",
                             subtitle = "Only chosen apps can run; all other apps & non-essential system apps are blocked",
-                            leadingIcon = Icons.Rounded.AddCircleOutline,
+                            leadingIcon = SmaranamIcons.AddCircleOutline,
                             trailingText = "$allowedAppCount",
                             onClick = onOpenAppPicker,
                             modifier = Modifier.testTag("editor_pick_apps_row")
@@ -556,7 +553,7 @@ private fun BlocklistEditorView(
                         GlassGroupedRow(
                             title = "Filter Categories",
                             subtitle = "16 hidden auto-updating categories (no blocked lists exposed)",
-                            leadingIcon = Icons.Rounded.AddCircleOutline,
+                            leadingIcon = SmaranamIcons.AddCircleOutline,
                             trailingText = "$selectedCategoryCount/16",
                             onClick = onOpenWebCategories,
                             modifier = Modifier.testTag("editor_pick_web_categories_row")

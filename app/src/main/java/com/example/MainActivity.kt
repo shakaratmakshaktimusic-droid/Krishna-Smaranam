@@ -38,16 +38,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.WbSunny
-import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -87,6 +81,7 @@ import com.example.ui.theme.ForestGlassBackdrop
 import com.example.ui.theme.FreedomGlass
 import com.example.ui.theme.FreedomMotion
 import com.example.ui.theme.FreedomTheme
+import com.example.ui.theme.SmaranamIcons
 import com.example.ui.theme.rememberFreedomHaptics
 
 private enum class FreedomTab(
@@ -96,8 +91,8 @@ private enum class FreedomTab(
     val tag: String
 ) {
     TODAY("Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
-    SESSIONS("Sessions", Icons.Rounded.Flag, Icons.Outlined.Flag, "nav_sessions"),
-    BLOCKLISTS("Allowlist", Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_allowlist"),
+    SESSIONS("Sessions", SmaranamIcons.Flag, SmaranamIcons.FlagOutlined, "nav_sessions"),
+    BLOCKLISTS("Allowlist", SmaranamIcons.Shield, SmaranamIcons.ShieldOutlined, "nav_allowlist"),
     SETTINGS("Settings", Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings")
 }
 
@@ -131,7 +126,6 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(FreedomTab.TODAY) }
-    var openBlockingSettingsDirectly by remember { mutableStateOf(false) }
     var showContentProtection by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -252,16 +246,8 @@ private fun FreedomAppRoot(viewModel: FreedomViewModel) {
                             FreedomTab.SETTINGS -> SettingsScreen(
                                 uiState = uiState,
                                 permissionChecker = viewModel.permissionChecker,
-                                openBlockingDirectly = openBlockingSettingsDirectly,
-                                onConsumeOpenBlockingDirectly = { openBlockingSettingsDirectly = false },
-                                onRefreshPermissions = { viewModel.refreshPermissions() },
                                 onSetThemeMode = { viewModel.setThemeMode(it) },
                                 onSetLockedModeDefault = { viewModel.setLockedModeDefault(it) },
-                                onSetDndEnabled = { viewModel.setDndEnabled(it) },
-                                onSetDndMode = { viewModel.setDndMode(it) },
-                                onSetHideNotifications = { viewModel.setHideBlockedNotifications(it) },
-                                onSetFilterFrequency = { viewModel.setFilterUpdateFrequency(it) },
-                                onUpdateFiltersNow = { viewModel.updateFilterListsNow() },
                             )
                         }
                     }

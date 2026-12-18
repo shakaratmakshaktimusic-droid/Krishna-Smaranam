@@ -136,7 +136,7 @@ class FreedomMonitorService : Service() {
                 }
 
                 // Every 10 seconds: refresh countdown notification & sweep blocked notifications
-                if (tickCount % 5 == 0) {
+                if (tickCount % 10 == 0) {
                     val remaining = snap.remainingMillis(nowWall, nowElapsed)
                     nm.notify(
                         NOTIF_ID_ACTIVE,
@@ -154,7 +154,7 @@ class FreedomMonitorService : Service() {
                     }
                 }
                 tickCount++
-                delay(2_000L)
+                delay(1_000L)
             }
         }
     }

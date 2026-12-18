@@ -33,19 +33,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,6 +80,7 @@ import com.example.ui.theme.FreedomSwitch
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.GlassDivider
 import com.example.ui.theme.GlassSegmentedControl
+import com.example.ui.theme.SmaranamIcons
 import com.example.ui.theme.ShieldActiveDark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -289,7 +281,7 @@ fun YouTubeStudyManagerView(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Sync,
+                                    imageVector = SmaranamIcons.Sync,
                                     contentDescription = null,
                                     tint = if (guidedActive) g.shieldActive else g.primaryAccent,
                                     modifier = Modifier.size(20.dp)
@@ -412,7 +404,7 @@ fun YouTubeStudyManagerView(
                                             .testTag("yt_open_youtube_for_scan_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            imageVector = SmaranamIcons.OpenInNew,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -453,7 +445,7 @@ fun YouTubeStudyManagerView(
                                     .testTag("yt_start_guided_scan_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Sync,
+                                    imageVector = SmaranamIcons.Sync,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -479,7 +471,7 @@ fun YouTubeStudyManagerView(
                                 .testTag("yt_import_takeout_csv_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.UploadFile,
+                                imageVector = SmaranamIcons.UploadFile,
                                 contentDescription = null,
                                 tint = if (strictActive) g.textMuted else g.primaryAccent,
                                 modifier = Modifier.size(18.dp)
@@ -832,7 +824,7 @@ fun YouTubeStudyManagerView(
                                 verticalAlignment = Alignment.Top
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    imageVector = SmaranamIcons.ErrorOutline,
                                     contentDescription = null,
                                     tint = g.dangerCoral,
                                     modifier = Modifier.size(20.dp)
@@ -908,7 +900,7 @@ fun YouTubeStudyManagerView(
                                     )
                                     Spacer(Modifier.width(5.dp))
                                     Icon(
-                                        imageVector = Icons.Rounded.Verified,
+                                        imageVector = SmaranamIcons.Verified,
                                         contentDescription = "Verified permanent channel ID",
                                         tint = g.shieldActive,
                                         modifier = Modifier.size(15.dp)
@@ -931,7 +923,7 @@ fun YouTubeStudyManagerView(
                                 modifier = Modifier.testTag("remove_yt_channel_${ch.channelId}")
                             ) {
                                 Icon(
-                                    imageVector = if (strictActive) Icons.Rounded.Lock else Icons.Rounded.DeleteOutline,
+                                    imageVector = if (strictActive) Icons.Rounded.Lock else SmaranamIcons.DeleteOutline,
                                     contentDescription = "Remove approved channel",
                                     tint = if (strictActive) g.textMuted else g.dangerCoral,
                                     modifier = Modifier.size(20.dp)
@@ -978,7 +970,7 @@ fun YouTubeStudyManagerView(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.PlayCircle,
+                                        imageVector = SmaranamIcons.PlayCircle,
                                         contentDescription = null,
                                         tint = badgeColor,
                                         modifier = Modifier.size(22.dp)
@@ -1023,7 +1015,7 @@ fun YouTubeStudyManagerView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Key,
+                            imageVector = SmaranamIcons.Key,
                             contentDescription = null,
                             tint = g.primaryAccent,
                             modifier = Modifier.size(20.dp)
@@ -1042,7 +1034,7 @@ fun YouTubeStudyManagerView(
                             )
                         }
                         Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            imageVector = SmaranamIcons.KeyboardArrowDown,
                             contentDescription = "Toggle API key settings",
                             tint = g.textSecondary
                         )

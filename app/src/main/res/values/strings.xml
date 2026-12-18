@@ -2,22 +2,6 @@
 <resources>
     <string name="app_name">Smaranam</string>
 
-    <!-- 5-Tab Navigation -->
-    <string name="nav_today">Today</string>
-    <string name="nav_companion">Companion</string>
-    <string name="nav_sessions">Sessions</string>
-    <string name="nav_blocklists">Blocklists</string>
-    <string name="nav_settings">Settings</string>
-
-    <!-- Android-Wide Companion Entry Points (Quick Settings & App Shortcuts) -->
-    <string name="qs_tile_label">Smaranam</string>
-    <string name="shortcut_talk_short">Talk</string>
-    <string name="shortcut_talk_long">Talk to Smaranam Companion</string>
-    <string name="shortcut_companion_short">Companion</string>
-    <string name="shortcut_companion_long">Open Krishna Smaranam Presence</string>
-    <string name="shortcut_seva_short">Seva Focus</string>
-    <string name="shortcut_seva_long">Put Phone Down · Practical Seva</string>
-
     <!-- Accessibility, Notification Listener & Device Admin -->
     <string name="accessibility_service_label">Smaranam Focus Shield</string>
     <string name="accessibility_service_description">Monitors active windows during Smaranam focus sessions to enforce your app allowlist, block distracting websites and in-app web links without a VPN, and protect Settings during Locked Mode.</string>
@@ -50,12 +34,4 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_delete">Delete</string>
     <string name="strict_mode_label">Locked Mode</string>
-
-    <!-- On-Device Visual Protection -->
-    <string name="visual_shield_section_title">On-Device Visual Shield</string>
-    <string name="visual_builtin_backend_note">Built-in backend protection for explicit, kissing, romantic, and suggestive images &amp; videos (including custom-UI apps like Telegram &amp; TeraBox) — always active offline with zero cloud uploads.</string>
-    <string name="visual_strict_romantic_title">Strict Romantic &amp; Kissing Recognition</string>
-    <string name="visual_strict_romantic_desc">Recognizes kissing, romantic intimacy, suggestive scenes, and sexualized anime offline while permitting religious &amp; devotional art.</string>
-    <string name="visual_burst_mode_title">High-Speed Video Burst Mode</string>
-    <string name="visual_burst_mode_desc">Optional screen-capture boost (2–3 fps) for faster borderline video scene confirmation. Zero recording or cloud uploads.</string>
 </resources>

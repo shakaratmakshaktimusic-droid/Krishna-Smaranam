@@ -15,11 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -31,8 +26,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.blocker.PermissionStatusChecker
-import com.example.domain.DndMode
-import com.example.domain.FilterUpdateFrequency
 import com.example.domain.ThemeMode
 import com.example.ui.FreedomUiState
 import com.example.ui.theme.DevotionalArtworkBanner
@@ -41,22 +34,14 @@ import com.example.ui.theme.FreedomSwitch
 import com.example.ui.theme.GlassCard
 import com.example.ui.theme.GlassDivider
 import com.example.ui.theme.GlassSegmentedControl
+import com.example.ui.theme.SmaranamIcons
 
-@Suppress("UNUSED_PARAMETER")
 @Composable
 fun SettingsScreen(
     uiState: FreedomUiState,
     permissionChecker: PermissionStatusChecker,
-    openBlockingDirectly: Boolean = false,
-    onConsumeOpenBlockingDirectly: () -> Unit = {},
-    onRefreshPermissions: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetLockedModeDefault: (Boolean) -> Unit,
-    onSetDndEnabled: (Boolean) -> Unit,
-    onSetDndMode: (DndMode) -> Unit,
-    onSetHideNotifications: (Boolean) -> Unit,
-    onSetFilterFrequency: (FilterUpdateFrequency) -> Unit,
-    onUpdateFiltersNow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val g = FreedomGlass.colors
@@ -89,7 +74,7 @@ fun SettingsScreen(
                 )
                 GlassCard(contentPadding = PaddingValues(vertical = 4.dp)) {
                     PermissionRow(
-                        icon = Icons.Rounded.Security,
+                        icon = SmaranamIcons.Security,
                         title = "Accessibility Service",
                         subtitle = "Runs the app and website blocking rules.",
                         granted = permissions?.accessibilityEnabled == true && permissions.accessibilityServiceConnected
@@ -98,7 +83,7 @@ fun SettingsScreen(
                     }
                     GlassDivider()
                     PermissionRow(
-                        icon = Icons.Rounded.AdminPanelSettings,
+                        icon = SmaranamIcons.AdminPanelSettings,
                         title = "Device Administrator",
                         subtitle = "Adds uninstall protection during locked sessions.",
                         granted = permissions?.deviceAdminEnabled == true
@@ -107,7 +92,7 @@ fun SettingsScreen(
                     }
                     GlassDivider()
                     PermissionRow(
-                        icon = Icons.Rounded.NotificationsActive,
+                        icon = SmaranamIcons.NotificationsActive,
                         title = "Notification Access",
                         subtitle = "Enforces YouTube Study Mode background playback rules.",
                         granted = permissions?.notificationListenerEnabled == true
@@ -163,7 +148,7 @@ fun SettingsScreen(
                 GlassCard(contentPadding = PaddingValues(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Rounded.Palette,
+                            imageVector = SmaranamIcons.Palette,
                             contentDescription = null,
                             tint = g.primaryAccent,
                             modifier = Modifier.size(20.dp)
